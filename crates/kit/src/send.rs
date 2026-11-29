@@ -13,7 +13,7 @@ const PORT: u16 = 53317;
 
 #[derive(Clone, PartialEq, Debug)]
 pub enum Via {
-    LocalSend { ip: String, port: u16, https: bool },
+    LocalSend { ip: String, port: u16, https: bool, fingerprint: String },
     KdeConnect { id: String },
 }
 
@@ -123,7 +123,8 @@ pub fn discover() -> Vec<Peer> {
         let ip = from.ip().to_string();
         let port = v.get("port").and_then(Value::as_u64).unwrap_or(PORT as u64) as u16;
         let https = v.get("protocol").and_then(Value::as_str) != Some("http");
-        let via = Via::LocalSend { ip, port, https };
+        let fingerprint = v.get("fingerprint").and_then(Value::as_str).unwrap_or_default().to_string();
+        let via = Via::LocalSend { ip, port, https, fingerprint };
         if found.iter().any(|d| d.via == via) {
             continue;
         }
@@ -189,8 +190,77 @@ fn mime(path: &Path) -> String {
     gio::content_type_get_mime_type(&kind).map(|m| m.to_string()).unwrap_or_else(|| "application/octet-stream".into())
 }
 
-pub fn localsend(ip: &str, port: u16, https: bool, files: &[PathBuf], progress: &dyn Fn(String)) -> Result<(), String> {
+fn sha256(data: &[u8]) -> Vec<u8> {
+    let mut sum = glib::Checksum::new(glib::ChecksumType::Sha256).expect("sha256");
+    sum.update(data);
+    sum.digest()
+}
+
+fn first_cert(said: &str) -> Option<Vec<u8>> {
+    let (_, rest) = said.split_once("-----BEGIN CERTIFICATE-----")?;
+    let (body, _) = rest.split_once("-----END CERTIFICATE-----")?;
+    let body: String = body.chars().filter(|c| !c.is_whitespace()).collect();
+    let der = glib::base64_decode(&body);
+    (!der.is_empty()).then_some(der)
+}
+
+fn tlv(der: &[u8]) -> Option<(u8, usize, usize)> {
+    let tag = *der.first()?;
+    let first = *der.get(1)? as usize;
+    let (len, head) = if first < 0x80 {
+        (first, 2)
+    } else {
+        let n = first & 0x7f;
+        if n == 0 || n > 4 {
+            return None;
+        }
+        (der.get(2..2 + n)?.iter().fold(0usize, |len, b| len << 8 | *b as usize), 2 + n)
+    };
+    let total = head.checked_add(len)?;
+    (total <= der.len()).then_some((tag, head, total))
+}
+
+fn inside(der: &[u8]) -> Option<&[u8]> {
+    tlv(der).filter(|(tag, ..)| *tag == 0x30).map(|(_, head, total)| &der[head..total])
+}
+
+fn public_key(cert: &[u8]) -> Option<&[u8]> {
+    let mut tbs = inside(inside(cert)?)?;
+    if tbs.first() == Some(&0xa0) {
+        tbs = &tbs[tlv(tbs)?.2..];
+    }
+    for _ in 0..5 {
+        tbs = &tbs[tlv(tbs)?.2..];
+    }
+    let (tag, _, total) = tlv(tbs)?;
+    (tag == 0x30).then(|| &tbs[..total])
+}
+
+fn pin_for(cert: &[u8], fingerprint: &str) -> Result<String, String> {
+    let seen: String = sha256(cert).iter().map(|b| format!("{b:02X}")).collect();
+    if fingerprint.trim().is_empty() || !seen.eq_ignore_ascii_case(fingerprint.trim()) {
+        return Err("That device isn't the one it says it is".into());
+    }
+    let key = public_key(cert).ok_or("Bad certificate")?;
+    Ok(format!("sha256//{}", glib::base64_encode(&sha256(key))))
+}
+
+fn pin(base: &str, fingerprint: &str) -> Result<String, String> {
+    let out = curl().args(["--max-time", "20", "-o", "/dev/null", "-w", "%{certs}", &format!("{base}/info")]).output().map_err(|e| e.to_string())?;
+    let cert = first_cert(&String::from_utf8_lossy(&out.stdout)).ok_or("Unreachable")?;
+    pin_for(&cert, fingerprint)
+}
+
+pub fn localsend(ip: &str, port: u16, https: bool, fingerprint: &str, files: &[PathBuf], progress: &dyn Fn(String)) -> Result<(), String> {
     let base = format!("{}://{ip}:{port}/api/localsend/v2", if https { "https" } else { "http" });
+    let pin = if https { Some(pin(&base, fingerprint)?) } else { None };
+    let curl = || {
+        let mut c = curl();
+        if let Some(pin) = &pin {
+            c.args(["--pinnedpubkey", pin]);
+        }
+        c
+    };
     let mut list = serde_json::Map::new();
     for (i, f) in files.iter().enumerate() {
         let size = std::fs::metadata(f).map(|m| m.len()).map_err(|e| e.to_string())?;
@@ -295,6 +365,39 @@ pub fn launch_with(info: &gio::AppInfo, files: &[PathBuf], ctx: Option<&gio::App
 
 #[cfg(test)]
 mod tests {
+    const CERT: &str = "-----BEGIN CERTIFICATE-----
+MIIBhjCCAS2gAwIBAgIUI8mBSosLZ+aCjZfMAUrRk6jgXGUwCgYIKoZIzj0EAwIw
+GTEXMBUGA1UEAwwOTG9jYWxTZW5kIFVzZXIwHhcNMjYxMTI5MjAzODAyWhcNMzYx
+MTI2MjAzODAyWjAZMRcwFQYDVQQDDA5Mb2NhbFNlbmQgVXNlcjBZMBMGByqGSM49
+AgEGCCqGSM49AwEHA0IABPjfpmCAUgSBpgFTtzmS8PLI2/iVIBK4gur4D5G4jf3N
+JyodRPGO6S/tgBmTQOJl1n9ewYvYzsyWExjiwrS+DrijUzBRMB0GA1UdDgQWBBQI
+RJl22prbcNZTNr2RgDukhWf0hzAfBgNVHSMEGDAWgBQIRJl22prbcNZTNr2RgDuk
+hWf0hzAPBgNVHRMBAf8EBTADAQH/MAoGCCqGSM49BAMCA0cAMEQCIDSCOv3w0LQY
+HLN2T5Cmv++t+QU22/JsZiAczZkA0WOlAiAkYf1a3piiSCxq+ZbGbIn5pgYl/ISJ
+n5ULIAH2sEGrfA==
+-----END CERTIFICATE-----";
+    const FINGERPRINT: &str = "4A9668DD4A77B24171EF1AFAC0E82C2310F154CCC5F7F0A3D21A0D33D0CE6204";
+
+    #[test]
+    fn a_device_is_pinned_only_when_its_certificate_matches_its_fingerprint() {
+        let said = format!("Subject:CN = LocalSend User\nIssuer:CN = LocalSend User\nCert:{CERT}\nStart date:Nov 29\n");
+        let cert = super::first_cert(&said).unwrap();
+        assert_eq!(super::pin_for(&cert, FINGERPRINT), Ok("sha256//GzwSDk5biQ5fdVNEWbR4YmHpOihWM13d2aphswNE40A=".into()));
+        assert!(super::pin_for(&cert, &FINGERPRINT.to_lowercase()).is_ok());
+        assert!(super::pin_for(&cert, &FINGERPRINT.replace('4', "5")).is_err());
+        assert!(super::pin_for(&cert, "").is_err());
+        assert!(super::first_cert("curl: (7) Failed to connect").is_none());
+    }
+
+    #[test]
+    fn a_broken_certificate_has_no_public_key() {
+        let cert = super::first_cert(CERT).unwrap();
+        for cut in [0, 1, 4, 40, cert.len() / 2, cert.len() - 1] {
+            assert!(super::public_key(&cert[..cut]).is_none(), "{cut}");
+        }
+        assert!(super::public_key(&[0x30, 0x84, 0xff, 0xff, 0xff, 0xff]).is_none());
+    }
+
     #[test]
     fn reports_partial_sends() {
         assert_eq!(super::send_result(2, 2), Ok(()));

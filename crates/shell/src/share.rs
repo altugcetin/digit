@@ -95,13 +95,13 @@ pub fn send(app: &Rc<App>, device: &Device, files: Vec<PathBuf>) {
                 set_status(&weak, Some(if ok { Status::Sent(name) } else { Status::Failed("KDE Connect".into()) }));
             });
         }
-        Via::LocalSend { ip, port, https } => {
+        Via::LocalSend { ip, port, https, fingerprint } => {
             let (tx, rx) = async_channel::unbounded::<Status>();
             let _ = std::thread::Builder::new().name("digit-share".into()).spawn(move || {
                 let progress = |f: String| {
                     let _ = tx.send_blocking(Status::Sending(f));
                 };
-                let result = kit::send::localsend(&ip, port, https, &files, &progress);
+                let result = kit::send::localsend(&ip, port, https, &fingerprint, &files, &progress);
                 let _ = tx.send_blocking(match result {
                     Ok(()) => Status::Sent(name),
                     Err(e) => Status::Failed(e),

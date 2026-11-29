@@ -471,14 +471,14 @@ fn deliver(peer: kit::send::Peer, paths: Vec<PathBuf>) {
                 crate::toast(&if ok { format!("Sent to {}", peer.name) } else { "KDE Connect couldn't send the files".to_string() });
             });
         }
-        kit::send::Via::LocalSend { ip, port, https } => {
+        kit::send::Via::LocalSend { ip, port, https, fingerprint } => {
             let (tx, rx) = std::sync::mpsc::channel::<Result<String, String>>();
             std::thread::spawn(move || {
                 let t2 = tx.clone();
                 let progress = move |f: String| {
                     let _ = t2.send(Ok(f));
                 };
-                let r = kit::send::localsend(&ip, port, https, &paths, &progress);
+                let r = kit::send::localsend(&ip, port, https, &fingerprint, &paths, &progress);
                 let _ = tx.send(r.map(|_| String::new()).map_err(|e| e.to_string()).and_then(|_| Err(String::new())));
             });
             let name = peer.name.clone();
