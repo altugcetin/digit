@@ -103,12 +103,13 @@ pub fn refresh(app: &Rc<App>) {
     });
 }
 
+fn curl(url: &str) -> [&str; 18] {
+    ["curl", "--disable", "--silent", "--show-error", "--fail", "--location", "--max-redirs", "10", "--proto", "=http,https", "--proto-redir", "=http,https", "--max-time", "20", "--max-filesize", "20000000", "--url", url]
+}
+
 async fn fetch(url: &str) -> Option<String> {
-    let process = crate::child::spawn(
-        &["curl".as_ref(), "-fsSL".as_ref(), "--max-time".as_ref(), "20".as_ref(), url.as_ref()],
-        gio::SubprocessFlags::STDOUT_PIPE | gio::SubprocessFlags::STDERR_SILENCE,
-    )
-    .ok()?;
+    let argv = curl(url).map(std::ffi::OsStr::new);
+    let process = crate::child::spawn(&argv, gio::SubprocessFlags::STDOUT_PIPE | gio::SubprocessFlags::STDERR_SILENCE).ok()?;
     let timeout = glib::timeout_future(Duration::from_secs(25));
     let read = process.communicate_utf8_future(None);
     futures_util::pin_mut!(timeout, read);
@@ -170,7 +171,15 @@ fn parse(text: &str) -> Vec<Event> {
 
 #[cfg(test)]
 mod tests {
-    use super::{parse, stale};
+    use super::{curl, parse, stale};
+
+    #[test]
+    fn calendars_download_over_http_only_with_limits() {
+        let argv = curl("-o/home/a/.bashrc");
+        assert_eq!(&argv[argv.len() - 2..], ["--url", "-o/home/a/.bashrc"]);
+        assert!(argv.windows(2).any(|w| w == ["--proto", "=http,https"]) && argv.windows(2).any(|w| w == ["--proto-redir", "=http,https"]));
+        assert!(argv.contains(&"--disable") && argv.contains(&"--max-filesize"));
+    }
 
     #[test]
     fn refreshes_unloaded_and_expired_calendar() {
