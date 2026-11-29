@@ -338,10 +338,7 @@ async fn handle(app: &Rc<App>, words: &[String]) -> String {
                     app.request(Peek::Mode { icon: "nightlight", label: "Night Light", on: want });
                 }
                 _ => {
-                    let surface = app.notches.borrow().first().and_then(|n| n.surface());
-                    if let Some(a) = app.awake.borrow().as_ref() {
-                        a.set(surface.as_ref(), want);
-                    }
+                    crate::awake::set(app, want);
                     app.request(Peek::Mode { icon: "coffee", label: "Keep awake", on: want });
                 }
             }

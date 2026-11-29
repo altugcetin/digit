@@ -86,7 +86,9 @@ pub fn apply(app: &App) {
     let saved = kit::prefs::read();
     let (off, sleep) = if app.power.borrow().on_battery() { kit::power::battery_idle(&saved) } else { (prefs.idle_off, prefs.idle_sleep) };
     let keys = if kit::power::has_keyboard_light() { kit::power::keyboard_idle(&saved) } else { 0 };
-    let plan = (mins(prefs.idle_lock), mins(off), mins(sleep), keys);
+    // Kept awake: nothing dims, locks, turns off or sleeps. Only the keyboard light goes out.
+    let awake = app.awake.borrow().as_ref().is_some_and(|a| a.on());
+    let plan = if awake { (0, 0, 0, keys) } else { (mins(prefs.idle_lock), mins(off), mins(sleep), keys) };
     drop(prefs);
     if IDLE.with(|i| i.borrow().as_ref().is_some_and(|s| s.plan != plan)) {
         dim(false);

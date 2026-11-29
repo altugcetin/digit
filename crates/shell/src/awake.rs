@@ -66,6 +66,17 @@ impl Awake {
     }
 }
 
+/// Keeps the computer awake or lets it sleep again, from any switch for it. The idle steps
+/// follow too: the compositor counts the inhibitor only while its surface shows, which the
+/// notch's doesn't under a fullscreen app.
+pub fn set(app: &crate::app::App, on: bool) {
+    let surface = app.notches.borrow().first().and_then(|n| n.surface());
+    if let Some(a) = app.awake.borrow().as_ref() {
+        a.set(surface.as_ref(), on);
+    }
+    crate::idle::apply(app);
+}
+
 /// Holds keeping awake on the first notch, as it was asked for: at start and whenever the
 /// notches are made again.
 pub fn keep(app: &crate::app::App) {

@@ -168,10 +168,7 @@ impl Notch {
             }
             _ => {
                 let on = app.awake.borrow().as_ref().is_some_and(|a| a.on());
-                let surface = self.surface();
-                if let Some(a) = app.awake.borrow().as_ref() {
-                    a.set(surface.as_ref(), !on);
-                }
+                crate::awake::set(&app, !on);
                 app.history_changed();
             }
         }

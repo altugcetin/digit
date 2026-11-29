@@ -842,10 +842,7 @@ impl Control {
             }
             Some(Hit::Tile(Tile::Awake)) => {
                 let on = app.awake.borrow().as_ref().is_some_and(|a| a.on());
-                let surface = app.notches.borrow().first().and_then(|n| n.surface());
-                if let Some(a) = app.awake.borrow().as_ref() {
-                    a.set(surface.as_ref(), !on);
-                }
+                crate::awake::set(&app, !on);
                 app.request(crate::app::Peek::Mode { icon: "coffee", label: "Keep awake", on: !on });
                 self.0.borrow().canvas.queue_draw();
             }
