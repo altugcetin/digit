@@ -40,6 +40,12 @@ impl Peek {
         matches!(self, Peek::Notification { .. })
     }
 
+    /// Short notices about the computer itself, which come down over a fullscreen app: what a
+    /// key just changed, a low battery, and the microphone or screen being taken.
+    pub fn over_fullscreen(&self) -> bool {
+        matches!(self, Peek::Volume { .. } | Peek::Osd { .. } | Peek::Mode { .. } | Peek::Battery { .. } | Peek::Privacy { .. })
+    }
+
     pub fn priority(&self) -> i32 {
         match self {
             Peek::Volume { .. } => 76,

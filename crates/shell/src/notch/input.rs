@@ -607,25 +607,35 @@ impl Notch {
     }
 
     pub(super) fn kick(&self) {
-        let (canvas, already) = {
+        let (canvas, already, over) = {
             let mut v = self.0.borrow_mut();
-            let already = v.ticking;
+            let over = v.above && v.over.is_some();
+            let already = v.ticking && v.tick_over == over;
             v.ticking = true;
-            (v.canvas.clone(), already)
+            v.tick_over = over;
+            let canvas = v.over.as_ref().filter(|_| over).map_or_else(|| v.canvas.clone(), |(_, c)| c.clone());
+            (canvas, already, over)
         };
         if already {
             return;
         }
         let weak: Weak<RefCell<View>> = Rc::downgrade(&self.0);
-        canvas.add_tick_callback(move |w, clock| {
+        canvas.add_tick_callback(move |_, clock| {
             let Some(view) = weak.upgrade() else {
                 return glib::ControlFlow::Break;
             };
             let Ok(mut v) = view.try_borrow_mut() else {
                 return glib::ControlFlow::Continue;
             };
+            // The other surface's clock took over.
+            if v.tick_over != over {
+                return glib::ControlFlow::Break;
+            }
             let busy = v.step(clock.frame_time());
-            w.queue_draw();
+            v.canvas.queue_draw();
+            if let Some((_, c)) = &v.over {
+                c.queue_draw();
+            }
             if busy {
                 glib::ControlFlow::Continue
             } else {

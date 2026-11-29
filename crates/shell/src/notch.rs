@@ -266,6 +266,17 @@ struct View {
     menu: Tween,
     glass: Tween,
     opener: Option<Rc<dyn Fn(crate::strip::Zone, u32)>>,
+    /// A notice over a fullscreen app shows here: the notch drawn again on a surface of the
+    /// Overlay layer that clicks go through, mapped only while it shows. Moving the notch itself
+    /// up and down leaves Hyprland drawing the whole bar over the app afterwards.
+    above: bool,
+    over: Option<(gtk::Window, Canvas)>,
+    /// The frame clock animating the notch is the notice surface's: the notch's own may get no
+    /// frames while a fullscreen app covers it.
+    tick_over: bool,
+    /// How far the notice surface has come in: the notch slides down from the edge and back up,
+    /// the Dynamic Island (or reduced motion) fades in and out.
+    over_in: Tween,
 }
 
 #[derive(Clone)]
@@ -382,6 +393,10 @@ impl Notch {
             menu: Tween::still(if app.menubar() { 1.0 } else { 0.0 }),
             glass: Tween::still(0.0),
             opener: None,
+            above: false,
+            over: None,
+            tick_over: false,
+            over_in: Tween::still(0.0),
         }));
         *canvas.imp().view.borrow_mut() = Rc::downgrade(&view);
         let notch = Notch(view);
@@ -803,6 +818,11 @@ impl Notch {
         if let Some(c) = scrim {
             c.destroy();
         }
+        let over = self.0.borrow_mut().over.take();
+        if let Some((w, c)) = over {
+            draw::forget(&c);
+            w.destroy();
+        }
         let effect = self.0.borrow_mut().effect.take();
         if let (Some((effect, _)), Some(blur)) = (effect, app.blur.as_ref()) {
             blur.detach(effect);
@@ -998,6 +1018,10 @@ impl Notch {
     }
 
 }
+
+/// The notice surface comes in like a panel opening and leaves like one closing.
+const SETTLE: motion::Curve = motion::Curve::new(0.16, 1.0, 0.3, 1.0);
+const LEAVE: motion::Curve = motion::Curve::new(0.4, 0.0, 0.9, 0.6);
 
 const POINT: Face = Face::Text(560);
 const REST: Face = Face::Text(450);
@@ -1299,6 +1323,7 @@ impl View {
             self.pill.update(if in_notch { filled } else { Vec::new() }, active, false, now);
         }
         let want = self.target(now);
+        self.rise(&want);
         let was_peek = matches!(self.want, Head::Peek(_));
         let (w, depth, r) = self.geometry(&want, now);
         let r = self.rounded(r, depth);
@@ -1368,6 +1393,23 @@ impl View {
             let shape_left = self.w.left_ms(now).max(self.depth.left_ms(now));
             self.fade.after(1.0, now, shape_left * 2 / 5, 200, motion::STANDARD);
         }
+        if self.above {
+            let slides = self.over_slides();
+            if matches!(&self.want, Head::Peek(p) if p.over_fullscreen()) {
+                if self.over_in.target() < 1.0 {
+                    let (ms, curve) = if slides { (320, SETTLE) } else { (160, motion::STANDARD) };
+                    self.over_in.go(1.0, now, ms, curve);
+                }
+            } else if self.over_in.target() > 0.0 {
+                let (ms, curve) = if slides { (240, LEAVE) } else { (280, motion::STANDARD) };
+                self.over_in.go(0.0, now, ms, curve);
+            } else if self.over_in.settled(now) {
+                self.set_above(false);
+            }
+            if let Some((_, c)) = &self.over {
+                c.set_opacity(if slides { 1.0 } else { self.over_in.value(now).clamp(0.0, 1.0) });
+            }
+        }
         self.update_region(now);
         self.update_frost(now);
         self.place_bars(now);
@@ -1384,7 +1426,7 @@ impl View {
         if self.glass.target() != glass {
             self.glass.go(glass, now, 360, motion::STANDARD);
         }
-        let tweens = [&self.w, &self.depth, &self.r, &self.fade, &self.sheet, &self.back, &self.meter, &self.art_scale, &self.fill, &self.tune, &self.hush, &self.tab_fade, &self.flip, &self.float, &self.widen, &self.menu, &self.glass];
+        let tweens = [&self.w, &self.depth, &self.r, &self.fade, &self.sheet, &self.back, &self.meter, &self.art_scale, &self.fill, &self.tune, &self.hush, &self.tab_fade, &self.flip, &self.float, &self.widen, &self.menu, &self.glass, &self.over_in];
         let moving = self.feel.busy(now) || tweens.into_iter().chain(self.glow.iter()).chain(self.dots.iter()).any(|t| !t.settled(now));
         let rolling = !motion::reduced() && self.roll.iter().flatten().any(|t| now < t + ROLL);
         let showing = self.pill.showing();
@@ -1428,6 +1470,69 @@ impl View {
         if self.bars.is_visible() != show {
             self.bars.set_visible(show);
         }
+    }
+
+    /// A notice about the computer comes down over a fullscreen app: the notch goes up to the
+    /// Overlay layer while it shows, with the menu bar beside it hidden, and back down after.
+    fn rise(&mut self, want: &Head) {
+        let notice = |h: &Head| matches!(h, Head::Peek(p) if p.over_fullscreen());
+        // Asked once as a notice comes in, not on each refresh while it shows.
+        if notice(want) && !notice(&self.want) && !self.above && self.app.prefs.borrow().fullscreen_peeks && kit::wm::fullscreen_on(&self.output) {
+            self.set_above(true);
+        }
+    }
+
+    fn set_above(&mut self, above: bool) {
+        self.above = above;
+        self.over_in = Tween::still(0.0);
+        if above && self.over.is_none() {
+            self.over = Some(self.over_surface());
+        }
+        if let Some((window, canvas)) = &self.over {
+            window.set_visible(above);
+            canvas.queue_draw();
+        }
+    }
+
+    /// The docked notch slides down from the edge; the floating Dynamic Island fades.
+    fn over_slides(&self) -> bool {
+        !self.app.floating() && !motion::reduced()
+    }
+
+    /// How far up the notch is drawn on `canvas`: off the top edge while the notice surface
+    /// slides in or out, nothing on the notch's own surface.
+    fn over_shift(&self, canvas: &Canvas, now: i64) -> f64 {
+        if !self.over.as_ref().is_some_and(|(_, c)| c == canvas) || !self.over_slides() {
+            return 0.0;
+        }
+        let tall = self.header() + self.depth.value(now).max(0.0) + self.body_lift(now) + 2.0;
+        (1.0 - self.over_in.value(now).clamp(0.0, 1.0)) * tall.ceil()
+    }
+
+    fn over_surface(&self) -> (gtk::Window, Canvas) {
+        let window = gtk::Window::new();
+        window.init_layer_shell();
+        window.set_layer(Layer::Overlay);
+        window.set_namespace(Some("digit-notice"));
+        window.set_anchor(Edge::Top, true);
+        // Right at the top edge, whatever the bar reserves.
+        window.set_exclusive_zone(-1);
+        window.set_keyboard_mode(KeyboardMode::None);
+        window.set_monitor(Some(&self.monitor));
+        window.add_css_class("digit");
+        let h = (self.header() + ROOM) as i32;
+        window.set_default_size(WIDTH as i32, h);
+        let canvas = Canvas::default();
+        canvas.set_size_request(WIDTH as i32, h);
+        canvas.set_can_target(false);
+        *canvas.imp().view.borrow_mut() = self.canvas.imp().view.borrow().clone();
+        window.set_child(Some(&canvas));
+        window.connect_map(|w| {
+            if let Some(surface) = w.surface() {
+                surface.set_input_region(Some(&cairo::Region::create()));
+            }
+        });
+        (window, canvas)
     }
 
     fn off(&self) -> i32 {
@@ -1695,7 +1800,16 @@ mod imp {
                 self.obj().queue_draw();
                 return;
             };
+            let now = self.obj().frame_clock().map(|c| c.frame_time()).unwrap_or_else(glib::monotonic_time);
+            let shift = v.over_shift(&self.obj(), now);
+            if shift > 0.0 {
+                snapshot.save();
+                snapshot.translate(&gtk::graphene::Point::new(0.0, -shift.round() as f32));
+            }
             v.draw(&self.obj(), snapshot);
+            if shift > 0.0 {
+                snapshot.restore();
+            }
             // Something it drew has changed since the last time, and goes on from here.
             let now = self.obj().frame_clock().map(|c| c.frame_time()).unwrap_or_else(glib::monotonic_time);
             if !v.ticking && v.feel.busy(now) {
