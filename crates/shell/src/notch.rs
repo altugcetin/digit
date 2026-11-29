@@ -1,7 +1,7 @@
 use crate::app::{App, Ending, Peek, Timing};
 use crate::config::Dock;
 use kit::motion::{self, Tween};
-use kit::palette::Rgb;
+use kit::palette::{GREEN, RED, Rgb};
 use crate::draw::{self, Face};
 use crate::audio::{self, Ask};
 use crate::metrics::{CARD_RADIUS, GAP as GAP_CONTROLS, PANEL_PAD};
@@ -49,13 +49,11 @@ const CHIPS: usize = 7;
 const ROLL: i64 = 260_000;
 /// Space between the workspace pill and the island's sides when the pill widens it.
 const PILL_MARGIN: f64 = 14.0;
-const GREEN: Rgb = Rgb::new(0.19, 0.82, 0.35);
 const MORPH_MS: i64 = 680;
 const MORPH: motion::Curve = motion::Curve::new(0.33, 0.0, 0.15, 1.0);
 const ORANGE: Rgb = Rgb::new(1.0, 0.62, 0.04);
 const PURPLE: Rgb = Rgb::new(0.75, 0.35, 0.95);
 const ACTION_BLUE: Rgb = Rgb::new(0.04, 0.52, 1.0);
-const RED: Rgb = Rgb::new(1.0, 0.27, 0.23);
 
 fn phone_rows(call: bool, notes: usize) -> impl Iterator<Item = (usize, usize)> {
     (usize::from(call)..NOTES).zip(0..notes)

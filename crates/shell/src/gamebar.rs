@@ -9,7 +9,7 @@ use gtk::{cairo, gdk, gio, glib, graphene, pango, prelude::*};
 use gtk4_layer_shell::{Edge, KeyboardMode, Layer, LayerShell};
 use kit::bluez;
 use kit::motion::{Curve, Tween};
-use kit::palette::{Palette, Rgb};
+use kit::palette::{Palette, RED, Rgb};
 use serde::{Deserialize, Serialize};
 use std::cell::RefCell;
 use std::rc::Rc;
@@ -32,7 +32,6 @@ const BAR_TOP: f64 = 16.0;
 const BAR_H: f64 = 52.0;
 const SLOT: f64 = 40.0;
 const MARGIN: f64 = 24.0;
-const RED: Rgb = Rgb::new(1.0, 0.27, 0.23);
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]

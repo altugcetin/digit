@@ -1291,9 +1291,10 @@ fn logo(card: &gtk::Box, t: &toml::Table) {
         let b = b.clone();
         let start = glib::user_special_dir(glib::UserDirectory::Pictures).unwrap_or_else(glib::home_dir);
         ui::choose_picture(ui::root(&b), &start, "Choose a logo", ("SVG or PNG pictures", &["image/svg+xml", "image/png"]), move |path| match kit::logo::adopt(&path) {
-            // Saving the choice again tells the shell the picture changed.
+            // A new stamp tells the shell the picture changed, though the choice stays the same.
             Ok(_) => {
-                if save(kit::logo::KEY, toml::Value::String("custom".into())) {
+                let stamp = toml::Value::Integer(glib::real_time());
+                if save_many(&[(kit::logo::KEY, toml::Value::String("custom".into())), (kit::logo::STAMP, stamp)]) {
                     b.set_label("Change…");
                 }
             }

@@ -65,15 +65,18 @@ fn card_list(spaces: &[compositor::Space], output: &str, niri: bool, always: i64
 
 /// While the panel is open its cards stay where they are: a workspace that went away keeps its
 /// place as an empty slot of its number, and new ones join at the end. Otherwise the compositor
-/// dropping the empty workspace just left slides every card after it under the pointer.
-fn steady(old: &[(Target, u64)], fresh: Vec<CardPlan>, cap: usize) -> Vec<CardPlan> {
+/// dropping the empty workspace just left slides every card after it under the pointer. A slot
+/// isn't kept for a number another workspace now has, here (niri numbers them by place) or on
+/// another screen (`elsewhere`, Hyprland's numbers being shared by all screens).
+fn steady(old: &[(Target, u64)], fresh: Vec<CardPlan>, cap: usize, elsewhere: &[u64]) -> Vec<CardPlan> {
+    let held: Vec<u64> = fresh.iter().map(|f| f.idx).chain(elsewhere.iter().copied()).collect();
     let mut fresh: Vec<Option<CardPlan>> = fresh.into_iter().map(Some).collect();
     let mut take = |want: &dyn Fn(&CardPlan) -> bool| fresh.iter().position(|f| f.as_ref().is_some_and(want)).and_then(|i| fresh[i].take());
     // The same workspace first, then whichever has the number now.
     let mut out: Vec<Option<CardPlan>> = old.iter().map(|&(target, _)| take(&|f| f.target == target)).collect();
     for (slot, &(_, idx)) in out.iter_mut().zip(old) {
         if slot.is_none() {
-            *slot = Some(take(&|f| f.idx == idx).unwrap_or(CardPlan { target: Target::Index(idx), idx, active: false }));
+            *slot = take(&|f| f.idx == idx).or_else(|| (!held.contains(&idx)).then_some(CardPlan { target: Target::Index(idx), idx, active: false }));
         }
     }
     let mut out: Vec<CardPlan> = out.into_iter().flatten().collect();
@@ -184,10 +187,12 @@ pub fn cycle(app: &Rc<App>) {
     }
 }
 
-/// The workspace after `at` among `used` (idx, id) pairs sorted by idx, wrapping around.
+/// The workspace after `at` among `used` (idx, id) pairs, by number in whatever order the cards
+/// are in, wrapping around to the lowest.
 fn next_used(used: &[(u64, u64)], at: Option<u64>) -> Option<(u64, u64)> {
     let at = at?;
-    used.iter().copied().find(|&(idx, _)| idx > at).or_else(|| used.first().copied()).filter(|&(idx, _)| idx != at)
+    let after = used.iter().copied().filter(|&(idx, _)| idx > at).min_by_key(|&(idx, _)| idx);
+    after.or_else(|| used.iter().copied().min_by_key(|&(idx, _)| idx)).filter(|&(idx, _)| idx != at)
 }
 
 pub fn changed(_app: &App) {
@@ -432,7 +437,9 @@ fn load(st: &Shared, keep: bool) {
     let mut plans = card_list(&s.app.spaces.borrow(), &s.output, kit::wm::which() == kit::wm::Wm::Niri, always, PER_ROW * ROWS);
     if keep && !s.cards.is_empty() {
         let old: Vec<(Target, u64)> = s.cards.iter().map(|c| (c.target, c.idx)).collect();
-        plans = steady(&old, plans, PER_ROW * ROWS);
+        let niri = kit::wm::which() == kit::wm::Wm::Niri;
+        let elsewhere: Vec<u64> = if niri { Vec::new() } else { s.app.spaces.borrow().iter().filter(|sp| sp.output != s.output).map(|sp| sp.idx).collect() };
+        plans = steady(&old, plans, PER_ROW * ROWS, &elsewhere);
     }
     s.cards = plans.into_iter().map(|plan| {
         let mine: Vec<&compositor::Window> = windows.iter().filter(|w| plan.target == Target::Id(w.space)).collect();
@@ -867,13 +874,20 @@ mod tests {
         // Cards 1, 2 (empty, being left) and 3; then the compositor drops 2 and makes 4.
         let old = [(Target::Id(1), 1), (Target::Id(2), 2), (Target::Id(3), 3)];
         let fresh = vec![plan(Target::Id(1), 1, false), plan(Target::Id(3), 3, true), plan(Target::Index(4), 4, false)];
-        let kept = steady(&old, fresh, 12);
+        let kept = steady(&old, fresh, 12, &[]);
         assert_eq!(numbers(&kept), [1, 2, 3, 4], "3 stays where it was clicked");
         assert_eq!(kept[1].target, Target::Index(2), "the gone workspace is an empty slot of its number");
         assert!(kept[2].active);
         // A workspace that took the number of one that went away fills its slot.
-        let kept = steady(&[(Target::Id(7), 2)], vec![plan(Target::Id(8), 2, true)], 12);
+        let kept = steady(&[(Target::Id(7), 2)], vec![plan(Target::Id(8), 2, true)], 12, &[]);
         assert_eq!(kept[0].target, Target::Id(8));
+        // niri numbers by place: when 2 goes, 3 becomes 2 and no second "2" is left behind.
+        let old = [(Target::Id(1), 1), (Target::Id(2), 2), (Target::Id(3), 3)];
+        let fresh = vec![plan(Target::Id(1), 1, false), plan(Target::Id(3), 2, true), plan(Target::Id(4), 3, false)];
+        assert_eq!(numbers(&steady(&old, fresh, 12, &[])), [1, 2, 3]);
+        // A number now on another screen isn't kept here.
+        let fresh = vec![plan(Target::Id(1), 1, true)];
+        assert_eq!(numbers(&steady(&[(Target::Id(1), 1), (Target::Id(2), 2)], fresh, 12, &[2])), [1]);
     }
 
     #[test]
@@ -883,6 +897,11 @@ mod tests {
         assert_eq!(next_used(&used, Some(4)), Some((1, 11)));
         assert_eq!(next_used(&[(2, 12)], Some(2)), None);
         assert_eq!(next_used(&used, None), None);
+        // A workspace made while the panel is open is the last card, and still comes in its turn.
+        let joined = [(1, 11), (3, 13), (2, 12)];
+        assert_eq!(next_used(&joined, Some(1)), Some((2, 12)));
+        assert_eq!(next_used(&joined, Some(2)), Some((3, 13)));
+        assert_eq!(next_used(&joined, Some(3)), Some((1, 11)));
     }
 
     fn space(id: u64, idx: u64, output: &str, filled: bool, active: bool) -> compositor::Space {

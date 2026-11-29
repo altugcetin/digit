@@ -5,10 +5,8 @@ use crate::config::Config;
 use crate::devices::Gadget;
 use crate::draw::{self, Face};
 use gtk::{gsk, pango, prelude::*};
-use kit::palette::{Palette, Rgb};
+use kit::palette::{GREEN, Palette, RED};
 
-const GREEN: Rgb = Rgb::new(0.19, 0.82, 0.35);
-const RED: Rgb = Rgb::new(1.0, 0.27, 0.23);
 
 /// Device batteries, plus the phone's while KDE Connect reaches it.
 pub fn list(app: &App) -> Vec<Gadget> {

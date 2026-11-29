@@ -120,6 +120,12 @@ pub struct Palette {
 /// How strongly a tile at rest is drawn: ink over the body this much, or the card color.
 pub const TILE_REST: f64 = 0.06;
 
+/// The fixed status colors, the same on every surface and wallpaper: green for calls, charging
+/// and success, red for recording, a muted microphone and a low battery, yellow for Power Saver.
+pub const GREEN: Rgb = Rgb::new(0.19, 0.82, 0.35);
+pub const RED: Rgb = Rgb::new(1.0, 0.27, 0.23);
+pub const YELLOW: Rgb = Rgb::new(1.0, 0.84, 0.04);
+
 impl Palette {
     /// A tile, button or well on the body, `t` as strong as ink over it would be. At
     /// [`TILE_REST`] it is the card color; lighter ones fade into the body, and stronger ones (a

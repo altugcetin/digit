@@ -218,9 +218,6 @@ impl Mark {
     }
 }
 
-const BATTERY_GREEN: Rgb = Rgb::new(0.19, 0.82, 0.35);
-const BATTERY_RED: Rgb = Rgb::new(1.0, 0.27, 0.23);
-const BATTERY_YELLOW: Rgb = Rgb::new(1.0, 0.84, 0.04);
 
 /// The arcs lit for a Wi-Fi signal of `strength` (0–100): the dot always, then one arc each.
 fn wifi_arcs(strength: u8) -> u8 {
@@ -263,7 +260,7 @@ fn battery(s: &gtk::Snapshot, widget: &Strip, cfg: &crate::config::Config, (x, m
     let level = (b.level as f64 / 100.0).clamp(0.0, 1.0);
     let low = !b.powered() && (b.level as f64) <= kit::power::LOW;
     // Held on the charger (a charge limit), the fill steps back so the plug reads over it.
-    let tint = if b.charging { BATTERY_GREEN } else if saving { BATTERY_YELLOW } else if low { BATTERY_RED } else if b.plugged { ink.alpha(0.45) } else { ink };
+    let tint = if b.charging { kit::palette::GREEN } else if saving { kit::palette::YELLOW } else if low { kit::palette::RED } else if b.plugged { ink.alpha(0.45) } else { ink };
     let inner = w - 4.0;
     if level > 0.0 {
         draw::fill(s, &draw::round(x + 2.0, y + 2.0, (inner * level).max(2.0), h - 4.0, 1.8), tint);
@@ -633,9 +630,9 @@ impl Strip {
         }
         let saving = app.power.borrow().saving();
         let battery_now = app.battery.get();
-        // Power Saver is on, perhaps on its own for a low battery. With a battery, its yellow
-        // says so.
-        if saving && battery_now.is_none() {
+        // Power Saver is on, perhaps on its own for a low battery. With a battery its yellow
+        // says so, except while charging, when the battery is green.
+        if saving && battery_now.is_none_or(|b| b.charging) {
             glyphs.push((Mark::Glyph("eco"), None));
         }
         if let Some(b) = battery_now {

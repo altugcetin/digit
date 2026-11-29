@@ -11,7 +11,7 @@ use kit::bluez;
 use kit::corners::{Corner, Panel};
 use kit::motion::{self, Tween};
 use kit::nm;
-use kit::palette::Rgb;
+use kit::palette::{RED, Rgb};
 use std::cell::RefCell;
 use std::rc::{Rc, Weak};
 use zbus::zvariant::OwnedObjectPath;
@@ -84,7 +84,6 @@ struct Net {
     online: bool,
 }
 
-const RED: Rgb = Rgb::new(1.0, 0.27, 0.23);
 /// How quickly a wheel glide closes in on its target (as `kit::scroll`), and how long a touchpad
 /// fling coasts.
 const WHEEL_TAU: f64 = 70_000.0;

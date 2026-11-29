@@ -10,7 +10,7 @@ use crate::feel::Feel;
 use crate::paint::Paint;
 use gtk::{cairo, gdk, glib, pango, prelude::*};
 use gtk4_layer_shell::{Edge, KeyboardMode, Layer, LayerShell};
-use kit::palette::Rgb;
+use kit::palette::{RED, Rgb};
 use kit::motion::Tween;
 use kit::deskwidget::{Ink, Tone};
 use std::cell::RefCell;
@@ -21,7 +21,6 @@ use std::time::Duration;
 const AIR: f64 = 28.0;
 /// How far a widget's card reaches past what it shows.
 pub(crate) const CARD_PAD: f64 = 16.0;
-const RED: Rgb = Rgb::new(1.0, 0.27, 0.23);
 
 /// How a desktop widget draws over the wallpaper: its ink, a shadow under that ink when it sits
 /// straight on the wallpaper, and the card under it when it has one.
