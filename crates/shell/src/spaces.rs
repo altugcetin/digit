@@ -63,6 +63,25 @@ fn card_list(spaces: &[compositor::Space], output: &str, niri: bool, always: i64
     cards
 }
 
+/// While the panel is open its cards stay where they are: a workspace that went away keeps its
+/// place as an empty slot of its number, and new ones join at the end. Otherwise the compositor
+/// dropping the empty workspace just left slides every card after it under the pointer.
+fn steady(old: &[(Target, u64)], fresh: Vec<CardPlan>, cap: usize) -> Vec<CardPlan> {
+    let mut fresh: Vec<Option<CardPlan>> = fresh.into_iter().map(Some).collect();
+    let mut take = |want: &dyn Fn(&CardPlan) -> bool| fresh.iter().position(|f| f.as_ref().is_some_and(want)).and_then(|i| fresh[i].take());
+    // The same workspace first, then whichever has the number now.
+    let mut out: Vec<Option<CardPlan>> = old.iter().map(|&(target, _)| take(&|f| f.target == target)).collect();
+    for (slot, &(_, idx)) in out.iter_mut().zip(old) {
+        if slot.is_none() {
+            *slot = Some(take(&|f| f.idx == idx).unwrap_or(CardPlan { target: Target::Index(idx), idx, active: false }));
+        }
+    }
+    let mut out: Vec<CardPlan> = out.into_iter().flatten().collect();
+    out.extend(fresh.into_iter().flatten());
+    out.truncate(cap);
+    out
+}
+
 struct Card {
     target: Target,
     idx: u64,
@@ -160,7 +179,7 @@ pub fn cycle(app: &Rc<App>) {
         next
     };
     if let Some((_, id)) = next {
-        compositor::focus_space(id);
+        send(move || compositor::focus_space(id));
         st.borrow().paint.queue_draw();
     }
 }
@@ -176,7 +195,7 @@ pub fn changed(_app: &App) {
     if let Some(st) = st {
         let open = st.borrow().open;
         if open {
-            load(&st);
+            load(&st, true);
             region(&st);
             st.borrow().paint.queue_draw();
         }
@@ -391,7 +410,7 @@ fn build(app: &Rc<App>) -> Shared {
                 }).await;
                 glib::timeout_add_local_once(Duration::from_millis(120), move || {
                     if let Some(st) = weak.upgrade() {
-                        load(&st);
+                        load(&st, true);
                         st.borrow().paint.queue_draw();
                     }
                 });
@@ -402,14 +421,19 @@ fn build(app: &Rc<App>) -> Shared {
     st
 }
 
-fn load(st: &Shared) {
+/// Reads the workspaces again; `steady` keeps the cards in their places (see `steady`).
+fn load(st: &Shared, keep: bool) {
     let windows = compositor::windows();
     let specials = kit::wm::specials();
     let mut s = st.borrow_mut();
     let scale = s.window.scale_factor().max(1);
     let apps = s.app.apps.clone();
     let always = s.app.prefs.borrow().spaces_always;
-    let plans = card_list(&s.app.spaces.borrow(), &s.output, kit::wm::which() == kit::wm::Wm::Niri, always, PER_ROW * ROWS);
+    let mut plans = card_list(&s.app.spaces.borrow(), &s.output, kit::wm::which() == kit::wm::Wm::Niri, always, PER_ROW * ROWS);
+    if keep && !s.cards.is_empty() {
+        let old: Vec<(Target, u64)> = s.cards.iter().map(|c| (c.target, c.idx)).collect();
+        plans = steady(&old, plans, PER_ROW * ROWS);
+    }
     s.cards = plans.into_iter().map(|plan| {
         let mine: Vec<&compositor::Window> = windows.iter().filter(|w| plan.target == Target::Id(w.space)).collect();
         Card {
@@ -470,7 +494,7 @@ fn show(st: &Shared, output: Option<String>) {
             }));
         }
     }
-    load(st);
+    load(st, false);
     {
         let mut s = st.borrow_mut();
         let active = s.cards.iter().position(|c| c.active);
@@ -526,14 +550,33 @@ fn pick(st: &Shared, spot: Spot) {
     };
     close(st);
     if let Some((space, id)) = target {
-        glib::spawn_future_local(async move {
-            let _ = gio::spawn_blocking(move || match space {
-                Some(Target::Id(id)) => compositor::focus_space(id),
-                Some(Target::Index(idx)) => { kit::wm::focus_space_index(idx, &output); },
-                None => compositor::focus_after_panel(id),
-            }).await;
+        send(move || match space {
+            Some(Target::Id(id)) => compositor::focus_space(id),
+            Some(Target::Index(idx)) => { kit::wm::focus_space_index(idx, &output); },
+            None => compositor::focus_after_panel(id),
         });
     }
+}
+
+thread_local! {
+    /// The switch asked for last and not yet sent, and whether one is being sent now.
+    static NEXT: RefCell<Option<Box<dyn FnOnce() + Send>>> = RefCell::new(None);
+    static SENDING: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Sends switches to the compositor one at a time, in the order they were asked for. Picks
+/// faster than it answers keep only the last, which is where the user means to end up.
+fn send(job: impl FnOnce() + Send + 'static) {
+    NEXT.with(|n| *n.borrow_mut() = Some(Box::new(job)));
+    if SENDING.with(|s| s.replace(true)) {
+        return;
+    }
+    glib::spawn_future_local(async {
+        while let Some(job) = NEXT.with(|n| n.borrow_mut().take()) {
+            let _ = gio::spawn_blocking(job).await;
+        }
+        SENDING.with(|s| s.set(false));
+    });
 }
 
 fn hover(st: &Shared, at: Option<Spot>) {
@@ -817,6 +860,21 @@ impl State {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn open_cards_keep_their_places_as_workspaces_come_and_go() {
+        let plan = |target, idx, active| CardPlan { target, idx, active };
+        // Cards 1, 2 (empty, being left) and 3; then the compositor drops 2 and makes 4.
+        let old = [(Target::Id(1), 1), (Target::Id(2), 2), (Target::Id(3), 3)];
+        let fresh = vec![plan(Target::Id(1), 1, false), plan(Target::Id(3), 3, true), plan(Target::Index(4), 4, false)];
+        let kept = steady(&old, fresh, 12);
+        assert_eq!(numbers(&kept), [1, 2, 3, 4], "3 stays where it was clicked");
+        assert_eq!(kept[1].target, Target::Index(2), "the gone workspace is an empty slot of its number");
+        assert!(kept[2].active);
+        // A workspace that took the number of one that went away fills its slot.
+        let kept = steady(&[(Target::Id(7), 2)], vec![plan(Target::Id(8), 2, true)], 12);
+        assert_eq!(kept[0].target, Target::Id(8));
+    }
 
     #[test]
     fn super_tab_steps_through_used_workspaces_and_wraps() {
