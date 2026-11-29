@@ -4,20 +4,78 @@ use gio_unix::DesktopAppInfo;
 use gtk::{gdk, gio, glib, prelude::*};
 use std::rc::Rc;
 
+/// Which mark the menu bar shows at the top left (see `kit::logo`).
+#[derive(Clone, PartialEq)]
+enum Mark {
+    Distro,
+    Digit,
+    /// The user's own picture: its file, when it was last changed, and whether it takes the
+    /// bar's text color.
+    Own(std::path::PathBuf, Option<std::time::SystemTime>, bool),
+}
+
+fn chosen() -> Mark {
+    let t = crate::config::table();
+    match kit::prefs::text(&t, kit::logo::KEY, "distro").as_str() {
+        "digit" => Mark::Digit,
+        "custom" => match kit::logo::file() {
+            Some(path) => {
+                let stamp = std::fs::metadata(&path).and_then(|m| m.modified()).ok();
+                Mark::Own(path, stamp, kit::prefs::flag(&t, kit::logo::TINT, true))
+            }
+            None => Mark::Distro,
+        },
+        _ => Mark::Distro,
+    }
+}
+
 thread_local! {
-    static DIGIT_LOGO: std::cell::Cell<bool> = std::cell::Cell::new(kit::prefs::text(&crate::config::table(), "menubar_logo", "distro") == "digit");
+    static MARK: std::cell::RefCell<Mark> = std::cell::RefCell::new(chosen());
+    /// The user's picture as last loaded, for its file and the screen scale.
+    static OWN: std::cell::RefCell<Option<(Mark, i32, gtk::IconPaintable)>> = const { std::cell::RefCell::new(None) };
 }
 
 pub fn prefs_changed(app: &Rc<App>) {
-    let digit = kit::prefs::text(&crate::config::table(), "menubar_logo", "distro") == "digit";
-    if DIGIT_LOGO.with(|old| old.replace(digit) != digit) {
+    let mark = chosen();
+    if MARK.with(|old| old.replace(mark.clone()) != mark) {
         app.redraw();
     }
 }
 
-/// Draw the compact brand tile; return false to keep the distribution logo.
-pub fn logo(s: &gtk::Snapshot, app: &App, x: f64, y: f64, size: f64) -> bool {
-    if !DIGIT_LOGO.with(std::cell::Cell::get) {
+/// Draws the Digit tile or the user's own picture; false leaves the distribution's logo.
+pub fn logo(s: &gtk::Snapshot, app: &App, x: f64, y: f64, size: f64, scale: i32, ink: kit::palette::Rgb) -> bool {
+    let mark = MARK.with(|m| m.borrow().clone());
+    if let Mark::Own(path, _, tint) = &mark {
+        let px = size.round() as i32;
+        let picture = OWN.with(|own| {
+            let mut own = own.borrow_mut();
+            if !own.as_ref().is_some_and(|(m, k, _)| *m == mark && *k == scale) {
+                let p = gtk::IconPaintable::for_file(&gio::File::for_path(path), px, scale);
+                *own = Some((mark.clone(), scale, p));
+            }
+            own.as_ref().map(|(_, _, p)| p.clone())
+        });
+        let Some(picture) = picture else { return false };
+        let at = gtk::graphene::Point::new(x as f32, y as f32);
+        let draw = || {
+            s.save();
+            s.translate(&at);
+            picture.snapshot(s, size, size);
+            s.restore();
+        };
+        if *tint {
+            // Its shape in the bar's text color, like the other marks.
+            s.push_mask(gtk::gsk::MaskMode::Alpha);
+            draw();
+            s.pop();
+            s.append_color(&ink.rgba(), &gtk::graphene::Rect::new(x as f32, y as f32, size as f32, size as f32));
+            s.pop();
+        } else {
+            draw();
+        }
+        return true;
+    }
+    if mark != Mark::Digit {
         return false;
     }
     let pal = app.palette_at(App::now());

@@ -1276,9 +1276,35 @@ fn menu_bar(body: &gtk::Box, t: &toml::Table) {
     let items = LOOKS.iter().map(|(v, name)| (*name, kit::pictures::menubar_look(v).upcast())).collect();
     let backdrop = tiles(&bar, "blur_on", "Menu bar backdrop", detail.unwrap_or("Adaptive stays clear over the wallpaper and turns to glass when windows are open"), items, LOOKS.iter().position(|l| l.0 == look).unwrap_or(0), |i| save("menubar_look", toml::Value::String(LOOKS[i].0.into())));
     controlled_row(&backdrop, "menubar_look", "Adaptive stays clear over the wallpaper and turns to glass when windows are open");
-    choice(&bar, "deployed_code", "Menu bar logo", "The mark at the top left", "menubar_logo", &[("distro", "Distribution"), ("digit", "Digit")], &prefs::get_str(t, "menubar_logo", "distro"));
+    logo(&bar, t);
     slider(&bar, "height", "Bar height", "Used by the full-width bar", "wide_height", (28.0, 56.0, 1.0), prefs::get_f64(&t, "wide_height", 34.0), 34.0, 0);
     toggle(&bar, "widgets", "Menu bar app icons", "Shows the icons apps like Discord or Steam put in the system tray. Applies after digit restarts", "tray", prefs::get_bool(&t, "tray", true));
+}
+
+/// The mark at the top left: the distribution's, Digit's, or the user's own SVG or PNG.
+fn logo(card: &gtk::Box, t: &toml::Table) {
+    let mark = choice(card, "deployed_code", "Menu bar logo", "The mark at the top left", kit::logo::KEY, &[("distro", "Distribution"), ("digit", "Digit"), ("custom", "Your own")], &prefs::get_str(t, kit::logo::KEY, "distro"));
+    let (row, end) = ui::row(Some("image"), "Your logo", "An SVG or PNG with a clear background, best square. An SVG stays sharp at any size");
+    let pick = ui::button(if kit::logo::file().is_some() { "Change…" } else { "Choose…" }, "");
+    pick.set_valign(gtk::Align::Center);
+    pick.connect_clicked(|b| {
+        let b = b.clone();
+        let start = glib::user_special_dir(glib::UserDirectory::Pictures).unwrap_or_else(glib::home_dir);
+        ui::choose_picture(ui::root(&b), &start, "Choose a logo", ("SVG or PNG pictures", &["image/svg+xml", "image/png"]), move |path| match kit::logo::adopt(&path) {
+            // Saving the choice again tells the shell the picture changed.
+            Ok(_) => {
+                if save(kit::logo::KEY, toml::Value::String("custom".into())) {
+                    b.set_label("Change…");
+                }
+            }
+            Err(e) => ui::fail(&format!("Couldn't use that picture: {e}")),
+        });
+    });
+    end.append(&pick);
+    card.append(&row);
+    mark.enable_when(&row, |v| v == "custom");
+    let tint = toggle(card, "format_color_fill", "Match the bar's color", "Draws your logo in the bar's text color. Turn off for a logo in its own colors", kit::logo::TINT, prefs::get_bool(t, kit::logo::TINT, true));
+    mark.enable_when(&tint, |v| v == "custom");
 }
 
 /// The workspace pill and the Workspaces panel.

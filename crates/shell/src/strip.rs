@@ -529,7 +529,7 @@ impl Strip {
         let mut x = gap;
         let logo = imp.logo.borrow().as_ref().and_then(|(_, l)| l.clone());
         pill(s, Zone::Logo, x, 36.0, &|| {
-            if crate::menubar::logo(s, &app, x + 18.0 - logo_px as f64 / 2.0, mid - logo_px as f64 / 2.0, logo_px as f64) {
+            if crate::menubar::logo(s, &app, x + 18.0 - logo_px as f64 / 2.0, mid - logo_px as f64 / 2.0, logo_px as f64, scale, ink_main) {
                 return;
             }
             match &logo {

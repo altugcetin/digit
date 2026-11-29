@@ -437,13 +437,20 @@ pub fn choose_folder(parent: Option<gtk::Window>, initial: &std::path::Path, don
 /// Asks for a picture with the system chooser, opening in `initial`; the same care for a
 /// layer-shell host as in [`choose_folder`].
 pub fn choose_image(parent: Option<gtk::Window>, initial: &std::path::Path, done: impl FnOnce(std::path::PathBuf) + 'static) {
+    choose_picture(parent, initial, "Choose a picture", ("Pictures", &["image/*"]), done);
+}
+
+/// [`choose_image`] with its own title, and a filter of a name and the types it lets through.
+pub fn choose_picture(parent: Option<gtk::Window>, initial: &std::path::Path, title: &str, kinds: (&str, &[&str]), done: impl FnOnce(std::path::PathBuf) + 'static) {
     use gtk4_layer_shell::LayerShell;
     let chooser = gtk::FileDialog::new();
-    chooser.set_title("Choose a picture");
+    chooser.set_title(title);
     chooser.set_accept_label(Some("Choose"));
     let filter = gtk::FileFilter::new();
-    filter.set_name(Some("Pictures"));
-    filter.add_mime_type("image/*");
+    filter.set_name(Some(kinds.0));
+    for kind in kinds.1 {
+        filter.add_mime_type(kind);
+    }
     chooser.set_default_filter(Some(&filter));
     if initial.is_dir() { chooser.set_initial_folder(Some(&gtk::gio::File::for_path(initial))); }
     let overlay = parent.as_ref().is_some_and(|w| w.is_layer_window());

@@ -11,6 +11,7 @@ pub mod calc;
 pub mod color;
 pub mod corners;
 pub mod distro;
+pub mod logo;
 pub mod drag;
 pub mod effects;
 pub mod folder;
