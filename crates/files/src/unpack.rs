@@ -25,6 +25,43 @@ fn command(name: &str, path: &str, out: &str, locked: bool, has: impl Fn(&str) -
     }
 }
 
+fn jail(argv: Vec<String>, archive: &Path, out: Option<&Path>) -> Option<Vec<String>> {
+    let exe = std::fs::canonicalize(glib::find_program_in_path(argv.first()?)?).ok()?;
+    let dir = archive.parent()?;
+    let mut jail: Vec<String> = ["bwrap", "--ro-bind", "/usr", "/usr", "--ro-bind", "/etc", "/etc", "--proc", "/proc", "--dev", "/dev", "--tmpfs", "/tmp"].map(String::from).to_vec();
+    for top in ["/lib", "/lib64", "/bin", "/sbin"] {
+        match std::fs::read_link(top) {
+            Ok(t) => jail.extend(["--symlink".into(), t.to_string_lossy().into_owned(), top.into()]),
+            Err(_) if Path::new(top).is_dir() => jail.extend(["--ro-bind", top, top].map(String::from)),
+            Err(_) => {}
+        }
+    }
+    let home = if exe.starts_with("/nix") { Some(Path::new("/nix")) } else if exe.starts_with("/usr") { None } else { exe.parent() };
+    let mut bind = |how: &str, path: &Path| jail.extend([how.into(), path.to_string_lossy().into_owned(), path.to_string_lossy().into_owned()]);
+    if let Some(home) = home {
+        bind("--ro-bind", home);
+    }
+    bind("--ro-bind", dir);
+    if let Some(out) = out {
+        bind("--bind", out);
+    }
+    jail.extend(["--chdir".into(), dir.to_string_lossy().into_owned()]);
+    jail.extend(["--unshare-all", "--die-with-parent", "--new-session", "--clearenv", "--setenv", "PATH", "/usr/bin:/bin", "--setenv", "LANG", "C.UTF-8", "--setenv", "HOME", "/tmp", "--"].map(String::from));
+    jail.push(exe.to_string_lossy().into_owned());
+    jail.extend(argv.into_iter().skip(1));
+    Some(jail)
+}
+
+fn guarded(argv: Vec<String>, archive: &Path, out: &Path, has: impl Fn(&str) -> bool) -> Result<Vec<String>, &'static str> {
+    if has("bwrap") {
+        jail(argv, archive, Some(out)).ok_or("Couldn't start the extractor")
+    } else if argv.first().is_some_and(|a| a == "7z") {
+        Err("Extracting this needs bubblewrap (install bubblewrap)")
+    } else {
+        Ok(argv)
+    }
+}
+
 fn tarball(name: &str) -> bool {
     let lower = name.to_lowercase();
     lower.contains(".tar") || [".tgz", ".txz", ".tbz2"].iter().any(|e| lower.ends_with(e))
@@ -32,8 +69,10 @@ fn tarball(name: &str) -> bool {
 
 /// Whether 7-Zip says the archive, or something in it, needs a password.
 fn locked(path: &Path) -> bool {
-    let mut cmd = std::process::Command::new("7z");
-    cmd.args(["l", "-slt", "--"]).arg(path).stdin(std::process::Stdio::null()).stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::null());
+    let list = ["7z", "l", "-slt", "--"].map(String::from).into_iter().chain([path.to_string_lossy().into_owned()]).collect();
+    let Some(argv) = jail(list, path, None) else { return false };
+    let mut cmd = std::process::Command::new(&argv[0]);
+    cmd.args(&argv[1..]).stdin(std::process::Stdio::null()).stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::null());
     ops::detach(&mut cmd);
     let Ok(mut child) = cmd.spawn() else { return false };
     let found = child.stdout.take().is_some_and(says_locked);
@@ -68,7 +107,7 @@ pub fn extract(files: Vec<gio::File>) {
 async fn next(mut queue: VecDeque<Archive>) {
     while let Some(a) = queue.pop_front() {
         let path = a.path.clone();
-        let check = !tarball(&a.name) && glib::find_program_in_path("7z").is_some();
+        let check = !tarball(&a.name) && ["7z", "bwrap"].iter().all(|p| glib::find_program_in_path(p).is_some());
         if check && gio::spawn_blocking(move || locked(&path)).await.unwrap_or(false) {
             ask(a, false, move || {
                 glib::spawn_future_local(next(queue));
@@ -83,11 +122,12 @@ fn start(a: Archive, password: Option<Secret>) {
     let target = ops::unique(&gio::File::for_path(&a.dir), ops::split_ext(&a.name).0);
     let Some(out) = target.path() else { return };
     let (path, into) = (a.path.to_string_lossy(), out.to_string_lossy());
-    let (argv, make) = match command(&a.name, &path, &into, password.is_some(), |bin| glib::find_program_in_path(bin).is_some()) {
-        Ok(found) => found,
+    let has = |bin: &str| glib::find_program_in_path(bin).is_some();
+    let argv = match command(&a.name, &path, &into, password.is_some(), has).and_then(|(argv, _)| guarded(argv, &a.path, &out, has)) {
+        Ok(argv) => argv,
         Err(why) => return crate::toast(why),
     };
-    if make && std::fs::create_dir_all(&out).is_err() {
+    if std::fs::create_dir_all(&out).is_err() {
         return crate::toast("Couldn't create the folder");
     }
     let plan = Plan::Run(argv, a.dir.clone(), Some(out.clone()));
@@ -163,6 +203,67 @@ mod tests {
         assert_eq!(run("a.tgz", false, &["7z"]), Err("tar isn't installed"));
         assert!(run("a.rar", false, &["unzip", "tar"]).is_err());
         assert!(!command("a.7z", "/d/a", "/d/o", true, |_| true).unwrap().0.iter().any(|w| w.starts_with("-p")));
+    }
+
+    #[test]
+    fn seven_zip_never_runs_outside_the_sandbox() {
+        let argv = |w: &[&str]| w.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        let (a, o) = (Path::new("/d/a.7z"), Path::new("/d/a"));
+        assert_eq!(guarded(argv(&["7z", "x"]), a, o, |b| b != "bwrap"), Err("Extracting this needs bubblewrap (install bubblewrap)"));
+        assert_eq!(guarded(argv(&["unzip", "-q"]), a, o, |b| b != "bwrap"), Ok(argv(&["unzip", "-q"])));
+        if glib::find_program_in_path("bwrap").is_some() && glib::find_program_in_path("tar").is_some() {
+            let jailed = guarded(argv(&["tar", "-x"]), a, o, |_| true).unwrap();
+            assert_eq!(jailed[0], "bwrap");
+            assert!(jailed.windows(3).any(|w| w == ["--bind", "/d/a", "/d/a"]) && jailed.windows(3).any(|w| w == ["--ro-bind", "/d", "/d"]));
+            assert_eq!(jailed.last().map(String::as_str), Some("-x"));
+        }
+    }
+
+    #[test]
+    fn an_extractor_writes_only_into_its_own_folder() {
+        if glib::find_program_in_path("bwrap").is_none() {
+            return;
+        }
+        let root = std::env::temp_dir().join(format!("digit-jail-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let (dir, aside) = (root.join("downloads"), root.join("home"));
+        let out = dir.join("a");
+        for d in [&out, &aside] {
+            std::fs::create_dir_all(d).unwrap();
+        }
+        std::fs::write(dir.join("a.zip"), "zip").unwrap();
+        let script = format!("cat a.zip > a/inside; echo x > outside; echo x > {0}/escaped; ln -s {0} a/link; echo x > a/link/through", aside.display());
+        let argv = jail(["sh", "-c", &script].map(String::from).to_vec(), &dir.join("a.zip"), Some(&out)).unwrap();
+        let _ = std::process::Command::new(&argv[0]).args(&argv[1..]).stderr(std::process::Stdio::null()).status().unwrap();
+        assert_eq!(std::fs::read_to_string(out.join("inside")).unwrap(), "zip");
+        assert!(!dir.join("outside").exists());
+        assert!(!aside.join("escaped").exists() && !aside.join("through").exists());
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn tarballs_and_zips_still_extract_inside_the_sandbox() {
+        if ["bwrap", "tar", "zip", "unzip"].iter().any(|p| glib::find_program_in_path(p).is_none()) {
+            return;
+        }
+        let dir = std::env::temp_dir().join(format!("digit-jailed-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("a.txt"), "hello").unwrap();
+        let quiet = || std::process::Stdio::null();
+        assert!(std::process::Command::new("tar").args(["-czf", "t.tar.gz", "a.txt"]).current_dir(&dir).status().unwrap().success());
+        assert!(std::process::Command::new("zip").args(["-q", "z.zip", "a.txt"]).current_dir(&dir).stdout(quiet()).status().unwrap().success());
+        for name in ["t.tar.gz", "z.zip"] {
+            let (archive, out) = (dir.join(name), dir.join(format!("{name}.out")));
+            std::fs::create_dir_all(&out).unwrap();
+            let has = |b: &str| glib::find_program_in_path(b).is_some();
+            let (argv, _) = command(name, &archive.to_string_lossy(), &out.to_string_lossy(), false, has).unwrap();
+            let argv = guarded(argv, &archive, &out, has).unwrap();
+            assert_eq!(argv[0], "bwrap");
+            assert!(std::process::Command::new(&argv[0]).args(&argv[1..]).current_dir(&dir).status().unwrap().success(), "{name}");
+            assert_eq!(std::fs::read_to_string(out.join("a.txt")).unwrap(), "hello", "{name}");
+        }
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

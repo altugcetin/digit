@@ -710,13 +710,14 @@ pub fn empty_trash() {
 /// Runs a tool to its end, giving it `password` if it has one to read.
 fn tool(argv: &[String], cwd: &std::path::Path, made: Option<PathBuf>, password: Option<Secret>, st: &State, cancel: &gio::Cancellable, errors: &mut Vec<String>) {
     use std::process::Stdio;
-    note(st, |s| s.now = argv.first().cloned().unwrap_or_default());
+    let name = program(argv);
+    note(st, |s| s.now = name.clone());
     let mut cmd = std::process::Command::new(&argv[0]);
     cmd.args(&argv[1..]).current_dir(cwd).stdin(if password.is_some() { Stdio::piped() } else { Stdio::null() }).stdout(Stdio::null()).stderr(Stdio::piped());
     detach(&mut cmd);
     let mut child = match cmd.spawn() {
         Ok(child) => child,
-        Err(e) => return errors.push(format!("{}: {e}", argv[0])),
+        Err(e) => return errors.push(format!("{name}: {e}")),
     };
     // Read while it runs: a full pipe would stop the tool for good.
     let complaint = child.stderr.take().map(|e| std::thread::spawn(move || complaint(e)));
@@ -748,7 +749,7 @@ fn tool(argv: &[String], cwd: &std::path::Path, made: Option<PathBuf>, password:
                 if locked && wrong {
                     note(st, |s| s.wrong = true);
                 } else {
-                    errors.push(last.map_or_else(|| format!("{} failed", argv[0]), plainly));
+                    errors.push(last.map_or_else(|| format!("{name} failed"), plainly));
                 }
                 // What a tool that gave up had begun writing (often nothing yet: an empty
                 // file) goes, as on a cancel. It is always a new name this job made, never
@@ -759,6 +760,11 @@ fn tool(argv: &[String], cwd: &std::path::Path, made: Option<PathBuf>, password:
             Err(e) => return errors.push(e.to_string()),
         }
     }
+}
+
+fn program(argv: &[String]) -> String {
+    let real = if argv.first().is_some_and(|a| a == "bwrap") { argv.iter().skip_while(|w| *w != "--").nth(1) } else { argv.first() };
+    real.map(|p| std::path::Path::new(p).file_name().map_or_else(|| p.clone(), |n| n.to_string_lossy().into_owned())).unwrap_or_default()
 }
 
 /// What a tool said last, and whether it ever said its password was wrong.
@@ -1602,6 +1608,14 @@ pub fn unlocked(plan: Plan, password: Secret) -> (bool, usize) {
 mod tests {
     use super::*;
     use std::fs;
+
+    #[test]
+    fn a_sandboxed_tool_goes_by_its_own_name() {
+        let argv = |w: &[&str]| w.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        assert_eq!(program(&argv(&["7z", "x", "--", "a.7z"])), "7z");
+        assert_eq!(program(&argv(&["bwrap", "--ro-bind", "/usr", "/usr", "--", "/usr/bin/tar", "-x", "--", "a"])), "tar");
+        assert_eq!(program(&[]), "");
+    }
 
     #[test]
     fn copy_and_move_preserve_non_utf8_names() {
