@@ -38,6 +38,7 @@ struct FileData {
     icon: Option<String>,
     directory: bool,
     launcher: bool,
+    trusted: bool,
 }
 // Preserve distinct Unix filenames even when their display names contain replacement
 // characters. NUL cannot occur in a filename, so this prefix cannot collide with UTF-8.
@@ -63,7 +64,8 @@ fn scan(path: &Path) -> Result<Vec<FileData>, String> {
         }
         let file = path.join(info.name());
         let launcher = file.extension().is_some_and(|e| e == "desktop");
-        let app = launcher
+        let trusted = launcher && std::fs::metadata(&file).is_ok_and(|m| std::os::unix::fs::PermissionsExt::mode(&m.permissions()) & 0o100 != 0);
+        let app = trusted
             .then(|| gio_unix::DesktopAppInfo::from_filename(&file))
             .flatten();
         out.push(FileData {
@@ -81,6 +83,7 @@ fn scan(path: &Path) -> Result<Vec<FileData>, String> {
                 .map(|i| i.to_string()),
             directory: info.file_type() == gio::FileType::Directory,
             launcher,
+            trusted,
         });
     }
     out.sort_by_cached_key(|f| (f.label.to_lowercase(), f.name.clone()));
@@ -1504,9 +1507,13 @@ async fn materialize(d: Rc<RefCell<Desktop>>, files: Vec<FileData>) {
     }
 }
 
-fn open(data: &FileData) {
+fn open(app: Option<&Rc<App>>, data: &FileData) {
     if data.directory {
         show_files(&data.path);
+    } else if data.launcher && !data.trusted {
+        if let Some(app) = app {
+            app.request(crate::app::Peek::Note { text: format!("{} isn't trusted. Choose Allow Launching from its menu to run it", data.label) });
+        }
     } else if data.launcher {
         let path = data.path.clone();
         glib::spawn_future_local(async move {
@@ -1626,7 +1633,8 @@ fn controllers(d: &Rc<RefCell<Desktop>>, paint: &Paint) {
             menu(&d, on_icon, x, y);
         } else if let Some(file) = open_file {
             release_keyboard();
-            open(&file);
+            let app = d.borrow().app.upgrade();
+            open(app.as_ref(), &file);
         } else if button == 1 && n == 1 && on_icon {
             arm_drag(&d, x, y);
         }
@@ -1917,7 +1925,8 @@ fn controllers(d: &Rc<RefCell<Desktop>>, paint: &Paint) {
             gdk::Key::Return | gdk::Key::KP_Enter => {
                 let files = selected_files(&d);
                 release_keyboard();
-                files.iter().for_each(open);
+                let app = d.borrow().app.upgrade();
+                files.iter().for_each(|f| open(app.as_ref(), f));
             }
             gdk::Key::Delete | gdk::Key::KP_Delete => {
                 trash(&d, selected_files(&d).into_iter().map(|f| f.path).collect());

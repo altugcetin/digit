@@ -964,9 +964,17 @@ fn scan_hides_dotfiles_and_reads_desktop_entry_metadata() {
     let items = scan(&dir).unwrap();
     assert_eq!(items.len(), 2);
     let launcher = items.iter().find(|f| f.launcher).unwrap();
+    assert!(!launcher.trusted);
+    assert_eq!(launcher.label, "launch.desktop");
+    assert_ne!(launcher.icon.as_deref(), Some("folder"));
+    assert!(items.iter().any(|f| f.directory));
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::set_permissions(dir.join("launch.desktop"), std::fs::Permissions::from_mode(0o755)).unwrap();
+    let items = scan(&dir).unwrap();
+    let launcher = items.iter().find(|f| f.launcher).unwrap();
+    assert!(launcher.trusted);
     assert_eq!(launcher.label, "Desktop test");
     assert_eq!(launcher.icon.as_deref(), Some("folder"));
-    assert!(items.iter().any(|f| f.directory));
     std::fs::remove_dir_all(dir).unwrap();
 }
 #[test]
@@ -1065,15 +1073,16 @@ fn a_name_in_use_gets_the_next_number_and_copies_leave_the_source() {
 #[test]
 fn menus_follow_files_order_and_undo_shows_only_when_possible() {
     use MenuAction::*;
-    let empty = menu_entries(false, 0, false);
+    let empty = menu_entries(false, 0, false, false);
     assert_eq!(&empty[..3], &[NewFolder, Paste, SelectAll]);
     assert!(!empty.contains(&Undo));
-    assert!(menu_entries(false, 3, true).contains(&Undo));
-    assert_eq!(menu_entries(true, 1, true), vec![Open, Reveal, Separator, Cut, Copy, CopyPath, Separator, Rename, Duplicate, Separator, Trash]);
+    assert!(menu_entries(false, 3, true, false).contains(&Undo));
+    assert_eq!(menu_entries(true, 1, true, false), vec![Open, Reveal, Separator, Cut, Copy, CopyPath, Separator, Rename, Duplicate, Separator, Trash]);
+    assert_eq!(menu_entries(true, 1, false, true)[..3], [Open, AllowLaunching, Reveal]);
     for count in [2, 20] {
-        assert_eq!(menu_entries(true, count, false), vec![Open, Separator, Cut, Copy, Duplicate, Separator, Trash]);
+        assert_eq!(menu_entries(true, count, false, false), vec![Open, Separator, Cut, Copy, Duplicate, Separator, Trash]);
     }
-    for action in menu_entries(true, 1, false).into_iter().chain(menu_entries(false, 0, true)) {
+    for action in menu_entries(true, 1, false, true).into_iter().chain(menu_entries(false, 0, true, false)) {
         assert_eq!(action.glyph().is_empty(), action == Separator);
     }
 }

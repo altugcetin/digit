@@ -23,6 +23,7 @@ pub(super) enum MenuAction {
     Undo,
     Paste,
     SelectAll,
+    AllowLaunching,
 }
 impl MenuAction {
     pub(super) fn label(self) -> &'static str {
@@ -46,6 +47,7 @@ impl MenuAction {
             Self::Undo => "Undo",
             Self::Paste => "Paste",
             Self::SelectAll => "Select All",
+            Self::AllowLaunching => "Allow Launching",
         }
     }
 
@@ -71,6 +73,7 @@ impl MenuAction {
             Self::Undo => "undo",
             Self::Paste => "content_paste",
             Self::SelectAll => "select_all",
+            Self::AllowLaunching => "verified_user",
         }
     }
 
@@ -88,7 +91,7 @@ impl MenuAction {
         }
     }
 }
-pub(super) fn menu_entries(on_icon: bool, selected: usize, undo: bool) -> Vec<MenuAction> {
+pub(super) fn menu_entries(on_icon: bool, selected: usize, undo: bool, untrusted: bool) -> Vec<MenuAction> {
     use MenuAction::*;
     if !on_icon {
         let mut rows = vec![NewFolder, Paste, SelectAll];
@@ -99,6 +102,8 @@ pub(super) fn menu_entries(on_icon: bool, selected: usize, undo: bool) -> Vec<Me
         rows
     } else if selected > 1 {
         vec![Open, Separator, Cut, Copy, Duplicate, Separator, Trash]
+    } else if untrusted {
+        vec![Open, AllowLaunching, Reveal, Separator, Cut, Copy, CopyPath, Separator, Rename, Duplicate, Separator, Trash]
     } else {
         vec![Open, Reveal, Separator, Cut, Copy, CopyPath, Separator, Rename, Duplicate, Separator, Trash]
     }
@@ -114,7 +119,7 @@ pub(super) fn menu(d: &Rc<RefCell<Desktop>>, on_icon: bool, x: f64, y: f64) {
             app,
             state.monitor.clone(),
             state.folder.clone(),
-            menu_entries(on_icon, state.selected.len(), can_undo()),
+            menu_entries(on_icon, state.selected.len(), can_undo(), state.items.iter().any(|i| state.selected.contains(&i.data.name) && i.data.launcher && !i.data.trusted)),
             state
                 .items
                 .iter()
@@ -233,7 +238,25 @@ pub(super) fn menu(d: &Rc<RefCell<Desktop>>, on_icon: bool, x: f64, y: f64) {
                         eprintln!("digit: desktop settings: {e}");
                     }
                 }
-                MenuAction::Open => files.iter().for_each(open),
+                MenuAction::Open => {
+                    let app = app.upgrade();
+                    files.iter().for_each(|f| open(app.as_ref(), f));
+                }
+                MenuAction::AllowLaunching => {
+                    use std::os::unix::fs::PermissionsExt;
+                    for f in files.iter().filter(|f| f.launcher) {
+                        if let Ok(meta) = std::fs::metadata(&f.path) {
+                            let mut perms = meta.permissions();
+                            perms.set_mode(perms.mode() | 0o100);
+                            if let Err(e) = std::fs::set_permissions(&f.path, perms) {
+                                eprintln!("digit: allow launching: {e}");
+                            }
+                        }
+                    }
+                    if let Some(d) = weak.upgrade() {
+                        refresh(&d);
+                    }
+                }
                 MenuAction::Reveal => {
                     if let Some(file) = files.first() {
                         reveal_file(&file.path);
