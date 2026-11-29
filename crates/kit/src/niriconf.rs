@@ -34,6 +34,7 @@ fn kdl_str(s: &str) -> String {
             '\\' => out.push_str("\\\\"),
             '"' => out.push_str("\\\""),
             '\n' => out.push_str("\\n"),
+            c if c.is_control() => out.push_str(&format!("\\u{{{:x}}}", c as u32)),
             c => out.push(c),
         }
     }
@@ -466,6 +467,12 @@ pub fn prepare() -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn kdl_strings_spell_out_control_characters() {
+        assert_eq!(kdl_str("a\rb\tc\u{7}d\"e\\f\ng"), "\"a\\u{d}b\\u{9}c\\u{7}d\\\"e\\\\f\\ng\"");
+        assert!(!kdl_str("x\u{0}\u{1b}\u{85}y").chars().any(char::is_control));
+    }
 
     #[test]
     fn qt_environment_is_opt_in() {

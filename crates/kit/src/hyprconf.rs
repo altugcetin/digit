@@ -29,6 +29,7 @@ pub(crate) fn lua_str(s: &str) -> String {
             '\\' => out.push_str("\\\\"),
             '"' => out.push_str("\\\""),
             '\n' => out.push_str("\\n"),
+            c if c.is_ascii_control() => out.push_str(&format!("\\{:03}", c as u32)),
             c => out.push(c),
         }
     }
@@ -608,6 +609,17 @@ pub fn capture(on: bool) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn lua_strings_keep_every_character_and_never_end_early() {
+        let nasty = "a\"b\\c\nd\re\tf\u{0}g\u{7f}h]]i\u{1}9é";
+        let lit = lua_str(nasty);
+        assert!(!lit.chars().any(|c| c.is_ascii_control()));
+        if let Ok(out) = std::process::Command::new("lua").args(["-e", &format!("io.write({lit})")]).output() {
+            assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+            assert_eq!(out.stdout, nasty.as_bytes());
+        }
+    }
 
     #[test]
     fn persistent_workspaces_are_numeric_bounded_and_removed_when_off() {
