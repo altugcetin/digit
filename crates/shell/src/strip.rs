@@ -3,7 +3,8 @@ use crate::draw::{self, Face};
 use crate::feel;
 use gtk::prelude::*;
 use gtk::subclass::prelude::*;
-use gtk::{glib, graphene, pango};
+use gtk::{glib, graphene, gsk, pango};
+use kit::palette::Rgb;
 use std::rc::Rc;
 
 const TEXT: f64 = 15.5;
@@ -199,19 +200,77 @@ fn smooth(x: f64) -> f64 {
     motion_in(x.clamp(0.0, 1.0))
 }
 
-fn battery_glyph(b: crate::power::Own) -> &'static str {
-    if b.charging {
-        return "battery_charging_full";
+/// One mark in the status pill.
+enum Mark {
+    Glyph(&'static str),
+    /// Wi-Fi as a fan of arcs: how many of its three are lit, none when it is off.
+    Wifi(u8),
+    /// The battery's charge, with its percentage before it.
+    Battery(crate::power::Own),
+}
+
+impl Mark {
+    fn width(&self) -> f64 {
+        match self {
+            Mark::Battery(_) => 28.0,
+            _ => 22.0,
+        }
     }
-    if b.plugged {
-        return "power";
+}
+
+const BATTERY_GREEN: Rgb = Rgb::new(0.19, 0.82, 0.35);
+const BATTERY_RED: Rgb = Rgb::new(1.0, 0.27, 0.23);
+const BATTERY_YELLOW: Rgb = Rgb::new(1.0, 0.84, 0.04);
+
+/// The arcs lit for a Wi-Fi signal of `strength` (0–100): the dot always, then one arc each.
+fn wifi_arcs(strength: u8) -> u8 {
+    match strength {
+        0..=24 => 1,
+        25..=54 => 2,
+        _ => 3,
     }
-    match b.level {
-        0..=10 => "battery_alert",
-        11..=30 => "battery_2_bar",
-        31..=55 => "battery_4_bar",
-        56..=85 => "battery_6_bar",
-        _ => "battery_full",
+}
+
+/// Wi-Fi as a fan opening upwards from a dot, centred on (cx, mid): `lit` of its three parts
+/// in `ink`, the rest faint.
+fn wifi(s: &gtk::Snapshot, cx: f64, mid: f64, lit: u8, ink: Rgb) {
+    let base = (mid + 6.0) as f32;
+    let cx = cx as f32;
+    let faint = ink.alpha(0.3);
+    let dot = gsk::PathBuilder::new();
+    dot.add_circle(&graphene::Point::new(cx, base - 1.4), 1.9);
+    s.append_fill(&dot.to_path(), gsk::FillRule::Winding, &(if lit >= 1 { ink } else { faint }).rgba());
+    let stroke = gsk::Stroke::new(2.1);
+    stroke.set_line_cap(gsk::LineCap::Round);
+    for (i, r) in [(2u8, 6.1f32), (3, 10.4)] {
+        let (dx, dy) = (r * std::f32::consts::FRAC_1_SQRT_2, r * std::f32::consts::FRAC_1_SQRT_2);
+        let arc = gsk::PathBuilder::new();
+        arc.move_to(cx - dx, base - 0.4 - dy);
+        arc.svg_arc_to(r, r, 0.0, false, true, cx + dx, base - 0.4 - dy);
+        s.append_stroke(&arc.to_path(), &stroke, &(if lit >= i { ink } else { faint }).rgba());
+    }
+}
+
+/// The battery drawn like a phone's: a rounded case with a nub, filled as far as it is
+/// charged. Green while charging, yellow in Power Saver, red when low; a bolt while charging
+/// and a plug while held on the charger.
+fn battery(s: &gtk::Snapshot, widget: &Strip, cfg: &crate::config::Config, (x, mid): (f64, f64), b: crate::power::Own, saving: bool, ink: Rgb) {
+    let (w, h) = (24.0, 12.0);
+    let y = (mid - h / 2.0).round();
+    let case = draw::round(x + 0.5, y + 0.5, w - 1.0, h - 1.0, 3.6);
+    s.append_border(&case, &[1.1; 4], &[ink.alpha(0.42).rgba(); 4]);
+    draw::fill(s, &draw::round(x + w + 0.6, mid - 2.0, 1.6, 4.0, 0.8), ink.alpha(0.42));
+    let level = (b.level as f64 / 100.0).clamp(0.0, 1.0);
+    let low = !b.powered() && (b.level as f64) <= kit::power::LOW;
+    // Held on the charger (a charge limit), the fill steps back so the plug reads over it.
+    let tint = if b.charging { BATTERY_GREEN } else if saving { BATTERY_YELLOW } else if low { BATTERY_RED } else if b.plugged { ink.alpha(0.45) } else { ink };
+    let inner = w - 4.0;
+    if level > 0.0 {
+        draw::fill(s, &draw::round(x + 2.0, y + 2.0, (inner * level).max(2.0), h - 4.0, 1.8), tint);
+    }
+    if b.charging || b.plugged {
+        let glyph = if b.charging { "bolt" } else { "power" };
+        draw::icon(s, widget, cfg, glyph, 11.0, true, ink, x + w / 2.0, mid);
     }
 }
 
@@ -555,38 +614,50 @@ impl Strip {
             zones.push((Zone::Date, (r, 0.0, width, reach)));
             r -= 4.0;
         }
-        let mut glyphs: Vec<(&str, Option<String>)> = Vec::with_capacity(7);
+        let mut glyphs: Vec<(Mark, Option<String>)> = Vec::with_capacity(7);
         if app.dnd.get() {
-            glyphs.push(("do_not_disturb_on", None));
+            glyphs.push((Mark::Glyph("do_not_disturb_on"), None));
         }
-        if let Some(link) = app.link.get() {
-            glyphs.push((link.glyph(), None));
+        match app.link.get() {
+            Some(kit::nm::Link::Wifi(strength)) => glyphs.push((Mark::Wifi(wifi_arcs(strength)), None)),
+            Some(kit::nm::Link::WifiOff) => glyphs.push((Mark::Wifi(0), None)),
+            Some(link) => glyphs.push((Mark::Glyph(link.glyph()), None)),
+            None => {}
         }
         if let Some((level, muted)) = app.volume.get() {
             let g = if muted || level <= 0.001 { "volume_off" } else if level < 0.5 { "volume_down" } else { "volume_up" };
-            glyphs.push((g, None));
+            glyphs.push((Mark::Glyph(g), None));
         }
         if let Some(g) = crate::devices::summary(&app.gadgets.borrow()) {
-            glyphs.push((g.glyph, Some(format!("{}%", g.level))));
+            glyphs.push((Mark::Glyph(g.glyph), Some(format!("{}%", g.level))));
         }
-        // Power Saver is on, perhaps on its own for a low battery.
-        if app.power.borrow().saving() {
-            glyphs.push(("eco", None));
+        let saving = app.power.borrow().saving();
+        let battery_now = app.battery.get();
+        // Power Saver is on, perhaps on its own for a low battery. With a battery, its yellow
+        // says so.
+        if saving && battery_now.is_none() {
+            glyphs.push((Mark::Glyph("eco"), None));
         }
-        if let Some(b) = app.battery.get() {
-            glyphs.push((battery_glyph(b), Some(format!("{}%", b.level))));
+        if let Some(b) = battery_now {
+            glyphs.push((Mark::Battery(b), Some(format!("{}%", b.level))));
         }
-        glyphs.push(("toggle_on", None));
-        let widths: Vec<f64> = glyphs.iter().map(|(_, t)| 22.0 + t.as_ref().map_or(0.0, |t| 2.0 + draw::width(self, cfg, t, NUM, Face::Number(500)).ceil())).collect();
+        glyphs.push((Mark::Glyph("toggle_on"), None));
+        let widths: Vec<f64> = glyphs.iter().map(|(m, t)| m.width() + t.as_ref().map_or(0.0, |t| 2.0 + draw::width(self, cfg, t, NUM, Face::Number(500)).ceil())).collect();
         let total = widths.iter().sum::<f64>() + 6.0 * (glyphs.len().saturating_sub(1)) as f64 + 20.0;
         if r - total >= w - edge {
             r -= total;
             pill(s, Zone::Status, r, total, &|| {
                 let mut gx = r + 10.0;
-                for ((g, t), gw) in glyphs.iter().zip(widths.iter()) {
-                    draw::icon(s, self, cfg, g, ICON, true, ink_main, gx + 11.0, mid);
+                for ((m, t), gw) in glyphs.iter().zip(widths.iter()) {
+                    match m {
+                        Mark::Glyph(g) => draw::icon(s, self, cfg, g, ICON, true, ink_main, gx + 11.0, mid),
+                        Mark::Wifi(lit) => wifi(s, gx + 11.0, mid, *lit, ink_main),
+                        // The percentage comes first, then the battery.
+                        Mark::Battery(b) => battery(s, self, cfg, (gx + gw - m.width() + 1.0, mid), *b, saving, ink_main),
+                    }
                     if let Some(t) = t {
-                        draw::text(s, self, cfg, t, NUM, Face::Number(500), ink_meta, gx + 24.0, mid, gw - 23.0, pango::Alignment::Left);
+                        let tx = if matches!(m, Mark::Battery(_)) { gx } else { gx + 24.0 };
+                        draw::text(s, self, cfg, t, NUM, Face::Number(500), ink_meta, tx, mid, gw - m.width() - 1.0, pango::Alignment::Left);
                     }
                     gx += gw + 6.0;
                 }
