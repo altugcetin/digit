@@ -320,6 +320,8 @@ impl Pane {
         editor.set_halign(gtk::Align::Start);
         editor.set_valign(gtk::Align::Start);
         editor.set_width_chars(1);
+        // Its natural width would win over the size it is given, and slide the name aside.
+        editor.set_max_width_chars(1);
         editor.set_visible(false);
         over.add_overlay(&editor);
         over.set_measure_overlay(&editor, false);
@@ -453,11 +455,23 @@ impl Pane {
             // adjacent rows or the status line. Recycling never owns its text.
             if bounds.y() < clip.y() || bounds.y() + bounds.height() > clip.y() + clip.height()
                 || bounds.x() < clip.x() || bounds.x() + bounds.width() > clip.x() + clip.width() { break; }
-            self.editor.set_margin_start(bounds.x().round().max(0.0) as i32);
+            let grid = self.view.get() == View::Grid;
+            if grid { self.editor.add_css_class("grid-name"); } else { self.editor.remove_css_class("grid-name"); }
+            // The field grows with the name as it's typed, up to the item's room, so the text
+            // stays put instead of scrolling inside a field the old name's width.
+            let room = widget.compute_bounds(&self.rename_layer).unwrap_or(bounds);
+            let typed = self.editor.create_pango_layout(Some(self.editor.text().as_str())).pixel_size().0 as f32 + 18.0;
+            let (x, w) = if grid {
+                let w = typed.max(bounds.width()).min(room.width());
+                let x = bounds.x() + bounds.width() / 2.0 - w / 2.0;
+                (x.clamp(room.x(), room.x() + room.width() - w), w)
+            } else {
+                (bounds.x(), typed.max(bounds.width()).min(room.x() + room.width() - bounds.x()))
+            };
+            self.editor.set_margin_start(x.round().max(0.0) as i32);
             self.editor.set_margin_top(bounds.y().round().max(0.0) as i32);
-            self.editor.set_size_request(bounds.width().round() as i32, bounds.height().round() as i32);
-            gtk::prelude::EntryExt::set_alignment(&self.editor, if self.view.get() == View::Grid { 0.5 } else { 0.0 });
-            if self.view.get() == View::Grid { self.editor.add_css_class("grid-name"); } else { self.editor.remove_css_class("grid-name"); }
+            self.editor.set_size_request(w.round() as i32, bounds.height().round() as i32);
+            gtk::prelude::EntryExt::set_alignment(&self.editor, if grid { 0.5 } else { 0.0 });
             self.editor.set_opacity(1.0);
             self.editor.set_can_target(true);
             label.set_opacity(0.0);
