@@ -546,10 +546,17 @@ flathub() {
 }
 
 fetch() {
-    local url=$1 out=$2
+    local url=$1 out=$2 sum=$3
     [ -s "$out" ] && return 0
     # Download to a side file so a broken download never looks like a finished one.
-    run curl -fsSL --proto '=https' --tlsv1.2 -o "$out.part" "$url" && run mv -f "$out.part" "$out"
+    run curl -fsSL --proto '=https' --tlsv1.2 -o "$out.part" "$url" || return 1
+    $DRY && return 0
+    if [ "$(sha256sum "$out.part" | cut -d' ' -f1)" != "$sum" ]; then
+        rm -f "$out.part"
+        warn "${out##*/} didn't match its checksum, so it was left out."
+        return 1
+    fi
+    mv -f "$out.part" "$out"
 }
 
 fonts() {
@@ -559,17 +566,17 @@ fonts() {
         return 0
     fi
     run mkdir -p "$dir"
-    local g=https://raw.githubusercontent.com/google/fonts/main/ofl
-    local m=https://raw.githubusercontent.com/google/material-design-icons/master
+    local g=https://raw.githubusercontent.com/google/fonts/5026800714d07231937d92eb4cceabf06e05d74e/ofl
+    local m=https://raw.githubusercontent.com/google/material-design-icons/10ecc14790612ca8fd164e3f4ffe9c16fc50d5b7
     # A failed download only costs the fonts; run the installer again when online.
-    fetch "$g/readexpro/ReadexPro%5BHEXP%2Cwght%5D.ttf" "$dir/ReadexPro[HEXP,wght].ttf" &&
-    fetch "$g/readexpro/OFL.txt" "$dir/OFL-ReadexPro.txt" &&
-    fetch "$g/rubik/Rubik%5Bwght%5D.ttf" "$dir/Rubik[wght].ttf" &&
-    fetch "$g/rubik/OFL.txt" "$dir/OFL-Rubik.txt" &&
-    fetch "$m/variablefont/MaterialSymbolsRounded%5BFILL,GRAD,opsz,wght%5D.ttf" "$dir/MaterialSymbolsRounded.ttf" &&
-    fetch "$m/variablefont/MaterialSymbolsOutlined%5BFILL,GRAD,opsz,wght%5D.ttf" "$dir/MaterialSymbolsOutlined.ttf" &&
-    fetch "$m/variablefont/MaterialSymbolsSharp%5BFILL,GRAD,opsz,wght%5D.ttf" "$dir/MaterialSymbolsSharp.ttf" &&
-    fetch "$m/LICENSE" "$dir/LICENSE-MaterialSymbols.txt" ||
+    fetch "$g/readexpro/ReadexPro%5BHEXP%2Cwght%5D.ttf" "$dir/ReadexPro[HEXP,wght].ttf" 268bba7e1e8f3b14d798b3fb0e40ebaa3fc39308c9ac0020e2faf6df181cc30e &&
+    fetch "$g/readexpro/OFL.txt" "$dir/OFL-ReadexPro.txt" b41267a3903a45955f77b44596e080480c577fb7221df59672d0bc8cd8cd4b6f &&
+    fetch "$g/rubik/Rubik%5Bwght%5D.ttf" "$dir/Rubik[wght].ttf" 1b3a7437ba2af80e465e773ed60c5036d1ba6ace492d89046dbcf18fb31e4e88 &&
+    fetch "$g/rubik/OFL.txt" "$dir/OFL-Rubik.txt" 472cbe7c25441df63e9c7864b43eb3c0f4b3df950c66a76224e6cfe1eae843fb &&
+    fetch "$m/variablefont/MaterialSymbolsRounded%5BFILL,GRAD,opsz,wght%5D.ttf" "$dir/MaterialSymbolsRounded.ttf" 7e74e36533ccee12c2b81e75bfcf3ccf123d3bb7e7e46d65d94445f23db0c97c &&
+    fetch "$m/variablefont/MaterialSymbolsOutlined%5BFILL,GRAD,opsz,wght%5D.ttf" "$dir/MaterialSymbolsOutlined.ttf" f7837ba8573d9a7a74931618ced8307bc81f96d49af296bf6c8052c772ed5282 &&
+    fetch "$m/variablefont/MaterialSymbolsSharp%5BFILL,GRAD,opsz,wght%5D.ttf" "$dir/MaterialSymbolsSharp.ttf" 1fd72f99ec1f44ec461c74f99341c1dcfa8c140d7087a2902e747d4ee01e379b &&
+    fetch "$m/LICENSE" "$dir/LICENSE-MaterialSymbols.txt" 58d1e17ffe5109a7ae296caafcadfdbe6a7d176f0bc4ab01e12a689b0499d8bd ||
         warn "Could not download the fonts; digit uses fallbacks until you run ./install.sh again online."
     run fc-cache -f "$dir" >/dev/null 2>&1 || true
 }
