@@ -25,6 +25,13 @@ thread_local! {
     static GROWN: std::cell::Cell<f64> = const { std::cell::Cell::new(1.0) };
     /// The family text and numbers are drawn in instead of the shell's own, while [`in_font`] runs.
     static FAMILY: RefCell<String> = const { RefCell::new(String::new()) };
+    static UNHINTED: gtk::cairo::FontOptions = {
+        let mut o = gtk::cairo::FontOptions::new().expect("cairo font options");
+        o.set_hint_style(gtk::cairo::HintStyle::None);
+        o.set_hint_metrics(gtk::cairo::HintMetrics::Off);
+        o.set_antialias(gtk::cairo::Antialias::Gray);
+        o
+    };
 }
 
 /// Runs `draw` with its text and numbers in `family`, the shell's own fonts when it's empty:
@@ -216,7 +223,12 @@ fn family_or(own: &str) -> String {
 }
 
 pub fn layout(widget: &impl IsA<gtk::Widget>, cfg: &Config, text: &str, px: f64, face: Face) -> pango::Layout {
-    let l = widget.as_ref().create_pango_layout(Some(text));
+    // Unhinted: GSK sizes a glyph's room by its unhinted outline, so a hinted bold capital that
+    // snaps a pixel taller loses its top row.
+    let ctx = widget.as_ref().create_pango_context();
+    UNHINTED.with(|o| kit::paint::font_options(&ctx, o));
+    let l = pango::Layout::new(&ctx);
+    l.set_text(text);
     let mut fd = pango::FontDescription::new();
     fd.set_absolute_size(px * pango::SCALE as f64);
     match face {

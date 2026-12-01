@@ -5,6 +5,13 @@ unsafe extern "C" {
     fn pango_cairo_create_layout(cr: *mut cairo::ffi::cairo_t) -> *mut pango::ffi::PangoLayout;
     fn pango_cairo_show_layout(cr: *mut cairo::ffi::cairo_t, layout: *mut pango::ffi::PangoLayout);
     fn pango_cairo_layout_path(cr: *mut cairo::ffi::cairo_t, layout: *mut pango::ffi::PangoLayout);
+    fn pango_cairo_context_set_font_options(context: *mut pango::ffi::PangoContext, options: *const cairo::ffi::cairo_font_options_t);
+}
+
+/// Sets how text laid out in `context` is rasterized: its hinting and antialiasing.
+pub fn font_options(context: &pango::Context, options: &cairo::FontOptions) {
+    // SAFETY: both pointers come from live, borrowed objects; pango copies the options.
+    unsafe { pango_cairo_context_set_font_options(glib::translate::ToGlibPtr::to_glib_none(context).0, options.to_raw_none()) }
 }
 
 pub fn layout(cr: &cairo::Context, text: &str, font: &str) -> pango::Layout {
