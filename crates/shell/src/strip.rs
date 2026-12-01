@@ -205,14 +205,18 @@ enum Mark {
     Glyph(&'static str),
     /// Wi-Fi as a fan of arcs: how many of its three are lit, none when it is off.
     Wifi(u8),
-    /// The battery's charge, with its percentage before it.
+    /// The battery's charge, its percentage inside it.
     Battery(crate::power::Own),
 }
+
+/// The battery's case, before its nub.
+const CASE: (f64, f64) = (27.0, 13.0);
 
 impl Mark {
     fn width(&self) -> f64 {
         match self {
-            Mark::Battery(_) => 28.0,
+            // The nub, and a bolt or plug after it while on the charger.
+            Mark::Battery(b) => CASE.0 + 3.0 + if b.charging || b.plugged { 11.0 } else { 0.0 },
             _ => 22.0,
         }
     }
@@ -248,26 +252,33 @@ fn wifi(s: &gtk::Snapshot, cx: f64, mid: f64, lit: u8, ink: Rgb) {
     }
 }
 
-/// The battery drawn like a phone's: a rounded case with a nub, filled as far as it is
-/// charged. Green while charging, yellow in Power Saver, red when low; a bolt while charging
-/// and a plug while held on the charger.
+/// The battery drawn like a phone's: a solid rounded case with a nub, filled as far as it is
+/// charged, and its percentage cut out of it. Green while charging, yellow in Power Saver, red
+/// when low; a bolt after it while charging and a plug while held on the charger.
 fn battery(s: &gtk::Snapshot, widget: &Strip, cfg: &crate::config::Config, (x, mid): (f64, f64), b: crate::power::Own, saving: bool, ink: Rgb) {
-    let (w, h) = (24.0, 12.0);
+    let (w, h) = CASE;
     let y = (mid - h / 2.0).round();
-    let case = draw::round(x + 0.5, y + 0.5, w - 1.0, h - 1.0, 3.6);
-    s.append_border(&case, &[1.1; 4], &[ink.alpha(0.42).rgba(); 4]);
-    draw::fill(s, &draw::round(x + w + 0.6, mid - 2.0, 1.6, 4.0, 0.8), ink.alpha(0.42));
+    let empty = ink.alpha(0.4);
     let level = (b.level as f64 / 100.0).clamp(0.0, 1.0);
     let low = !b.powered() && (b.level as f64) <= kit::power::LOW;
-    // Held on the charger (a charge limit), the fill steps back so the plug reads over it.
-    let tint = if b.charging { kit::palette::GREEN } else if saving { kit::palette::YELLOW } else if low { kit::palette::RED } else if b.plugged { ink.alpha(0.45) } else { ink };
-    let inner = w - 4.0;
+    let tint = if b.charging { kit::palette::GREEN } else if saving { kit::palette::YELLOW } else if low { kit::palette::RED } else { ink };
+    let case = draw::round(x, y, w, h, 4.2);
+    let figures = b.level.min(100).to_string();
+    // The figures let the bar show through, over the charge and the empty part alike.
+    s.push_mask(gsk::MaskMode::InvertedAlpha);
+    draw::centered(s, widget, cfg, &figures, if figures.len() > 2 { 9.5 } else { 10.5 }, Face::Number(700), ink, x + w / 2.0, mid);
+    s.pop();
+    s.push_rounded_clip(&case);
+    s.append_color(&empty.rgba(), case.bounds());
     if level > 0.0 {
-        draw::fill(s, &draw::round(x + 2.0, y + 2.0, (inner * level).max(2.0), h - 4.0, 1.8), tint);
+        s.append_color(&tint.rgba(), &graphene::Rect::new(x as f32, y as f32, (w * level).max(1.5) as f32, h as f32));
     }
+    s.pop();
+    s.pop();
+    draw::fill(s, &draw::round(x + w + 1.0, mid - 2.25, 1.8, 4.5, 0.9), empty);
     if b.charging || b.plugged {
         let glyph = if b.charging { "bolt" } else { "power" };
-        draw::icon(s, widget, cfg, glyph, 11.0, true, ink, x + w / 2.0, mid);
+        draw::icon(s, widget, cfg, glyph, 13.0, true, ink, x + w + 3.0 + 5.5, mid);
     }
 }
 
@@ -635,10 +646,12 @@ impl Strip {
         if saving && battery_now.is_none_or(|b| b.charging) {
             glyphs.push((Mark::Glyph("eco"), None));
         }
-        if let Some(b) = battery_now {
-            glyphs.push((Mark::Battery(b), Some(format!("{}%", b.level))));
+        // The battery, where there is one, stands in for Control Center's switch at the end: the
+        // pill opens Control Center either way.
+        match battery_now {
+            Some(b) => glyphs.push((Mark::Battery(b), None)),
+            None => glyphs.push((Mark::Glyph("toggle_on"), None)),
         }
-        glyphs.push((Mark::Glyph("toggle_on"), None));
         let widths: Vec<f64> = glyphs.iter().map(|(m, t)| m.width() + t.as_ref().map_or(0.0, |t| 2.0 + draw::width(self, cfg, t, NUM, Face::Number(500)).ceil())).collect();
         let total = widths.iter().sum::<f64>() + 6.0 * (glyphs.len().saturating_sub(1)) as f64 + 20.0;
         if r - total >= w - edge {
@@ -649,12 +662,10 @@ impl Strip {
                     match m {
                         Mark::Glyph(g) => draw::icon(s, self, cfg, g, ICON, true, ink_main, gx + 11.0, mid),
                         Mark::Wifi(lit) => wifi(s, gx + 11.0, mid, *lit, ink_main),
-                        // The percentage comes first, then the battery.
-                        Mark::Battery(b) => battery(s, self, cfg, (gx + gw - m.width() + 1.0, mid), *b, saving, ink_main),
+                        Mark::Battery(b) => battery(s, self, cfg, (gx + 1.0, mid), *b, saving, ink_main),
                     }
                     if let Some(t) = t {
-                        let tx = if matches!(m, Mark::Battery(_)) { gx } else { gx + 24.0 };
-                        draw::text(s, self, cfg, t, NUM, Face::Number(500), ink_meta, tx, mid, gw - m.width() - 1.0, pango::Alignment::Left);
+                        draw::text(s, self, cfg, t, NUM, Face::Number(500), ink_meta, gx + 24.0, mid, gw - m.width() - 1.0, pango::Alignment::Left);
                     }
                     gx += gw + 6.0;
                 }

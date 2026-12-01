@@ -267,8 +267,15 @@ pub fn text(s: &gtk::Snapshot, widget: &impl IsA<gtk::Widget>, cfg: &Config, tex
 
 #[allow(clippy::too_many_arguments)]
 pub fn icon(s: &gtk::Snapshot, widget: &impl IsA<gtk::Widget>, cfg: &Config, name: &str, px: f64, fill: bool, color: Rgb, cx: f64, mid: f64) {
+    centered(s, widget, cfg, name, px, Face::Icon(fill), color, cx, mid);
+}
+
+/// Draws `text` with its ink, not its line box, centred on (cx, mid): for a few figures set
+/// inside a shape, where the line's room above and below would put them off centre.
+#[allow(clippy::too_many_arguments)]
+pub fn centered(s: &gtk::Snapshot, widget: &impl IsA<gtk::Widget>, cfg: &Config, text: &str, px: f64, face: Face, color: Rgb, cx: f64, mid: f64) {
     let k = zoom();
-    let l = shaped(widget, cfg, name, px * k, Face::Icon(fill));
+    let l = shaped(widget, cfg, text, px * k, face);
     let (ink, _) = l.pixel_extents();
     let x = cx - (ink.x() as f64 + ink.width() as f64 / 2.0) / k;
     let y = mid - (ink.y() as f64 + ink.height() as f64 / 2.0) / k;
