@@ -524,8 +524,14 @@ impl Ctx<'_> {
     }
 }
 
+/// Whether `f` goes in one delete, folder and all: the trash refuses to change what's inside
+/// an item it holds, and deletes a whole item, on any disk, when asked to.
+fn whole(f: &gio::File) -> bool {
+    f.uri_scheme().as_deref() == Some("trash")
+}
+
 fn remove_tree(f: &gio::File, cancel: &gio::Cancellable) -> Result<(), String> {
-    if is_real_dir(f, cancel) {
+    if !whole(f) && is_real_dir(f, cancel) {
         for child in children(f, cancel)? {
             remove_tree(&f.child(child), cancel)?;
         }
@@ -1745,6 +1751,14 @@ mod tests {
         let (st, cancel) = (state(), gio::Cancellable::new());
         let mut ctx = Ctx { st: &st, cancel: &cancel, policy: Some(policy), made: Vec::new(), moved: Vec::new(), base: 0 };
         ctx.place(&file(src), file(dst), moving)
+    }
+
+    #[test]
+    fn a_trashed_folder_is_deleted_whole_not_from_the_inside() {
+        // gvfs refuses "Items in the trash may not be modified" for anything below an item.
+        assert!(whole(&gio::File::for_uri("trash:///Photos")));
+        assert!(whole(&gio::File::for_uri("trash:///%5Cmnt%5Cdata%5C.Trash-1000%5Cfiles%5CPhotos")));
+        assert!(!whole(&gio::File::for_path("/home/someone/Photos")));
     }
 
     #[test]
