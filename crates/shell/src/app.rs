@@ -668,6 +668,9 @@ impl App {
             self.redraw_wings();
             self.redraw();
         }
+        if before.battery_percent != next.battery_percent {
+            self.redraw();
+        }
         if motion_changed || before.smooth_caret != next.smooth_caret {
             if let Some(launcher) = self.launcher.borrow().as_ref() {
                 launcher.refresh_caret();

@@ -1237,6 +1237,7 @@ fn notch(body: &gtk::Box, t: &toml::Table) {
     toggle(&notch, "mic_off", "Block idle microphone", "Voice apps like Discord can keep listening after a call ends. Digit silences only their microphone stream until a real call starts, then gives it back instantly", "mic_guard", prefs::get_bool(&t, "mic_guard", true));
     toggle(&notch, "touch_app", "Open on hover", "Expand the notch when the pointer rests on it", "hover", prefs::get_bool(&t, "hover", true));
     toggle(&notch, "fit_screen", "Volume and brightness over fullscreen apps", "The notch comes down for a moment over a game or video for volume, brightness, modes, a low battery and the microphone or camera turning on", "fullscreen_peeks", prefs::get_bool(t, "fullscreen_peeks", true));
+    toggle(&notch, "battery_full", "Battery percentage in the bar", "The battery in the bar shows how full it is in figures. Control Center always shows it", "battery_percent", prefs::get_bool(t, "battery_percent", false));
     // One choice for every panel that opens from the notch, the corners and the date.
     const CLOSE: [&str; 4] = ["notch_close", "spaces_close", "control_close", "calendar_close"];
     let (row, end) = ui::row(Some("close_fullscreen"), "Panels close", "The open notch, Workspaces, Control Center and the calendar");

@@ -210,13 +210,13 @@ enum Mark {
 }
 
 /// The battery's case, before its nub.
-const CASE: (f64, f64) = (27.0, 13.0);
+const CASE: (f64, f64) = (31.0, 15.0);
 
 impl Mark {
     fn width(&self) -> f64 {
         match self {
             // The nub, and a bolt or plug after it while on the charger.
-            Mark::Battery(b) => CASE.0 + 3.0 + if b.charging || b.plugged { 11.0 } else { 0.0 },
+            Mark::Battery(b) => CASE.0 + 3.0 + if b.charging || b.plugged { CASE.1 * 0.85 } else { 0.0 },
             _ => 22.0,
         }
     }
@@ -253,32 +253,41 @@ fn wifi(s: &gtk::Snapshot, cx: f64, mid: f64, lit: u8, ink: Rgb) {
 }
 
 /// The battery drawn like a phone's: a solid rounded case with a nub, filled as far as it is
-/// charged, and its percentage cut out of it. Green while charging, yellow in Power Saver, red
-/// when low; a bolt after it while charging and a plug while held on the charger.
-fn battery(s: &gtk::Snapshot, widget: &Strip, cfg: &crate::config::Config, (x, mid): (f64, f64), b: crate::power::Own, saving: bool, ink: Rgb) {
+/// charged in the bar's ink, red when low, and its percentage inside it when `percent`. A bolt
+/// after it while charging and a plug while held on the charger.
+fn battery(s: &gtk::Snapshot, widget: &Strip, cfg: &crate::config::Config, (x, mid): (f64, f64), b: crate::power::Own, ink: Rgb, percent: bool) {
     let (w, h) = CASE;
     let y = (mid - h / 2.0).round();
     let empty = ink.alpha(0.4);
     let level = (b.level as f64 / 100.0).clamp(0.0, 1.0);
     let low = !b.powered() && (b.level as f64) <= kit::power::LOW;
-    let tint = if b.charging { kit::palette::GREEN } else if saving { kit::palette::YELLOW } else if low { kit::palette::RED } else { ink };
-    let case = draw::round(x, y, w, h, 4.2);
+    let tint = if low { kit::palette::RED } else { ink };
+    let case = draw::round(x, y, w, h, h * 0.32);
+    let charged = if level > 0.0 { (w * level).max(1.5) } else { 0.0 };
     let figures = b.level.min(100).to_string();
-    // The figures let the bar show through, over the charge and the empty part alike.
+    let px = h * if figures.len() > 2 { 0.72 } else { 0.8 };
+    let digits = |color: Rgb| draw::centered(s, widget, cfg, &figures, px, Face::Number(700), color, x + w / 2.0, mid);
+    // Whole figures: in ink while the charge stays clear of them, else cut out to let the bar
+    // show through, never split between the two.
+    let clear = percent && charged <= w / 2.0 - draw::width(widget, cfg, &figures, px, Face::Number(700)) / 2.0;
     s.push_mask(gsk::MaskMode::InvertedAlpha);
-    draw::centered(s, widget, cfg, &figures, if figures.len() > 2 { 9.5 } else { 10.5 }, Face::Number(700), ink, x + w / 2.0, mid);
+    if percent && !clear {
+        digits(ink);
+    }
     s.pop();
     s.push_rounded_clip(&case);
     s.append_color(&empty.rgba(), case.bounds());
-    if level > 0.0 {
-        s.append_color(&tint.rgba(), &graphene::Rect::new(x as f32, y as f32, (w * level).max(1.5) as f32, h as f32));
+    s.append_color(&tint.rgba(), &graphene::Rect::new(x as f32, y as f32, charged as f32, h as f32));
+    s.pop();
+    s.pop();
+    if clear {
+        digits(ink);
     }
-    s.pop();
-    s.pop();
-    draw::fill(s, &draw::round(x + w + 1.0, mid - 2.25, 1.8, 4.5, 0.9), empty);
+    let nub = h * 0.35;
+    draw::fill(s, &draw::round(x + w + 1.0, mid - nub / 2.0, 1.8, nub, 0.9), empty);
     if b.charging || b.plugged {
         let glyph = if b.charging { "bolt" } else { "power" };
-        draw::icon(s, widget, cfg, glyph, 13.0, true, ink, x + w + 3.0 + 5.5, mid);
+        draw::icon(s, widget, cfg, glyph, h, true, ink, x + w + 3.0 + h * 0.42, mid);
     }
 }
 
@@ -640,10 +649,10 @@ impl Strip {
             glyphs.push((Mark::Glyph(g.glyph), Some(format!("{}%", g.level))));
         }
         let saving = app.power.borrow().saving();
+        let percent = app.prefs.borrow().battery_percent;
         let battery_now = app.battery.get();
-        // Power Saver is on, perhaps on its own for a low battery. With a battery its yellow
-        // says so, except while charging, when the battery is green.
-        if saving && battery_now.is_none_or(|b| b.charging) {
+        // Power Saver is on, perhaps on its own for a low battery.
+        if saving {
             glyphs.push((Mark::Glyph("eco"), None));
         }
         // The battery, where there is one, stands in for Control Center's switch at the end: the
@@ -662,7 +671,7 @@ impl Strip {
                     match m {
                         Mark::Glyph(g) => draw::icon(s, self, cfg, g, ICON, true, ink_main, gx + 11.0, mid),
                         Mark::Wifi(lit) => wifi(s, gx + 11.0, mid, *lit, ink_main),
-                        Mark::Battery(b) => battery(s, self, cfg, (gx + 1.0, mid), *b, saving, ink_main),
+                        Mark::Battery(b) => battery(s, self, cfg, (gx + 1.0, mid), *b, ink_main, percent),
                     }
                     if let Some(t) = t {
                         draw::text(s, self, cfg, t, NUM, Face::Number(500), ink_meta, gx + 24.0, mid, gw - m.width() - 1.0, pango::Alignment::Left);
@@ -766,3 +775,4 @@ glib::wrapper! {
         @extends gtk::Widget,
         @implements gtk::Accessible, gtk::Buildable, gtk::ConstraintTarget;
 }
+

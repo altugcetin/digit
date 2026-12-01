@@ -60,6 +60,7 @@ pub struct Config {
     pub smooth_caret: bool,
     pub fullscreen_edges: bool,
     pub fullscreen_peeks: bool,
+    pub battery_percent: bool,
     pub control_follows_button: bool,
     pub ui_round: f64,
     pub ui_surface: String,
@@ -208,6 +209,7 @@ impl Default for Config {
             smooth_caret: true,
             fullscreen_edges: false,
             fullscreen_peeks: true,
+            battery_percent: false,
             control_follows_button: true,
             ui_round: 1.0,
             ui_surface: "black".into(),
@@ -384,6 +386,8 @@ pub struct Prefs {
     pub fullscreen_edges: bool,
     /// Volume, brightness and other short notices come down over a fullscreen app.
     pub fullscreen_peeks: bool,
+    /// The battery in the bar shows its percentage inside it.
+    pub battery_percent: bool,
     /// Control Center opens under the bar button that opened it, not in its hot corner.
     pub control_follows_button: bool,
     /// Spotlight draws a caret that glides between positions and blinks softly.
@@ -492,6 +496,7 @@ impl From<&Config> for Prefs {
             mic_guard: c.mic_guard,
             fullscreen_edges: c.fullscreen_edges,
             fullscreen_peeks: c.fullscreen_peeks,
+            battery_percent: c.battery_percent,
             control_follows_button: c.control_follows_button,
             smooth_caret: c.smooth_caret,
             ui_round: c.ui_round,
