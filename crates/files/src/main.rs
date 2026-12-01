@@ -164,7 +164,7 @@ fn fit(f: &Rc<Files>) {
     let fold = w < SEARCH_FOLD && !used;
     f.search.set_visible(!fold);
     f.search_btn.set_visible(fold);
-    let side = if f.side_rev.reveals_child() { 208.0 } else { 0.0 };
+    let side = if f.side_rev.reveals_child() { f.side_rev.width().max(SIDE_RANGE.0 as i32) as f64 } else { 0.0 };
     let info = if f.info_rev.reveals_child() { f.info_rev.width().max(260) as f64 } else { 0.0 };
     let columns = f.columns.borrow();
     let each = (w - side - info) / columns.len().max(1) as f64;
@@ -1514,12 +1514,16 @@ fn build(app: &gtk::Application, start: &gio::File) -> Rc<Files> {
     let side = side::Side::new();
     let side_box = gtk::Box::new(gtk::Orientation::Vertical, 0);
     side_box.add_css_class("side");
-    side_box.set_size_request(208, -1);
+    let side_width = kit::prefs::number(&kit::prefs::read(), SIDE_WIDTH, 208.0).clamp(SIDE_RANGE.0, SIDE_RANGE.1);
+    side_box.set_size_request(side_width as i32, -1);
     side_box.append(&side.root);
+    let side_wrap = gtk::Overlay::new();
+    side_wrap.set_child(Some(&side_box));
+    side_grip(&side_wrap, &side_box);
     let side_rev = gtk::Revealer::new();
     side_rev.set_transition_type(gtk::RevealerTransitionType::SlideRight);
     side_rev.set_transition_duration(160);
-    side_rev.set_child(Some(&side_box));
+    side_rev.set_child(Some(&side_wrap));
     side_rev.set_reveal_child(true);
     let first = new_column();
     let split = gtk::Paned::new(gtk::Orientation::Horizontal);
@@ -1800,6 +1804,56 @@ pub extern "C" fn eglTerminate(_display: *mut std::ffi::c_void) -> u32 {
 }
 
 kit::layer_shell_first!();
+
+/// The sidebar's width, which the user sets by dragging its edge.
+const SIDE_WIDTH: &str = "files_side_width";
+const SIDE_RANGE: (f64, f64) = (160.0, 360.0);
+
+/// An unseen strip along the sidebar's right edge that drags its width. The drag is measured
+/// on `wrap`, whose left edge stays put: measured on the moving edge itself, each step would
+/// move what it's measured from, and the edge would shake.
+fn side_grip(wrap: &gtk::Overlay, side: &gtk::Box) {
+    const GRIP: f64 = 8.0;
+    let grip = gtk::Box::new(gtk::Orientation::Horizontal, 0);
+    grip.set_size_request(GRIP as i32, -1);
+    grip.set_halign(gtk::Align::End);
+    grip.set_cursor_from_name(Some("col-resize"));
+    wrap.add_overlay(&grip);
+    let drag = gtk::GestureDrag::new();
+    // The width when the drag began, while one is on: a press elsewhere in the sidebar is no drag.
+    let start: Rc<Cell<Option<f64>>> = Rc::default();
+    let (side_w, at) = (side.downgrade(), start.clone());
+    drag.connect_drag_begin(move |g, x, _| {
+        let Some(side) = side_w.upgrade() else { return };
+        let w = side.width() as f64;
+        if x < w - GRIP {
+            at.set(None);
+            g.set_state(gtk::EventSequenceState::Denied);
+            return;
+        }
+        g.set_state(gtk::EventSequenceState::Claimed);
+        at.set(Some(w));
+    });
+    let (side_w, at) = (side.downgrade(), start.clone());
+    drag.connect_drag_update(move |_, dx, _| {
+        if let (Some(side), Some(from)) = (side_w.upgrade(), at.get()) {
+            side.set_size_request((from + dx).clamp(SIDE_RANGE.0, SIDE_RANGE.1).round() as i32, -1);
+        }
+    });
+    let side_w = side.downgrade();
+    drag.connect_drag_end(move |_, _, _| {
+        if start.take().is_none() {
+            return;
+        }
+        if let Some(side) = side_w.upgrade() {
+            let _ = kit::prefs::set(SIDE_WIDTH, toml::Value::Integer(side.size_request().0 as i64));
+        }
+        if let Some(f) = files() {
+            fit_later(&f);
+        }
+    });
+    wrap.add_controller(drag);
+}
 
 fn main() -> glib::ExitCode {
     kit::app::lean("DIGIT_FILES_RENDERER");
