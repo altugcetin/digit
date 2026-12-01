@@ -6,6 +6,14 @@ use std::time::{Duration, Instant};
 
 pub const ATTRS: &str = "standard::name,standard::display-name,standard::edit-name,standard::type,standard::size,standard::icon,standard::fast-content-type,standard::is-hidden,standard::is-backup,standard::is-symlink,standard::target-uri,time::modified,access::can-write,access::can-trash,access::can-rename,trash::orig-path,trash::deletion-date,unix::mode";
 pub const SIZES: [i32; 6] = [40, 56, 72, 96, 128, 176];
+/// The list's icon sizes, in as many steps as the grid's: the slider walks either.
+pub const LIST_SIZES: [i32; 6] = [16, 22, 28, 34, 40, 48];
+
+/// The square an icon of `px` sits in, its hover and selection behind it: a margin that grows
+/// only a little with the icon, so a big icon's name stays close under it.
+fn square(px: i32) -> i32 {
+    px + 2 * (px / 14).clamp(5, 10)
+}
 // Match the desktop cell, regardless of Files zoom or grid/list allocation.
 const DRAG_ICON: f64 = 64.0;
 const DRAG_CELL: (f64, f64) = (112.0, 116.0);
@@ -16,6 +24,7 @@ type DragRect = (f64, f64, f64, f64);
 pub enum View {
     Grid,
     List,
+    Columns,
 }
 
 pub struct Pane {
@@ -29,6 +38,26 @@ pub struct Pane {
     filter: gtk::CustomFilter,
     filtered: gtk::FilterListModel,
     pub sorted: gtk::SortListModel,
+    /// `sorted`, with the folders opened in the list in place: what the views show.
+    tree: gtk::TreeListModel,
+    /// The order every view and every column keeps.
+    order: gtk::MultiSorter,
+    /// The column view: the columns in a row, the shown folder's own column among them, and
+    /// what's after it (the picked folder's contents or the picked file).
+    miller: gtk::Box,
+    current: gtk::ListView,
+    /// The shown folder's own column, in what drags its width.
+    current_col: gtk::Overlay,
+    /// The width a new column takes: the last one dragged to.
+    column_width: Rc<Cell<i32>>,
+    /// Where the columns start: the place last picked in the sidebar.
+    columns_root: RefCell<Option<gio::File>>,
+    after: RefCell<Option<gtk::Widget>>,
+    /// What that column shows, so it's made again only for something else.
+    after_for: RefCell<Option<gio::File>>,
+    /// The folder just left in the columns, what it listed and how far it was scrolled: its
+    /// column before the new one goes on from there.
+    seed: RefCell<Option<(gio::File, Vec<gio::FileInfo>, f64)>>,
     pub sel: gtk::MultiSelection,
     grid: gtk::GridView,
     list: gtk::ColumnView,
@@ -36,6 +65,9 @@ pub struct Pane {
     stack: gtk::Stack,
     empty: gtk::Box,
     status: gtk::Label,
+    /// The icon size slider, and its smaller and larger buttons.
+    sizes: gtk::Scale,
+    zoom_steps: (gtk::Button, gtk::Button),
     location: RefCell<gio::File>,
     history: RefCell<Vec<gio::File>>,
     future: RefCell<Vec<gio::File>>,
@@ -43,6 +75,11 @@ pub struct Pane {
     hidden: Rc<Cell<bool>>,
     typed: RefCell<(String, Instant)>,
     zoom: Cell<usize>,
+    /// The list's icon size, a step of [`LIST_SIZES`].
+    list_zoom: Cell<usize>,
+    /// The columns' icon size, a step of [`LIST_SIZES`], and it in pixels for their rows.
+    columns_zoom: Cell<usize>,
+    columns_px: Rc<Cell<i32>>,
     /// Bumped by each zoom, so an older zoom animation steps aside.
     zoom_gen: Cell<u64>,
     view: Cell<View>,
@@ -54,6 +91,8 @@ pub struct Pane {
     search_cache: RefCell<Option<search::Cache>>,
     pub cut: Rc<RefCell<Vec<String>>>,
     pending: RefCell<Option<String>>,
+    /// The first item is picked once the folder is listed (going into one from the columns).
+    pending_first: Cell<bool>,
     /// A just-created item to rename in place as soon as it shows up in the view.
     rename_new: RefCell<Option<String>>,
     /// A model change is waiting for the views to have taken it in (see `after_change`).
@@ -61,6 +100,43 @@ pub struct Pane {
     /// A folder just opened stays at its top while it's read and sorted, until scrolled.
     top: Cell<bool>,
     dragging: RefCell<Vec<gio::FileInfo>>,
+}
+
+/// What a folder opened in the list holds: its listing, through the same filter and order as
+/// the folder shown. GTK asks for this of every folder it shows, only to learn whether it
+/// opens, and lets go of the answer at once; so the folder is read only if the model is still
+/// held a moment later, which means its row was opened.
+fn branch(filter: gtk::CustomFilter, order: gtk::MultiSorter) -> impl Fn(&glib::Object) -> Option<gio::ListModel> + 'static {
+    move |o| {
+        let info = o.downcast_ref::<gio::FileInfo>()?;
+        if !is_dir(info) {
+            return None;
+        }
+        let dir = target_of(info)?;
+        let filtered = gtk::FilterListModel::new(None::<gio::ListModel>, Some(filter.clone()));
+        let sorted = gtk::SortListModel::new(Some(filtered.clone()), Some(order.clone()));
+        let held = sorted.downgrade();
+        glib::idle_add_local_once(move || {
+            let Some(sorted) = held.upgrade() else { return };
+            let listing = crate::listing::Listing::new(ATTRS, &dir);
+            filtered.set_model(Some(listing.model()));
+            kit::tag::set(&sorted, "digit-listing", listing);
+        });
+        Some(sorted.upcast())
+    }
+}
+
+/// Keeps a width a column's edge was dragged to for the columns opened after, and next time.
+fn keep_width(width: Rc<Cell<i32>>) -> impl Fn(i32) + 'static {
+    move |w| {
+        width.set(w);
+        let _ = kit::prefs::set("files_column_width", toml::Value::Integer(w as i64));
+    }
+}
+
+/// The file a row of the views stands for.
+fn row_info(row: Option<glib::Object>) -> Option<gio::FileInfo> {
+    row.and_downcast::<gtk::TreeListRow>()?.item().and_downcast::<gio::FileInfo>()
 }
 
 fn position(item: &glib::WeakRef<glib::Object>) -> Option<u32> {
@@ -162,7 +238,7 @@ fn sorter(f: impl Fn(&gio::FileInfo, &gio::FileInfo) -> gtk::Ordering + 'static)
     })
 }
 
-fn icon_for(info: &gio::FileInfo) -> gio::Icon {
+pub fn icon_for(info: &gio::FileInfo) -> gio::Icon {
     info.icon().unwrap_or_else(|| gio::ThemedIcon::new(if is_dir(info) { "folder" } else { "text-x-generic" }).upcast())
 }
 
@@ -221,6 +297,18 @@ fn preview_grab(pointer: (f64, f64), source: [DragRect; 2], target: [DragRect; 2
     (tx + (p.0 - x) / w.max(1.0) * tw, ty + (p.1 - y) / h.max(1.0) * th)
 }
 
+/// An item's name: its label, not the glyph a column's row ends with.
+fn name_label(widget: &gtk::Widget) -> Option<gtk::Widget> {
+    let mut child = widget.first_child();
+    while let Some(c) = child {
+        if c.is::<gtk::Label>() && !c.has_css_class("sym") {
+            return Some(c);
+        }
+        child = c.next_sibling();
+    }
+    widget.last_child()
+}
+
 fn item_image(widget: &gtk::Widget) -> Option<gtk::Image> {
     let first = widget.first_child()?;
     first.clone().downcast::<gtk::Image>().ok()
@@ -276,13 +364,16 @@ impl Pane {
             q.is_empty() || search::matches(&info.display_name(), &q)
         });
         let filtered = gtk::FilterListModel::new(Some(dir.model().clone()), Some(filter.clone()));
-        filtered.set_incremental(true);
+        // In one step: done in parts, a folder shows unsorted and then reorders before the eyes.
         let folders = sorter(|a, b| order(!is_dir(a), !is_dir(b)));
         let multi = gtk::MultiSorter::new();
         multi.append(folders);
         let sorted = gtk::SortListModel::new(Some(filtered.clone()), Some(multi.clone()));
-        sorted.set_incremental(true);
-        let sel = gtk::MultiSelection::new(Some(sorted.clone()));
+
+        // The list opens folders in place as a tree; the grid shows the same model with every
+        // folder closed, so a position means the same item in either view.
+        let tree = gtk::TreeListModel::new(sorted.clone(), false, false, branch(filter.clone(), multi.clone()));
+        let sel = gtk::MultiSelection::new(Some(tree.clone()));
         let grid = gtk::GridView::new(Some(sel.clone()), None::<gtk::ListItemFactory>);
         grid.set_enable_rubberband(true);
         grid.set_max_columns(64);
@@ -301,6 +392,33 @@ impl Pane {
         ls.set_child(Some(&list));
         stack.add_named(&gs, Some("grid"));
         stack.add_named(&ls, Some("list"));
+        let current = gtk::ListView::new(Some(sel.clone()), None::<gtk::ListItemFactory>);
+        current.add_css_class("miller");
+        current.add_css_class("current");
+        let column_width = Rc::new(Cell::new(kit::prefs::number(&kit::prefs::read(), "files_column_width", crate::columns::WIDTH as f64).clamp(crate::columns::WIDTHS.0 as f64, crate::columns::WIDTHS.1 as f64) as i32));
+        let columns_zoom = kit::prefs::number(&kit::prefs::read(), "files_columns_zoom", 1.0).clamp(0.0, (LIST_SIZES.len() - 1) as f64) as usize;
+        let columns_px = Rc::new(Cell::new(LIST_SIZES[columns_zoom]));
+        let current_scroll = gtk::ScrolledWindow::new();
+        current_scroll.set_hscrollbar_policy(gtk::PolicyType::Never);
+        current_scroll.set_child(Some(&current));
+        let current_col = crate::columns::framed(&current_scroll, column_width.get(), Some(crate::columns::fit(sel.clone().upcast(), &current, columns_px.clone())), keep_width(column_width.clone()));
+        let miller = gtk::Box::new(gtk::Orientation::Horizontal, 0);
+        miller.add_css_class("millers");
+        miller.append(&current_col);
+        let miller_scroll = gtk::ScrolledWindow::new();
+        miller_scroll.set_vscrollbar_policy(gtk::PolicyType::Never);
+        miller_scroll.set_child(Some(&miller));
+        stack.add_named(&miller_scroll, Some("columns"));
+        // The deepest column comes into view as the row of them grows or shrinks.
+        // Not from inside the layout that changed it, where the view would keep the old place.
+        miller_scroll.hadjustment().connect_changed(|adj| {
+            let adj = adj.downgrade();
+            glib::idle_add_local_once(move || {
+                if let Some(adj) = adj.upgrade() {
+                    adj.set_value(adj.upper() - adj.page_size());
+                }
+            });
+        });
         let empty = gtk::Box::new(gtk::Orientation::Vertical, 8);
         empty.set_valign(gtk::Align::Center);
         empty.set_halign(gtk::Align::Center);
@@ -328,10 +446,40 @@ impl Pane {
         over.set_clip_overlay(&editor, true);
         let status = kit::ui::text("", "status");
         status.set_ellipsize(pango::EllipsizeMode::End);
+        status.set_hexpand(true);
+        status.set_xalign(0.0);
+        // The icon size, in the grid's steps, at the right end of the status bar.
+        let prefs = kit::prefs::read();
+        let zoom = kit::prefs::number(&prefs, "files_zoom", 3.0).clamp(0.0, (SIZES.len() - 1) as f64) as usize;
+        let list_zoom = kit::prefs::number(&prefs, "files_list_zoom", 1.0).clamp(0.0, (LIST_SIZES.len() - 1) as f64) as usize;
+        let sizes = gtk::Scale::with_range(gtk::Orientation::Horizontal, 0.0, (SIZES.len() - 1) as f64, 1.0);
+        sizes.set_draw_value(false);
+        sizes.set_round_digits(0);
+        sizes.set_value(zoom as f64);
+        sizes.set_size_request(96, -1);
+        sizes.set_valign(gtk::Align::Center);
+        sizes.set_tooltip_text(Some("Icon size"));
+        let step = |glyph: &str, tip: &str| {
+            let b = gtk::Button::new();
+            b.set_child(Some(&kit::ui::sym(glyph)));
+            b.add_css_class("zoom-step");
+            b.set_tooltip_text(Some(tip));
+            b.set_valign(gtk::Align::Center);
+            b
+        };
+        let (smaller, larger) = (step("remove", "Smaller icons"), step("add", "Larger icons"));
+        let zoom_box = gtk::Box::new(gtk::Orientation::Horizontal, 2);
+        zoom_box.append(&smaller);
+        zoom_box.append(&sizes);
+        zoom_box.append(&larger);
+        let bar = gtk::Box::new(gtk::Orientation::Horizontal, 8);
+        bar.add_css_class("status-bar");
+        bar.append(&status);
+        bar.append(&zoom_box);
         let root = gtk::Box::new(gtk::Orientation::Vertical, 0);
         root.add_css_class("pane");
         root.append(&over);
-        root.append(&status);
+        root.append(&bar);
         let p = Rc::new(Pane {
             root,
             rename_generation: Cell::new(0),
@@ -343,6 +491,16 @@ impl Pane {
             filter,
             filtered,
             sorted,
+            tree,
+            order: multi.clone(),
+            miller,
+            current,
+            current_col,
+            column_width,
+            columns_root: RefCell::new(None),
+            after: RefCell::new(None),
+            after_for: RefCell::new(None),
+            seed: RefCell::new(None),
             sel,
             grid,
             list,
@@ -350,6 +508,8 @@ impl Pane {
             stack,
             empty,
             status,
+            sizes,
+            zoom_steps: (smaller, larger),
             location: RefCell::new(start.clone()),
             history: RefCell::new(Vec::new()),
             future: RefCell::new(Vec::new()),
@@ -357,7 +517,10 @@ impl Pane {
             hidden,
             typed: RefCell::new((String::new(), Instant::now())),
             zoom_gen: Cell::new(0),
-            zoom: Cell::new(kit::prefs::number(&kit::prefs::read(), "files_zoom", 3.0).clamp(0.0, (SIZES.len() - 1) as f64) as usize),
+            zoom: Cell::new(zoom),
+            list_zoom: Cell::new(list_zoom),
+            columns_zoom: Cell::new(columns_zoom),
+            columns_px,
             view: Cell::new(View::Grid),
             found: gio::ListStore::new::<gio::FileInfo>(),
             hunt: RefCell::new(None),
@@ -367,6 +530,7 @@ impl Pane {
             search_cache: RefCell::new(None),
             cut: Rc::new(RefCell::new(Vec::new())),
             pending: RefCell::new(None),
+            pending_first: Cell::new(false),
             rename_new: RefCell::new(None),
             changing: Cell::new(false),
             top: Cell::new(false),
@@ -381,10 +545,15 @@ impl Pane {
         }
         *p.columns.borrow_mut() = columns;
         p.grid.set_factory(Some(&p.grid_factory()));
+        p.current.set_factory(Some(&p.miller_factory()));
         p.drag_from(p.grid.upcast_ref());
         p.drag_from(p.list.upcast_ref());
         p.wire();
-        let v = if kit::prefs::text(&kit::prefs::read(), "files_view", "grid") == "list" { View::List } else { View::Grid };
+        let v = match kit::prefs::text(&kit::prefs::read(), "files_view", "grid").as_str() {
+            "list" => View::List,
+            "columns" => View::Columns,
+            _ => View::Grid,
+        };
         p.set_view(v);
         p
     }
@@ -396,11 +565,12 @@ impl Pane {
     pub fn start_rename(self: &Rc<Self>, info: gio::FileInfo) {
         for pane in crate::panes() { pane.cancel_rename(); }
         let Some(file) = file_of(&info) else { return };
-        let Some(pos) = (0..self.sorted.n_items()).find(|&i| self.sorted.item(i).and_downcast::<gio::FileInfo>().and_then(|i| file_of(&i)).is_some_and(|f| f.equal(&file))) else { return };
+        let Some(pos) = (0..self.tree.n_items()).find(|&i| self.info_at(i).and_then(|i| file_of(&i)).is_some_and(|f| f.equal(&file))) else { return };
         // Reveal without a deferred row-focus request stealing the editor's focus.
         match self.view.get() {
             View::Grid => self.grid.scroll_to(pos, gtk::ListScrollFlags::empty(), None),
             View::List => self.list.scroll_to(pos, None::<&gtk::ColumnViewColumn>, gtk::ListScrollFlags::empty(), None),
+            View::Columns => self.current.scroll_to(pos, gtk::ListScrollFlags::empty(), None),
         }
         self.editor.remove_css_class("error");
         self.editor.set_text(&info.display_name());
@@ -441,13 +611,13 @@ impl Pane {
     fn position_editor(&self) {
         let Some(file) = self.renaming.borrow().as_ref().and_then(file_of) else { return };
         if let Some(label) = self.rename_label.borrow_mut().take().and_then(|w| w.upgrade()) { label.set_opacity(1.0); }
-        let view: &gtk::Widget = match self.view.get() { View::Grid => self.grid.upcast_ref(), View::List => self.list.upcast_ref() };
+        let view = self.view_widget();
         self.editor.set_opacity(0.0);
         self.editor.set_can_target(false);
         for (pos, widget) in item_widgets(view) {
-            let matches = self.sorted.item(pos).and_downcast::<gio::FileInfo>().and_then(|i| file_of(&i)).is_some_and(|f| f.equal(&file));
+            let matches = self.info_at(pos).and_then(|i| file_of(&i)).is_some_and(|f| f.equal(&file));
             if !matches { continue; }
-            let Some(label) = widget.last_child() else { continue };
+            let Some(label) = name_label(&widget) else { continue };
             let Some(bounds) = label.compute_bounds(&self.rename_layer) else { continue };
             let Some(scroll) = view.ancestor(gtk::ScrolledWindow::static_type()) else { continue };
             let Some(clip) = scroll.compute_bounds(&self.rename_layer) else { continue };
@@ -485,7 +655,7 @@ impl Pane {
     pub fn selected_spot(&self, target: &impl IsA<gtk::Widget>) -> Option<gtk::graphene::Rect> {
         if !self.root.is_mapped() { return None; }
         let first = self.selected_position()?;
-        let view: &gtk::Widget = match self.view.get() { View::Grid => self.grid.upcast_ref(), View::List => self.list.upcast_ref() };
+        let view = self.view_widget();
         let scroll = view.ancestor(gtk::ScrolledWindow::static_type())?;
         let (_, widget) = item_widgets(view).into_iter().find(|(pos, _)| *pos == first)?;
         let image = item_image(&widget).filter(|i| i.is_mapped())?;
@@ -503,10 +673,10 @@ impl Pane {
     pub fn trash_flights(&self, files: &[gio::File]) -> Vec<TrashFlight> {
         if !self.root.is_mapped() { return Vec::new(); }
         let Some(window) = self.root.root().and_downcast::<gtk::Window>() else { return Vec::new() };
-        let view: &gtk::Widget = match self.view.get() { View::Grid => self.grid.upcast_ref(), View::List => self.list.upcast_ref() };
+        let view = self.view_widget();
         let mut out = Vec::new();
         for (pos, widget) in item_widgets(view) {
-            let Some(info) = self.sorted.item(pos).and_downcast::<gio::FileInfo>() else { continue };
+            let Some(info) = self.info_at(pos) else { continue };
             let Some(file) = file_of(&info) else { continue };
             if !files.iter().any(|f| f.equal(&file)) { continue; }
             let Some(image) = item_image(&widget) else { continue };
@@ -534,7 +704,7 @@ impl Pane {
         let me = self.weak();
         f.connect_setup(move |_, o| {
             let Some(item) = o.downcast_ref::<gtk::ListItem>() else { return };
-            let b = gtk::Box::new(gtk::Orientation::Vertical, 6);
+            let b = gtk::Box::new(gtk::Orientation::Vertical, 3);
             b.add_css_class("cell");
             b.set_valign(gtk::Align::Start);
             let frame = gtk::Box::new(gtk::Orientation::Vertical, 0);
@@ -566,15 +736,15 @@ impl Pane {
         let me = self.weak();
         f.connect_bind(move |_, o| {
             let Some(item) = o.downcast_ref::<gtk::ListItem>() else { return };
-            let (Some(b), Some(info)) = (item.child(), item.item().and_downcast::<gio::FileInfo>()) else { return };
+            let (Some(b), Some(info)) = (item.child(), row_info(item.item())) else { return };
             let Some(frame) = b.first_child() else { return };
             let Some(img) = frame.first_child().and_downcast::<gtk::Image>() else { return };
             let Some(l) = b.last_child().and_downcast::<gtk::Label>() else { return };
             let px = me.upgrade().map(|p| SIZES[p.zoom.get()]).unwrap_or(72);
-            let room = px + (px / 4).max(12);
+            let room = square(px);
             frame.set_size_request(room, room);
             match is_dir(&info).then(|| target_of(&info)).flatten() {
-                Some(dir) => crate::art::set(&img, &dir, px),
+                Some(dir) => crate::art::set_low(&img, &dir, px),
                 None => {
                     img.set_pixel_size(px);
                     img.set_from_gicon(&icon_for(&info));
@@ -620,26 +790,40 @@ impl Pane {
                     l.add_css_class("mono");
                 }
                 b.append(&l);
-                cell.set_child(Some(&b));
-                if which == 0 {
-                    if let Some(p) = me.upgrade() {
-                        p.attach(&b, cell.clone().upcast::<glib::Object>().downgrade());
-                    }
+                if which != 0 {
+                    cell.set_child(Some(&b));
+                    return;
+                }
+                let expander = gtk::TreeExpander::new();
+                expander.set_indent_for_icon(true);
+                expander.set_child(Some(&b));
+                cell.set_child(Some(&expander));
+                if let Some(p) = me.upgrade() {
+                    p.attach(&b, cell.clone().upcast::<glib::Object>().downgrade());
                 }
             });
             let me = self.weak();
             f.connect_bind(move |_, o| {
                 let Some(cell) = o.downcast_ref::<gtk::ColumnViewCell>() else { return };
-                let (Some(b), Some(info)) = (cell.child(), cell.item().and_downcast::<gio::FileInfo>()) else { return };
+                let (Some(b), Some(info)) = (cell.child(), row_info(cell.item())) else { return };
+                let b = match b.downcast::<gtk::TreeExpander>() {
+                    Ok(expander) => {
+                        expander.set_list_row(cell.item().and_downcast::<gtk::TreeListRow>().as_ref());
+                        let Some(b) = expander.child() else { return };
+                        b
+                    }
+                    Err(b) => b,
+                };
                 let Some(l) = b.last_child().and_downcast::<gtk::Label>() else { return };
                 match which {
                     0 => {
                         if let Some(img) = b.first_child().and_downcast::<gtk::Image>() {
+                            let px = me.upgrade().map_or(22, |p| LIST_SIZES[p.list_zoom.get()]);
                             match is_dir(&info).then(|| target_of(&info)).flatten() {
-                                Some(dir) => crate::art::set(&img, &dir, 22),
+                                Some(dir) => crate::art::set(&img, &dir, px),
                                 None => {
                                     img.set_from_gicon(&icon_for(&info));
-                                    img.set_pixel_size(22);
+                                    img.set_pixel_size(px);
                                 }
                             }
                         }
@@ -798,9 +982,9 @@ impl Pane {
     }
 
     fn sync_drag_opacity(&self) {
-        for view in [self.grid.upcast_ref(), self.list.upcast_ref()] {
+        for view in [self.grid.upcast_ref(), self.list.upcast_ref(), self.current.upcast_ref()] {
             for (pos, widget) in item_widgets(view) {
-                if let Some(info) = self.sorted.item(pos).and_downcast::<gio::FileInfo>() {
+                if let Some(info) = self.info_at(pos) {
                     let opacity = self.item_opacity(&info);
                     widget.set_opacity(opacity);
                 }
@@ -820,7 +1004,7 @@ impl Pane {
         let theme = gtk::IconTheme::for_display(&view.display());
         let mut cards = Vec::new();
         for (pos, widget) in entries {
-            let info = self.sorted.item(pos).and_downcast::<gio::FileInfo>()?;
+            let info = self.info_at(pos)?;
             let image = item_image(&widget)?;
             // Reuse loaded thumbnails. Request folders and themed icons at 64 px
             // as list artwork may only have been loaded at 22 px.
@@ -928,7 +1112,7 @@ impl Pane {
                 }
             } else if button == 2 && n == 1 {
                 g.set_state(gtk::EventSequenceState::Claimed);
-                if let Some(info) = p.sorted.item(pos).and_downcast::<gio::FileInfo>() {
+                if let Some(info) = p.info_at(pos) {
                     if is_dir(&info) {
                         if let Some(f) = target_of(&info) {
                             crate::new_tab(&f);
@@ -943,20 +1127,20 @@ impl Pane {
         let it = item.clone();
         w.add_controller(crate::ark::target(move || {
             let p = me.upgrade()?;
-            position(&it).and_then(|pos| p.sorted.item(pos).and_downcast::<gio::FileInfo>()).filter(is_dir).and_then(|i| target_of(&i))
+            position(&it).and_then(|pos| p.info_at(pos)).filter(is_dir).and_then(|i| target_of(&i))
         }));
         let drop = gtk::DropTarget::new(gdk::FileList::static_type(), gdk::DragAction::COPY | gdk::DragAction::MOVE);
         let me = self.weak();
         let it = item.clone();
         drop.connect_accept(move |_, _| {
             let Some(p) = me.upgrade() else { return false };
-            position(&it).and_then(|pos| p.sorted.item(pos).and_downcast::<gio::FileInfo>()).is_some_and(|i| is_dir(&i))
+            position(&it).and_then(|pos| p.info_at(pos)).is_some_and(|i| is_dir(&i))
         });
         let me = self.weak();
         drop.connect_drop(move |t, value, _, _| {
             let Some(p) = me.upgrade() else { return false };
             let Ok(list) = value.get::<gdk::FileList>() else { return false };
-            let Some(dest) = position(&item).and_then(|pos| p.sorted.item(pos).and_downcast::<gio::FileInfo>()).filter(is_dir).and_then(|i| target_of(&i)) else { return false };
+            let Some(dest) = position(&item).and_then(|pos| p.info_at(pos)).filter(is_dir).and_then(|i| target_of(&i)) else { return false };
             let files: Vec<gio::File> = list.files().into_iter().filter(|f| !f.equal(&dest)).collect();
             if files.is_empty() {
                 return false;
@@ -968,6 +1152,16 @@ impl Pane {
     }
 
     fn wire(self: &Rc<Self>) {
+        let me = self.weak();
+        self.sizes.connect_value_changed(move |s| {
+            if let Some(p) = me.upgrade() { p.zoom_to(s.value().round().max(0.0) as usize); }
+        });
+        for (button, d) in [(&self.zoom_steps.0, -1), (&self.zoom_steps.1, 1)] {
+            let me = self.weak();
+            button.connect_clicked(move |_| {
+                if let Some(p) = me.upgrade() { p.zoom_by(d); }
+            });
+        }
         let me = self.weak();
         self.editor.connect_changed(|entry| entry.remove_css_class("error"));
         self.editor.connect_activate(move |_| {
@@ -1022,6 +1216,43 @@ impl Pane {
                 p.activate(pos);
             }
         });
+        let me = self.weak();
+        self.current.connect_activate(move |_, pos| {
+            if let Some(p) = me.upgrade() {
+                p.activate(pos);
+            }
+        });
+        // In columns, right goes into the picked folder and left back out to the one above.
+        let keys = gtk::EventControllerKey::new();
+        let me = self.weak();
+        keys.connect_key_pressed(move |_, key, _, mods| {
+            let Some(p) = me.upgrade() else { return glib::Propagation::Proceed };
+            if !mods.is_empty() {
+                return glib::Propagation::Proceed;
+            }
+            match key {
+                gdk::Key::Right | gdk::Key::KP_Right => {
+                    if let [info] = p.selected().as_slice()
+                        && is_dir(info)
+                        && let Some(dir) = target_of(info)
+                    {
+                        // Into the column beside, its first item picked.
+                        p.go(&dir, true);
+                        p.pending_first.set(true);
+                    }
+                    glib::Propagation::Stop
+                }
+                gdk::Key::Left | gdk::Key::KP_Left => {
+                    // Going up picks out the folder just left.
+                    if let Some(up) = p.location().parent() {
+                        p.go(&up, true);
+                    }
+                    glib::Propagation::Stop
+                }
+                _ => glib::Propagation::Proceed,
+            }
+        });
+        self.current.add_controller(keys);
         // Incremental filtering/sorting can settle after DirectoryList finishes.
         // Keep a pending reveal until both models have processed the directory.
         let me = self.weak();
@@ -1064,6 +1295,7 @@ impl Pane {
         let me = self.weak();
         self.sel.connect_selection_changed(move |_, _, _| {
             if let Some(p) = me.upgrade() {
+                p.sync_after();
                 p.sync_status();
                 crate::selection_changed(&p);
             }
@@ -1081,7 +1313,20 @@ impl Pane {
             }
         });
         self.root.add_controller(hover);
-        for w in [self.grid.clone().upcast::<gtk::Widget>(), self.list.clone().upcast::<gtk::Widget>()] {
+        // Ctrl and the wheel size the icons anywhere in the columns, the folders above included.
+        let wheel = gtk::EventControllerScroll::new(gtk::EventControllerScrollFlags::VERTICAL);
+        wheel.set_propagation_phase(gtk::PropagationPhase::Capture);
+        let me = self.weak();
+        wheel.connect_scroll(move |c, _, dy| {
+            let Some(p) = me.upgrade() else { return glib::Propagation::Proceed };
+            if !c.current_event_state().contains(gdk::ModifierType::CONTROL_MASK) {
+                return glib::Propagation::Proceed;
+            }
+            p.zoom_by(if dy < 0.0 { 1 } else { -1 });
+            glib::Propagation::Stop
+        });
+        self.miller.add_controller(wheel);
+        for w in [self.grid.clone().upcast::<gtk::Widget>(), self.list.clone().upcast::<gtk::Widget>(), self.current.clone().upcast::<gtk::Widget>()] {
             let click = gtk::GestureClick::new();
             click.set_button(0);
             let me = self.weak();
@@ -1213,9 +1458,8 @@ impl Pane {
     }
 
     fn jump(&self, prefix: &str) {
-        let n = self.sorted.n_items();
-        let hit = (0..n).find(|i| self.sorted.item(*i).and_downcast::<gio::FileInfo>().is_some_and(|f| f.display_name().to_lowercase().starts_with(prefix)));
-        let hit = hit.or_else(|| (0..n).find(|i| self.sorted.item(*i).and_downcast::<gio::FileInfo>().is_some_and(|f| f.display_name().to_lowercase().contains(prefix))));
+        let hit = self.find_top(|f| f.display_name().to_lowercase().starts_with(prefix));
+        let hit = hit.or_else(|| self.find_top(|f| f.display_name().to_lowercase().contains(prefix)));
         if let Some(pos) = hit {
             self.reveal(pos);
         }
@@ -1226,6 +1470,7 @@ impl Pane {
         match self.view.get() {
             View::Grid => self.grid.scroll_to(pos, flags, None),
             View::List => self.list.scroll_to(pos, None::<&gtk::ColumnViewColumn>, flags, None),
+            View::Columns => self.current.scroll_to(pos, flags, None),
         }
     }
 
@@ -1238,11 +1483,10 @@ impl Pane {
 
     fn try_rename_new(self: &Rc<Self>) {
         let Some(name) = self.rename_new.borrow().clone() else { return };
-        let n = self.sorted.n_items();
-        let Some(pos) = (0..n).find(|i| self.sorted.item(*i).and_downcast::<gio::FileInfo>().is_some_and(|f| f.name().to_str() == Some(name.as_str()))) else { return };
+        let Some(pos) = self.find_top(|f| f.name().to_str() == Some(name.as_str())) else { return };
         self.rename_new.borrow_mut().take();
         self.reveal(pos);
-        let Some(info) = self.sorted.item(pos).and_downcast::<gio::FileInfo>() else { return };
+        let Some(info) = self.info_at(pos) else { return };
         // After the view has made and focused the new row, so the editor can sit over its name.
         let me = self.weak();
         glib::idle_add_local_once(move || {
@@ -1253,8 +1497,7 @@ impl Pane {
     }
 
     pub fn select_name(&self, name: &str) {
-        let n = self.sorted.n_items();
-        match (0..n).find(|i| self.sorted.item(*i).and_downcast::<gio::FileInfo>().is_some_and(|f| f.name().to_str() == Some(name))) {
+        match self.find_top(|f| f.name().to_str() == Some(name)) {
             Some(pos) => self.reveal(pos),
             None => *self.pending.borrow_mut() = Some(name.to_string()),
         }
@@ -1278,10 +1521,13 @@ impl Pane {
                 match p.view.get() {
                     View::Grid => p.grid.scroll_to(0, gtk::ListScrollFlags::empty(), None),
                     View::List => p.list.scroll_to(0, None::<&gtk::ColumnViewColumn>, gtk::ListScrollFlags::empty(), None),
+                    View::Columns => p.current.scroll_to(0, gtk::ListScrollFlags::empty(), None),
                 }
             }
             p.sync_empty();
             p.sync_status();
+            // A picked item gone with the change takes its column along.
+            p.sync_after();
             if p.rename_new.borrow().is_some() {
                 p.try_rename_new();
             }
@@ -1293,14 +1539,17 @@ impl Pane {
     }
 
     fn settled(&self) {
-        if self.filtered.pending() > 0 || self.sorted.pending() > 0 {
+        // Not among the folder before's items, still showing a moment while this one is read.
+        if self.filtered.pending() > 0 || self.sorted.pending() > 0 || self.dir.swapping() {
             return;
+        }
+        if self.pending_first.take() && self.tree.n_items() > 0 && self.pending.borrow().is_none() {
+            self.reveal(0);
         }
         self.top.set(false);
         let pending = self.pending.borrow_mut().take();
         if let Some(name) = pending {
-            let n = self.sorted.n_items();
-            if let Some(pos) = (0..n).find(|i| self.sorted.item(*i).and_downcast::<gio::FileInfo>().is_some_and(|f| f.name().to_str() == Some(name.as_str()))) {
+            if let Some(pos) = self.find_top(|f| f.name().to_str() == Some(name.as_str())) {
                 self.reveal(pos);
             }
         }
@@ -1310,8 +1559,12 @@ impl Pane {
     }
 
     fn activate(self: &Rc<Self>, pos: u32) {
-        let Some(info) = self.sorted.item(pos).and_downcast::<gio::FileInfo>() else { return };
+        let Some(info) = self.info_at(pos) else { return };
         let Some(file) = target_of(&info) else { return };
+        // In columns, picking a folder already shows what's in it beside it, as in Finder.
+        if is_dir(&info) && self.view.get() == View::Columns {
+            return;
+        }
         if is_dir(&info) {
             self.go(&file, true);
         } else {
@@ -1347,6 +1600,17 @@ impl Pane {
             return;
         }
         self.cancel_rename();
+        // What was picked belongs to the folder left; it still shows a moment while the new one
+        // is read, and must not pick anything there meanwhile.
+        self.sel.unselect_all();
+        self.pending_first.set(false);
+        // Going deeper in the columns, the folder left becomes a column before: it keeps
+        // what it listed and where it was scrolled.
+        *self.seed.borrow_mut() = (self.view.get() == View::Columns && !self.dir.swapping() && self.query.borrow().is_empty()).then(|| {
+            let store = self.dir.model();
+            let entries = (0..store.n_items()).filter_map(|i| store.item(i).and_downcast::<gio::FileInfo>()).collect();
+            (self.location(), entries, self.current.vadjustment().map_or(0.0, |a| a.value()))
+        });
         let from = self.location.replace(file.clone());
         if record {
             self.history.borrow_mut().push(from.clone());
@@ -1363,6 +1627,7 @@ impl Pane {
         *self.pending.borrow_mut() = from.parent().filter(|p| p.equal(file)).and_then(|_| from.basename()).and_then(|n| n.to_str().map(str::to_string));
         // Opened at its top, unless it's to show the folder just left.
         self.top.set(self.pending.borrow().is_none());
+        self.sync_columns();
         crate::location_changed(self);
         kit::app::trim_later(1200);
     }
@@ -1413,7 +1678,7 @@ impl Pane {
         if let Some((mut iter, first)) = gtk::BitsetIter::init_first(&set) {
             let mut cur = Some(first);
             while let Some(pos) = cur {
-                if let Some(info) = self.sorted.item(pos).and_downcast::<gio::FileInfo>() {
+                if let Some(info) = self.info_at(pos) {
                     out.push(info);
                 }
                 cur = iter.next();
@@ -1427,25 +1692,103 @@ impl Pane {
     }
 
     pub fn all(&self) -> Vec<gio::FileInfo> {
-        (0..self.sorted.n_items()).filter_map(|i| self.sorted.item(i).and_downcast::<gio::FileInfo>()).collect()
+        (0..self.tree.n_items()).filter_map(|i| self.info_at(i)).collect()
     }
 
     pub fn view(&self) -> View {
         self.view.get()
     }
 
-    pub fn set_view(&self, v: View) {
+    /// The file at `pos` in the views.
+    pub fn info_at(&self, pos: u32) -> Option<gio::FileInfo> {
+        row_info(self.tree.item(pos))
+    }
+
+    /// Where the first of this folder's own items (not one inside an opened folder) that
+    /// `want` accepts is.
+    fn find_top(&self, want: impl Fn(&gio::FileInfo) -> bool) -> Option<u32> {
+        (0..self.tree.n_items()).find(|&i| {
+            self.tree.row(i).is_some_and(|r| r.depth() == 0) && self.info_at(i).is_some_and(|f| want(&f))
+        })
+    }
+
+    /// Closes every folder opened in the list.
+    fn close_folders(&self) {
+        for i in (0..self.tree.n_items()).rev() {
+            if let Some(row) = self.tree.row(i).filter(|r| r.depth() == 0 && r.is_expanded()) {
+                row.set_expanded(false);
+            }
+        }
+    }
+
+    pub fn set_view(self: &Rc<Self>, v: View) {
+        // Only the list opens folders in place.
+        if v != View::List {
+            self.close_folders();
+        }
         self.view.set(v);
-        self.stack.set_visible_child_name(if v == View::Grid { "grid" } else { "list" });
+        self.stack.set_visible_child_name(match v {
+            View::Grid => "grid",
+            View::List => "list",
+            View::Columns => "columns",
+        });
+        self.sync_columns();
+        // Each view keeps its own icon size; the slider shows this one's. Moving it comes back
+        // to `zoom_to`, which finds the size already taken.
+        self.sizes.set_value(self.zoom_step() as f64);
+    }
+
+    /// The current view's icon size step.
+    fn zoom_step(&self) -> usize {
+        match self.view.get() {
+            View::Grid => self.zoom.get(),
+            View::List => self.list_zoom.get(),
+            View::Columns => self.columns_zoom.get(),
+        }
     }
 
     pub fn zoom_by(self: &Rc<Self>, d: i32) {
-        let z = (self.zoom.get() as i32 + d).clamp(0, SIZES.len() as i32 - 1) as usize;
-        if z == self.zoom.get() {
+        self.zoom_to((self.zoom_step() as i32 + d).clamp(0, SIZES.len() as i32 - 1) as usize);
+    }
+
+    pub fn zoom_to(self: &Rc<Self>, z: usize) {
+        let z = z.min(SIZES.len() - 1);
+        if z == self.zoom_step() {
+            return;
+        }
+        if self.view.get() == View::Columns {
+            let from = LIST_SIZES[self.columns_zoom.get()];
+            self.columns_zoom.set(z);
+            self.sizes.set_value(z as f64);
+            let _ = kit::prefs::set("files_columns_zoom", toml::Value::Integer(z as i64));
+            let to = LIST_SIZES[z];
+            self.columns_px.set(to);
+            let me = self.weak();
+            self.glide_icons(from, to, move |px| {
+                if let Some(p) = me.upgrade() { crate::columns::resize(&p.miller, px); }
+            }, move |p| crate::columns::refill(&p.miller, to));
+            return;
+        }
+        if self.view.get() == View::List {
+            let from = LIST_SIZES[self.list_zoom.get()] as f64;
+            self.list_zoom.set(z);
+            self.sizes.set_value(z as f64);
+            let _ = kit::prefs::set("files_list_zoom", toml::Value::Integer(z as i64));
+            let me = self.weak();
+            self.glide_icons(from as i32, LIST_SIZES[z], move |px| {
+                let Some(p) = me.upgrade() else { return };
+                for (_, cell) in item_widgets(p.list.upcast_ref()) {
+                    if let Some(img) = cell.first_child().and_downcast::<gtk::Image>() {
+                        img.set_pixel_size(px);
+                    }
+                }
+            }, |p| p.size_list());
             return;
         }
         let from = SIZES[self.zoom.get()] as f64;
         self.zoom.set(z);
+        // Moving the slider comes back here and stops above, the size already taken.
+        self.sizes.set_value(z as f64);
         let _ = kit::prefs::set("files_zoom", toml::Value::Integer(z as i64));
         if self.view.get() != View::Grid || !self.grid.is_mapped() {
             self.rebind();
@@ -1466,7 +1809,7 @@ impl Pane {
             }
             let now = clock.frame_time();
             let px = t.value(now).round() as i32;
-            let room = px + (px / 4).max(12);
+            let room = square(px);
             let mut cell = grid.first_child();
             while let Some(c) = cell {
                 if let Some(frame) = c.first_child().and_then(|b| b.first_child()) {
@@ -1483,6 +1826,152 @@ impl Pane {
             p.rebind();
             glib::ControlFlow::Break
         });
+    }
+
+    fn miller_factory(self: &Rc<Self>) -> gtk::SignalListItemFactory {
+        let f = gtk::SignalListItemFactory::new();
+        let me = self.weak();
+        f.connect_setup(move |_, o| {
+            let Some(item) = o.downcast_ref::<gtk::ListItem>() else { return };
+            let b = crate::columns::row(me.upgrade().map_or(22, |p| p.columns_px.get()));
+            item.set_child(Some(&b));
+            if let Some(p) = me.upgrade() {
+                p.attach(&b, item.clone().upcast::<glib::Object>().downgrade());
+            }
+        });
+        let me = self.weak();
+        f.connect_bind(move |_, o| {
+            let Some(item) = o.downcast_ref::<gtk::ListItem>() else { return };
+            let (Some(b), Some(info)) = (item.child().and_downcast::<gtk::Box>(), row_info(item.item())) else { return };
+            let Some(p) = me.upgrade() else { return };
+            crate::columns::fill(&b, &info, p.columns_px.get());
+            b.set_opacity(p.item_opacity(&info));
+        });
+        f
+    }
+
+    /// Starts the columns at `place`, picked in the sidebar.
+    pub fn set_columns_root(&self, place: &gio::File) {
+        *self.columns_root.borrow_mut() = Some(place.clone());
+    }
+
+    /// Lays out the columns before the shown folder's own: one for each folder above it, with
+    /// the way down picked out. A click there goes to that folder and picks what was clicked.
+    /// Columns already showing a folder on the way stay as they are, only their pick moved, so
+    /// going a folder deeper or up adds or drops one column and the rest hold still.
+    pub fn sync_columns(self: &Rc<Self>) {
+        if self.view.get() != View::Columns {
+            return;
+        }
+        let current: gtk::Widget = self.current_col.clone().upcast();
+        let mut old = Vec::new();
+        let mut child = self.miller.first_child();
+        while let Some(c) = child.filter(|c| *c != current) {
+            child = c.next_sibling();
+            old.push(c);
+        }
+        let way = crate::columns::way_down(&self.location(), self.columns_root.borrow().as_ref());
+        let kept = old.iter().zip(&way).take_while(|(col, (folder, _))| crate::columns::folder(col).is_some_and(|f| f.equal(folder))).count();
+        for col in &old[kept..] {
+            self.miller.remove(col);
+        }
+        let mut before = kept.checked_sub(1).map(|i| old[i].clone());
+        for (i, (folder, down)) in way.into_iter().enumerate() {
+            if i < kept {
+                crate::columns::remark(&old[i], Some(down));
+                continue;
+            }
+            let me = self.weak();
+            let to = folder.clone();
+            let seed = self.seed.borrow_mut().take_if(|(f, _, _)| f.equal(&folder)).map(|(_, entries, at)| (entries, at));
+            let col = crate::columns::column(&folder, crate::columns::Start { mark: Some(down), seed }, (&self.filter, &self.order), self.columns_px.clone(), self.column_width.get(), keep_width(self.column_width.clone()), move |info| {
+                let Some(p) = me.upgrade() else { return };
+                p.go(&to, true);
+                if let Some(name) = info.name().to_str() {
+                    p.select_name(name);
+                }
+            });
+            self.miller.insert_child_after(&col, before.as_ref());
+            before = Some(col.upcast());
+        }
+        self.seed.borrow_mut().take();
+        self.sync_after();
+    }
+
+    /// The column after the shown folder's own: what's in the one folder picked, or what the
+    /// one file picked is. Nothing while none or several are picked.
+    fn sync_after(self: &Rc<Self>) {
+        if self.view.get() != View::Columns {
+            return;
+        }
+        let picked = self.selected();
+        let showing = match picked.as_slice() {
+            [info] => file_of(info),
+            _ => None,
+        };
+        if self.after.borrow().is_some() && self.after_for.borrow().as_ref().zip(showing.as_ref()).is_some_and(|(a, b)| a.equal(b)) {
+            return;
+        }
+        *self.after_for.borrow_mut() = showing;
+        if let Some(old) = self.after.borrow_mut().take() {
+            self.miller.remove(&old);
+        }
+        let [info] = picked.as_slice() else { return };
+        let next: gtk::Widget = match is_dir(info).then(|| target_of(info)).flatten() {
+            Some(dir) => {
+                let me = self.weak();
+                let to = dir.clone();
+                crate::columns::column(&dir, crate::columns::Start::default(), (&self.filter, &self.order), self.columns_px.clone(), self.column_width.get(), keep_width(self.column_width.clone()), move |info| {
+                    let Some(p) = me.upgrade() else { return };
+                    p.go(&to, true);
+                    if let Some(name) = info.name().to_str() {
+                        p.select_name(name);
+                    }
+                }).upcast()
+            }
+            None => crate::columns::preview(info, self.column_width.get(), keep_width(self.column_width.clone())).upcast(),
+        };
+        self.miller.append(&next);
+        *self.after.borrow_mut() = Some(next);
+    }
+
+    /// Grows or shrinks icons from `from` to `to` px as the grid's do, `step` sizing them each
+    /// frame, then `done` gives them artwork made for the new size. A newer resize takes over.
+    fn glide_icons(self: &Rc<Self>, from: i32, to: i32, step: impl Fn(i32) + 'static, done: impl Fn(&Rc<Self>) + 'static) {
+        use kit::motion::{Curve, Tween};
+        let generation = self.zoom_gen.get() + 1;
+        self.zoom_gen.set(generation);
+        if !self.root.is_mapped() {
+            return done(self);
+        }
+        let mut t = Tween::still(from as f64);
+        t.go(to as f64, glib::monotonic_time(), 200, Curve::new(0.2, 0.0, 0.0, 1.0));
+        let me = self.weak();
+        self.root.add_tick_callback(move |_, clock| {
+            let Some(p) = me.upgrade() else { return glib::ControlFlow::Break };
+            if p.zoom_gen.get() != generation {
+                return glib::ControlFlow::Break;
+            }
+            let now = clock.frame_time();
+            step(t.value(now).round() as i32);
+            if !t.settled(now) {
+                return glib::ControlFlow::Continue;
+            }
+            done(&p);
+            glib::ControlFlow::Break
+        });
+    }
+
+    /// Sizes the list's icons on screen to its step; the rest take it as they're bound.
+    fn size_list(&self) {
+        let px = LIST_SIZES[self.list_zoom.get()];
+        for (pos, cell) in item_widgets(self.list.upcast_ref()) {
+            let (Some(img), Some(info)) = (cell.first_child().and_downcast::<gtk::Image>(), self.info_at(pos)) else { continue };
+            match is_dir(&info).then(|| target_of(&info)).flatten() {
+                Some(dir) => crate::art::set(&img, &dir, px),
+                None => img.set_pixel_size(px),
+            }
+        }
     }
 
     fn rebind(self: &Rc<Self>) {
@@ -1539,7 +2028,17 @@ impl Pane {
         match self.view.get() {
             View::Grid => self.grid.grab_focus(),
             View::List => self.list.grab_focus(),
+            View::Columns => self.current.grab_focus(),
         };
+    }
+
+    /// The widget showing this folder's items in the current view.
+    fn view_widget(&self) -> &gtk::Widget {
+        match self.view.get() {
+            View::Grid => self.grid.upcast_ref(),
+            View::List => self.list.upcast_ref(),
+            View::Columns => self.current.upcast_ref(),
+        }
     }
 
     pub fn query(&self) -> String {
@@ -1673,13 +2172,9 @@ impl Pane {
             format!("{n} item{}", if n == 1 { "" } else { "s" })
         } else {
             let bytes: i64 = picked.iter().filter(|i| !is_dir(i)).map(|i| i.size()).sum();
-            let dirs = picked.iter().filter(|i| is_dir(i)).count();
-            let mut t = format!("{} of {n} selected", picked.len());
+            let mut t = format!("{n} item{} · {} selected", if n == 1 { "" } else { "s" }, picked.len());
             if bytes > 0 {
                 t.push_str(&format!(" · {}", size_text(bytes as u64)));
-            }
-            if dirs > 0 {
-                t.push_str(&format!(" · {dirs} folder{}", if dirs == 1 { "" } else { "s" }));
             }
             t
         };
@@ -1868,3 +2363,4 @@ mod rename_tests {
         for name in ["file.txt", ".hidden", " spaced ", "日本語"] { assert!(validate_name(name, false).is_ok()); }
     }
 }
+

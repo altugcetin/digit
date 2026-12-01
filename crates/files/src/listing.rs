@@ -25,11 +25,38 @@ pub struct Listing {
     /// Bumped whenever the folder changes, so late answers for an old folder are dropped.
     generation: Cell<u64>,
     loading_changed: RefCell<Vec<Box<dyn Fn()>>>,
+    /// How many of the folder before's entries still lead the list, kept showing until the new
+    /// folder's are ready so the view swaps in one go instead of emptying and refilling.
+    stale: Cell<u32>,
+    /// The new folder's entries read while the old ones still show; `None` once swapped in.
+    held: RefCell<Option<Vec<gio::FileInfo>>>,
 }
+
+/// How long the folder before stays on screen at most while the new one is read.
+const SWAP_WAIT: std::time::Duration = std::time::Duration::from_millis(150);
 
 impl Listing {
     pub fn new(attrs: &str, start: &gio::File) -> Rc<Self> {
-        let l = Rc::new(Self {
+        let l = Self::empty(attrs);
+        l.set_file(Some(start));
+        l
+    }
+
+    /// A listing of `dir` that starts with `entries`, read a moment ago (the folder a view was
+    /// just showing), and only watches it from here on instead of reading it again.
+    pub fn seeded(attrs: &str, dir: &gio::File, entries: &[gio::FileInfo]) -> Rc<Self> {
+        let l = Self::empty(attrs);
+        *l.file.borrow_mut() = Some(dir.clone());
+        l.names.borrow_mut().extend(entries.iter().map(|i| i.name().to_string_lossy().into_owned()));
+        l.store.extend_from_slice(entries);
+        let cancel = gio::Cancellable::new();
+        l.watch(dir, 0, &cancel);
+        *l.cancel.borrow_mut() = Some(cancel);
+        l
+    }
+
+    fn empty(attrs: &str) -> Rc<Self> {
+        Rc::new(Self {
             store: gio::ListStore::new::<gio::FileInfo>(),
             names: RefCell::new(std::collections::HashSet::new()),
             attrs: attrs.to_string(),
@@ -40,9 +67,22 @@ impl Listing {
             cancel: RefCell::new(None),
             generation: Cell::new(0),
             loading_changed: RefCell::new(Vec::new()),
-        });
-        l.set_file(Some(start));
-        l
+            stale: Cell::new(0),
+            held: RefCell::new(None),
+        })
+    }
+
+    /// Follows changes to `dir` from now on, for the listing of `generation`.
+    fn watch(self: &Rc<Self>, dir: &gio::File, generation: u64, cancel: &gio::Cancellable) {
+        if let Ok(m) = dir.monitor_directory(gio::FileMonitorFlags::WATCH_MOVES, Some(cancel)) {
+            let weak = Rc::downgrade(self);
+            m.connect_changed(move |_, file, other, event| {
+                if let Some(l) = weak.upgrade() && l.generation.get() == generation {
+                    l.changed(file, other, event);
+                }
+            });
+            *self.monitor.borrow_mut() = Some(m);
+        }
     }
 
     /// The model to show: one `gio::FileInfo` per entry, each carrying its file under
@@ -53,6 +93,11 @@ impl Listing {
 
     pub fn file(&self) -> Option<gio::File> {
         self.file.borrow().clone()
+    }
+
+    /// Whether the folder before still shows while this one is read.
+    pub fn swapping(&self) -> bool {
+        self.held.borrow().is_some()
     }
 
     pub fn is_loading(&self) -> bool {
@@ -90,25 +135,30 @@ impl Listing {
             m.cancel();
         }
         self.error.borrow_mut().take();
-        self.store.remove_all();
         self.names.borrow_mut().clear();
         *self.file.borrow_mut() = file.cloned();
         let Some(dir) = file.cloned() else {
+            self.store.remove_all();
+            self.stale.set(0);
+            self.held.borrow_mut().take();
             self.set_loading(false);
             return;
         };
+        // What shows stays until the new folder is read, or for `SWAP_WAIT` at most.
+        self.stale.set(self.store.n_items());
+        *self.held.borrow_mut() = Some(Vec::new());
+        // On this thread's own main context, as the reading is.
+        let weak = Rc::downgrade(self);
+        glib::spawn_future_local(async move {
+            glib::timeout_future(SWAP_WAIT).await;
+            if let Some(l) = weak.upgrade() && l.generation.get() == generation {
+                l.swap();
+            }
+        });
         let cancel = gio::Cancellable::new();
         *self.cancel.borrow_mut() = Some(cancel.clone());
         // Watch before reading, so nothing that changes meanwhile is missed.
-        if let Ok(m) = dir.monitor_directory(gio::FileMonitorFlags::WATCH_MOVES, Some(&cancel)) {
-            let weak = Rc::downgrade(self);
-            m.connect_changed(move |_, file, other, event| {
-                if let Some(l) = weak.upgrade() && l.generation.get() == generation {
-                    l.changed(file, other, event);
-                }
-            });
-            *self.monitor.borrow_mut() = Some(m);
-        }
+        self.watch(&dir, generation, &cancel);
         self.set_loading(true);
         let me = Rc::downgrade(self);
         glib::spawn_future_local(async move {
@@ -139,7 +189,7 @@ impl Listing {
                             })
                             .collect()
                     };
-                    l.store.extend_from_slice(&infos);
+                    l.put(&infos);
                 }
             }
             .await;
@@ -152,15 +202,32 @@ impl Listing {
                     *l.error.borrow_mut() = Some(e);
                 }
             }
+            l.swap();
             l.set_loading(false);
         });
+    }
+
+    /// Adds entries of the folder being shown: held back while the one before still shows.
+    fn put(&self, infos: &[gio::FileInfo]) {
+        if let Some(held) = self.held.borrow_mut().as_mut() {
+            held.extend_from_slice(infos);
+            return;
+        }
+        self.store.extend_from_slice(infos);
+    }
+
+    /// Puts the new folder's entries read so far in place of the old folder's, in one change.
+    fn swap(&self) {
+        let Some(held) = self.held.borrow_mut().take() else { return };
+        self.store.splice(0, self.stale.replace(0), &held);
     }
 
     fn position(&self, name: &str) -> Option<u32> {
         if !self.names.borrow().contains(name) {
             return None;
         }
-        (0..self.store.n_items()).find(|&i| self.store.item(i).and_downcast::<gio::FileInfo>().is_some_and(|f| f.name().to_str() == Some(name)))
+        // Only among the new folder's entries, never one of the old folder's still showing.
+        (self.stale.get()..self.store.n_items()).find(|&i| self.store.item(i).and_downcast::<gio::FileInfo>().is_some_and(|f| f.name().to_str() == Some(name)))
     }
 
     fn inside(&self, file: &gio::File) -> bool {
@@ -186,7 +253,15 @@ impl Listing {
     }
 
     fn remove(&self, file: &gio::File) {
-        if let Some(name) = file.basename().and_then(|n| n.to_str().map(str::to_string)) && let Some(at) = self.position(&name) {
+        let Some(name) = file.basename().and_then(|n| n.to_str().map(str::to_string)) else { return };
+        if let Some(held) = self.held.borrow_mut().as_mut() {
+            let before = held.len();
+            held.retain(|i| i.name().to_str() != Some(name.as_str()));
+            if held.len() < before {
+                self.names.borrow_mut().remove(&name);
+            }
+        }
+        if let Some(at) = self.position(&name) {
             self.names.borrow_mut().remove(&name);
             self.store.remove(at);
         }
@@ -209,6 +284,13 @@ impl Listing {
             }
             info.set_attribute_object("standard::file", &file);
             let name = info.name().to_string_lossy().into_owned();
+            // Read while the folder before still shows: it joins the entries held back.
+            if let Some(held) = l.held.borrow_mut().as_mut() {
+                held.retain(|i| i.name().to_str() != Some(name.as_str()));
+                l.names.borrow_mut().insert(name);
+                held.push(info);
+                return;
+            }
             match l.position(&name) {
                 Some(at) => l.store.splice(at, 1, &[info]),
                 None => {
@@ -233,6 +315,37 @@ mod tests {
             std::thread::sleep(std::time::Duration::from_millis(5));
         }
         done()
+    }
+
+    #[test]
+    fn going_to_another_folder_never_shows_an_empty_list_in_between() {
+        let ctx = glib::MainContext::new();
+        ctx.with_thread_default(swaps_in_one_go).expect("thread-default context");
+    }
+
+    fn swaps_in_one_go() {
+        let root = std::env::temp_dir().join(format!("digit-swap-{}", std::process::id()));
+        for (dir, n) in [("a", 3), ("b", 300)] {
+            std::fs::create_dir_all(root.join(dir)).unwrap();
+            for i in 0..n {
+                std::fs::write(root.join(dir).join(format!("{i}")), "x").unwrap();
+            }
+        }
+        let l = Listing::new("standard::name", &gio::File::for_path(root.join("a")));
+        assert!(wait(|| !l.is_loading() && l.n_items() == 3));
+        let seen = Rc::new(RefCell::new(Vec::new()));
+        let s = seen.clone();
+        l.model().connect_items_changed(move |m, _, _, _| s.borrow_mut().push(m.n_items()));
+        l.set_file(Some(&gio::File::for_path(root.join("b"))));
+        assert_eq!(l.n_items(), 3, "the folder before shows until the new one is read");
+        assert!(wait(|| !l.is_loading()));
+        assert_eq!(l.n_items(), 300);
+        // Straight from the old folder to the new, never empty between; read slowly (a busy
+        // machine), what was read by the deadline comes first and the rest after it.
+        let seen = seen.borrow();
+        assert!(!seen.is_empty() && seen.iter().all(|&n| n > 0), "never empty in between: {seen:?}");
+        assert_eq!(seen.last(), Some(&300));
+        std::fs::remove_dir_all(&root).unwrap();
     }
 
     #[test]
