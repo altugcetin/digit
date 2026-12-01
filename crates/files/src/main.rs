@@ -1449,8 +1449,10 @@ rubberband {{ background: alpha({accent}, 0.18); border: 1px solid alpha({accent
 .toast {{ background: @d_raised; color: {main}; border-radius: 999px; padding: 9px 18px; margin-bottom: 26px; box-shadow: 0 8px 24px rgba(0,0,0,0.5); }}
 .trash-bar {{ padding: 0 8px 8px 8px; }}
 .look-backdrop {{ background: rgba(0,0,0,0.62); }}
-.look {{ background: @d_card; border-radius: 26px; padding: 16px 18px 18px 18px; box-shadow: 0 24px 60px rgba(0,0,0,0.6); }}
-.stage {{ border-radius: 16px; }}
+.look {{ background: @d_card; border-radius: 22px; padding: 8px; box-shadow: 0 24px 60px rgba(0,0,0,0.6); }}
+.look-head {{ margin: 4px 4px 0 10px; }}
+.stage {{ border-radius: 14px; }}
+.stage > picture {{ border-radius: 14px; }}
 scrolledwindow.look-scroll {{ background: mix(@d_base, @d_card, 0.5); border-radius: 16px; }}
 textview.look-text, textview.look-text text {{ background: mix(@d_base, @d_card, 0.5); color: {main}; font-size: 13px; }}
 notebook > header {{ background: transparent; border: none; box-shadow: none; padding: 0 8px; }}

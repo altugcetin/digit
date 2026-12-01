@@ -139,12 +139,20 @@ pub fn play(root: &gtk::Box, card: &gtk::Box, margin: i32, opening: bool, done: 
     kit::ui::settle(root, card, margin, opening, done);
 }
 
+/// The size a picture of `size` shows at within `room`, never larger than it is, keeping its
+/// shape; all of `room` when the size isn't known.
+fn fitted(size: Option<(i32, i32)>, room: (i32, i32)) -> (i32, i32) {
+    let Some((w, h)) = size.filter(|(w, h)| *w > 0 && *h > 0) else { return room };
+    let k = (room.0 as f64 / w as f64).min(room.1 as f64 / h as f64).min(1.0);
+    (((w as f64 * k).round() as i32).max(160), ((h as f64 * k).round() as i32).max(120))
+}
+
 fn show() {
     let root = gtk::Box::new(gtk::Orientation::Vertical, 0);
     root.add_css_class("look-backdrop");
     root.set_hexpand(true);
     root.set_vexpand(true);
-    let card = gtk::Box::new(gtk::Orientation::Vertical, 12);
+    let card = gtk::Box::new(gtk::Orientation::Vertical, 8);
     card.add_css_class("look");
     // Out of the selected file, while it shows; else as every dialog comes.
     let from = spot().filter(|_| !kit::motion::reduced());
@@ -154,6 +162,7 @@ fn show() {
     card.set_margin_start(48);
     card.set_margin_end(48);
     let head = gtk::Box::new(gtk::Orientation::Horizontal, 10);
+    head.add_css_class("look-head");
     let col = gtk::Box::new(gtk::Orientation::Vertical, 2);
     col.set_hexpand(true);
     let title = kit::ui::text("", "name");
@@ -271,8 +280,12 @@ pub fn update() {
     }
     if ct.starts_with("image/") && file.is_native() {
         let pic = gtk::Picture::new();
-        pic.set_size_request(maxw.min(900), maxh.min(640));
+        // As big as the picture shows, so no empty band runs beside or above it.
+        let room = (maxw.min(900), maxh.min(640));
+        let (fw, fh) = fitted(file.path().and_then(gtk::gdk_pixbuf::Pixbuf::file_info).map(|(_, w, h)| (w, h)), room);
+        pic.set_size_request(fw, fh);
         pic.set_content_fit(gtk::ContentFit::Contain);
+        pic.set_overflow(gtk::Overflow::Hidden);
         look.stage.append(&pic);
         let path = file.path();
         let (bw, bh) = (maxw * pic.scale_factor(), maxh * pic.scale_factor());
@@ -287,6 +300,11 @@ pub fn update() {
             .ok()
             .flatten();
             if let Some(t) = tex {
+                // A photo turned by its camera's note: its shape is known only now.
+                let (tw, th) = fitted(Some((t.width(), t.height())), room);
+                if (tw, th) != (fw, fh) {
+                    pic.set_size_request(tw, th);
+                }
                 pic.set_paintable(Some(&t));
             }
         });
@@ -436,5 +454,19 @@ pub fn update() {
         let l = kit::ui::text(&format!("Opens with {}", app.display_name()), "sub");
         l.set_halign(gtk::Align::Center);
         look.stage.append(&l);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::fitted;
+
+    #[test]
+    fn a_picture_shows_in_its_own_shape_and_never_blown_up() {
+        assert_eq!(fitted(Some((1800, 900)), (900, 640)), (900, 450), "wide: as wide as the room");
+        assert_eq!(fitted(Some((600, 1200)), (900, 640)), (320, 640), "tall: as tall as the room");
+        assert_eq!(fitted(Some((400, 300)), (900, 640)), (400, 300), "small: its own size");
+        assert_eq!(fitted(None, (900, 640)), (900, 640));
+        assert_eq!(fitted(Some((16, 16)), (900, 640)), (160, 120), "a tiny one still gets a card to sit in");
     }
 }
