@@ -1365,8 +1365,8 @@ fn window_of(w: &impl IsA<gtk::Widget>) -> Option<gtk::Window> {
 fn css() -> String {
     let i = kit::style::ink();
     let (main, meta, accent, on_accent, risk) = (&i.main, &i.meta, &i.accent, &i.on_accent, &i.risk);
-    format!(
-        r#"{base}
+    let own = format!(
+        r#"
 .topbar {{ padding: 8px 10px 8px 10px; }}
 button.crumb {{ background: transparent; border: none; box-shadow: none; color: {meta}; padding: 4px 8px; border-radius: 10px; min-height: 22px; font-weight: 520; }}
 button.crumb, button.pm-row, button.flat-row {{ transition: background 160ms ease, color 160ms ease, transform 260ms cubic-bezier(0.05, 0.7, 0.1, 1); }}
@@ -1404,7 +1404,7 @@ gridview.grid > child:hover .thumbbox {{ background: alpha({main}, 0.05); }}
 gridview.grid > child:selected .thumbbox, gridview.grid > child:active .thumbbox {{ background: alpha({main}, 0.13); }}
 gridview.grid > child:active label.fname {{ background: alpha({accent}, 0.75); color: {on_accent}; }}
 gridview.grid > child:focus-visible .thumbbox {{ box-shadow: inset 0 0 0 1.5px alpha({accent}, 0.7); }}
-entry.inline-rename {{ min-height: 0; min-width: 0; padding: 1px 7px; border: none; outline: none; box-shadow: none; background: @d_field; color: {main}; border-radius: {rename_round}px; font-size: inherit; }}
+entry.inline-rename {{ min-height: 0; min-width: 0; padding: 1px 7px; border: none; outline: none; box-shadow: none; background: @d_field; color: {main}; border-radius: 7px; font-size: inherit; }}
 entry.inline-rename.grid-name {{ font-size: 13px; }}
 entry.inline-rename.error {{ color: {risk}; }}
 label.fname {{ font-size: 13px; padding: 1px 7px; border-radius: 7px; }}
@@ -1470,10 +1470,29 @@ button.flat-row:hover {{ background: alpha({main}, 0.06); }}
 spinbutton {{ background: alpha({main}, 0.08); border-radius: 10px; border: none; box-shadow: none; color: {main}; }}
 checkbutton check {{ border-radius: 6px; }}
 checkbutton check:checked {{ background: {accent}; color: {on_accent}; }}
-"#,
-        rename_round = 7.0 * kit::style::look().round,
-        base = kit::style::css()
-    )
+"#
+    );
+    format!("{}{}", kit::style::css(), rounded(&own, kit::style::look().round))
+}
+
+/// `css` with every corner scaled by `k`, the Roundness setting: Files' own rules are written at
+/// the Rounded size. Pills (999px) stay pills.
+fn rounded(css: &str, k: f64) -> String {
+    const KEY: &str = "border-radius: ";
+    let mut out = String::with_capacity(css.len());
+    let mut rest = css;
+    while let Some(at) = rest.find(KEY) {
+        let (before, after) = rest.split_at(at + KEY.len());
+        out.push_str(before);
+        let digits = after.find(|c: char| !(c.is_ascii_digit() || c == '.')).unwrap_or(after.len());
+        match after[..digits].parse::<f64>() {
+            Ok(px) if after[digits..].starts_with("px") && px < 99.0 => out.push_str(&format!("{:.1}", px * k)),
+            _ => out.push_str(&after[..digits]),
+        }
+        rest = &after[digits..];
+    }
+    out.push_str(rest);
+    out
 }
 
 fn build(app: &gtk::Application, start: &gio::File) -> Rc<Files> {
@@ -1811,6 +1830,18 @@ fn main() -> glib::ExitCode {
         glib::ExitCode::SUCCESS
     });
     app.run()
+}
+
+#[cfg(test)]
+mod rounded_tests {
+    use super::rounded;
+
+    #[test]
+    fn corners_follow_roundness_and_pills_stay_pills() {
+        let css = ".pane { border-radius: 16px; } .toast { border-radius: 999px; } .x { border-radius: 7px; margin: 2px; }";
+        assert_eq!(rounded(css, 0.5), ".pane { border-radius: 8.0px; } .toast { border-radius: 999px; } .x { border-radius: 3.5px; margin: 2px; }");
+        assert_eq!(rounded(css, 1.0), ".pane { border-radius: 16.0px; } .toast { border-radius: 999px; } .x { border-radius: 7.0px; margin: 2px; }");
+    }
 }
 
 #[cfg(test)]
