@@ -240,12 +240,12 @@ impl Listing {
         match event {
             E::Created | E::MovedIn => self.add(file),
             E::Deleted | E::MovedOut => self.remove(file),
-            E::Renamed => {
-                self.remove(file);
-                if let Some(to) = other.filter(|o| self.inside(o)) {
-                    self.add(to);
-                }
-            }
+            E::Renamed => match other.filter(|o| self.inside(o)) {
+                // Renamed in place: the entry is replaced once the new name is read, so it never
+                // leaves the list in between.
+                Some(to) => self.add_for(to, Some(file)),
+                None => self.remove(file),
+            },
             // A finished write or a new mode, owner or time: read it again.
             E::ChangesDoneHint | E::AttributeChanged => self.add(file),
             _ => {}
@@ -269,27 +269,56 @@ impl Listing {
 
     /// Reads `file` and puts it in the list, replacing what was there under its name.
     fn add(self: &Rc<Self>, file: &gio::File) {
+        self.add_for(file, None);
+    }
+
+    /// Reads `file` and puts it in the list in place of `was` (a name it had a moment ago) or
+    /// of what's there under its own name.
+    fn add_for(self: &Rc<Self>, file: &gio::File, was: Option<&gio::File>) {
         if !self.inside(file) {
             return;
         }
+        let was = was.and_then(|w| w.basename()).and_then(|n| n.to_str().map(str::to_string));
         let generation = self.generation.get();
         let me = Rc::downgrade(self);
         let file = file.clone();
         glib::spawn_future_local(async move {
             let Some(attrs) = me.upgrade().map(|l| l.attrs.clone()) else { return };
-            let Ok(info) = file.query_info_future(&attrs, gio::FileQueryInfoFlags::NONE, glib::Priority::DEFAULT).await else { return };
+            let read = file.query_info_future(&attrs, gio::FileQueryInfoFlags::NONE, glib::Priority::DEFAULT).await;
             let Some(l) = me.upgrade() else { return };
             if l.generation.get() != generation {
                 return;
             }
+            let Ok(info) = read else {
+                // Gone again before it could be read: the name it left goes too.
+                if let Some(w) = &was {
+                    l.remove(&file.parent().map_or_else(|| file.clone(), |p| p.child(w)));
+                }
+                return;
+            };
             info.set_attribute_object("standard::file", &file);
             let name = info.name().to_string_lossy().into_owned();
             // Read while the folder before still shows: it joins the entries held back.
             if let Some(held) = l.held.borrow_mut().as_mut() {
-                held.retain(|i| i.name().to_str() != Some(name.as_str()));
+                held.retain(|i| i.name().to_str() != Some(name.as_str()) && i.name().to_str() != was.as_deref());
+                if let Some(was) = &was {
+                    l.names.borrow_mut().remove(was);
+                }
                 l.names.borrow_mut().insert(name);
                 held.push(info);
                 return;
+            }
+            if let Some(w) = was.as_deref().filter(|w| *w != name) && l.position(w).is_some() {
+                // Already listed under the new name too (written over): that one goes.
+                if let Some(dup) = l.position(&name) {
+                    l.store.remove(dup);
+                }
+                if let Some(at) = l.position(w) {
+                    l.names.borrow_mut().remove(w);
+                    l.names.borrow_mut().insert(name);
+                    l.store.splice(at, 1, &[info]);
+                    return;
+                }
             }
             match l.position(&name) {
                 Some(at) => l.store.splice(at, 1, &[info]),

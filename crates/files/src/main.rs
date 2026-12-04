@@ -2,6 +2,7 @@ mod ark;
 mod art;
 mod audio;
 mod columns;
+mod fx;
 mod info;
 mod listing;
 mod look;

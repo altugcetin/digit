@@ -102,6 +102,12 @@ pub struct Pane {
     /// A folder just opened stays at its top while it's read and sorted, until scrolled.
     top: Cell<bool>,
     dragging: RefCell<Vec<gio::FileInfo>>,
+    /// Above the views: the pictures their motions are drawn with (see `fx`).
+    layer: crate::fx::Canvas,
+    /// A change made here that shows at once, without the items gliding.
+    hush: Cell<bool>,
+    /// The items on screen were taken in before a change, and glide once it's laid out.
+    gliding: Cell<bool>,
 }
 
 /// What a folder opened in the list holds: its listing, through the same filter and order as
@@ -374,6 +380,16 @@ impl Pane {
 
         // The list opens folders in place as a tree; the grid shows the same model with every
         // folder closed, so a position means the same item in either view.
+        // Told of each change to the folder before the views are, while they still show what
+        // was there (folders opened in the list change only the tree, and don't glide).
+        let told: Rc<RefCell<Weak<Pane>>> = Rc::new(RefCell::new(Weak::new()));
+        let t = told.clone();
+        sorted.connect_items_changed(move |_, _, removed, added| {
+            let p = t.borrow().upgrade();
+            if let Some(p) = p {
+                p.before_change(removed, added);
+            }
+        });
         let tree = gtk::TreeListModel::new(sorted.clone(), false, false, branch(filter.clone(), multi.clone()));
         let sel = gtk::MultiSelection::new(Some(tree.clone()));
         let grid = gtk::GridView::new(Some(sel.clone()), None::<gtk::ListItemFactory>);
@@ -435,6 +451,10 @@ impl Pane {
         let over = gtk::Overlay::new();
         over.set_child(Some(&stack));
         over.add_overlay(&empty);
+        let layer = crate::fx::Canvas::new();
+        over.add_overlay(&layer);
+        over.set_measure_overlay(&layer, false);
+        over.set_clip_overlay(&layer, true);
         let editor = gtk::TextView::new();
         editor.add_css_class("inline-rename");
         editor.set_wrap_mode(gtk::WrapMode::WordChar);
@@ -541,7 +561,11 @@ impl Pane {
             changing: Cell::new(false),
             top: Cell::new(false),
             dragging: RefCell::new(Vec::new()),
+            layer,
+            hush: Cell::new(false),
+            gliding: Cell::new(false),
         });
+        *told.borrow_mut() = Rc::downgrade(&p);
         let columns = p.build_columns();
         if let Some(cs) = p.list.sorter() {
             multi.append(cs);
@@ -1570,6 +1594,69 @@ impl Pane {
         });
     }
 
+    /// Before the views take in a change to what the folder holds: the items on screen are taken
+    /// in, to glide to where the change puts them once it's laid out.
+    fn before_change(self: &Rc<Self>, removed: u32, added: u32) {
+        if self.view.get() == View::Columns || !self.root.is_mapped() || !crate::fx::on() {
+            return;
+        }
+        // One item read again in place (a file being written, say): nothing moves.
+        if (removed, added) == (1, 1) || self.hush.get() || self.gliding.get() || !self.query.borrow().is_empty() || self.dir.is_loading() || self.filtered.pending() > 0 || self.sorted.pending() > 0 {
+            return;
+        }
+        crate::fx::settle(&self.layer);
+        let Some(before) = crate::fx::capture(&self.layer, &self.units()) else { return };
+        let Some(clock) = self.root.frame_clock() else { return };
+        self.gliding.set(true);
+        let at = glib::monotonic_time();
+        let me = self.weak();
+        let id: Rc<RefCell<Option<glib::SignalHandlerId>>> = Rc::new(RefCell::new(None));
+        let own = id.clone();
+        let before = RefCell::new(Some(before));
+        // After GTK's own layout in the same frame, so the items are where the change put them.
+        *id.borrow_mut() = Some(clock.connect_layout(move |clock| {
+            if let Some(h) = own.borrow_mut().take() {
+                clock.disconnect(h);
+            }
+            let Some(p) = me.upgrade() else { return };
+            p.gliding.set(false);
+            let Some(before) = before.borrow_mut().take() else { return };
+            if glib::monotonic_time() - at < 150_000 && p.view.get() != View::Columns {
+                let listed = std::cell::OnceCell::new();
+                crate::fx::glide(&p.layer, before, &p.units(), |uri| listed.get_or_init(|| p.listed()).contains(uri));
+            }
+        }));
+        clock.request_phase(gtk::gdk::FrameClockPhase::LAYOUT);
+    }
+
+    /// What the view lists, on screen or not, by URI.
+    fn listed(&self) -> std::collections::HashSet<String> {
+        (0..self.tree.n_items()).filter_map(|i| row_info(self.tree.item(i)).and_then(|info| file_of(&info))).map(|f| f.uri().to_string()).collect()
+    }
+
+    /// The items the view shows: each one's file (by URI) and the widget it's laid out in.
+    fn units(&self) -> Vec<(String, gtk::Widget)> {
+        fn visit(widget: &gtk::Widget, out: &mut Vec<(String, gtk::Widget)>) {
+            if let Some(item) = kit::tag::get::<glib::WeakRef<glib::Object>>(widget, "digit-item") {
+                let info = item.upgrade().and_then(|o| row_info(o.property::<Option<glib::Object>>("item")));
+                if let (Some(uri), Some(unit)) = (info.as_ref().and_then(file_of).map(|f| f.uri().to_string()), crate::fx::unit(widget))
+                    && unit.is_mapped()
+                {
+                    out.push((uri, unit));
+                }
+                return;
+            }
+            let mut child = widget.first_child();
+            while let Some(w) = child {
+                child = w.next_sibling();
+                visit(&w, out);
+            }
+        }
+        let mut out = Vec::new();
+        visit(self.view_widget(), &mut out);
+        out
+    }
+
     fn settled(&self) {
         // Not among the folder before's items, still showing a moment while this one is read.
         if self.filtered.pending() > 0 || self.sorted.pending() > 0 || self.dir.swapping() {
@@ -1644,6 +1731,7 @@ impl Pane {
             (self.location(), entries, self.current.vadjustment().map_or(0.0, |a| a.value()))
         });
         let from = self.location.replace(file.clone());
+        self.hush.set(true);
         if record {
             self.history.borrow_mut().push(from.clone());
             self.future.borrow_mut().clear();
@@ -1659,6 +1747,7 @@ impl Pane {
         *self.pending.borrow_mut() = from.parent().filter(|p| p.equal(file)).and_then(|_| from.basename()).and_then(|n| n.to_str().map(str::to_string));
         // Opened at its top, unless it's to show the folder just left.
         self.top.set(self.pending.borrow().is_none());
+        self.hush.set(false);
         self.sync_columns();
         crate::location_changed(self);
         kit::app::trim_later(1200);
@@ -2088,14 +2177,17 @@ impl Pane {
         let reuse = self.search_cache.borrow().as_ref().is_some_and(|cache| cache.can_narrow(&previous, &q));
         self.stop_hunt();
         *self.query.borrow_mut() = q.clone();
+        self.hush.set(true);
         if !recursive {
             self.filtered.set_model(Some(self.dir.model()));
             self.filter.changed(gtk::FilterChange::Different);
+            self.hush.set(false);
             self.sync_status();
             return;
         }
         self.filtered.set_model(Some(&self.found));
         self.filter.changed(gtk::FilterChange::Different);
+        self.hush.set(false);
         self.sync_status();
         if !reuse {
             self.queue_hunt();
