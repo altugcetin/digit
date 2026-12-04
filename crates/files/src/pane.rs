@@ -31,7 +31,9 @@ pub struct Pane {
     pub root: gtk::Box,
     rename_generation: Cell<u64>,
     rename_layer: gtk::Overlay,
-    editor: gtk::Entry,
+    /// The name being edited in place: it wraps onto more lines as the name needs.
+    editor: gtk::TextView,
+    editor_frame: gtk::ScrolledWindow,
     renaming: RefCell<Option<gio::FileInfo>>,
     rename_label: RefCell<Option<glib::WeakRef<gtk::Widget>>>,
     pub dir: Rc<crate::listing::Listing>,
@@ -433,17 +435,20 @@ impl Pane {
         let over = gtk::Overlay::new();
         over.set_child(Some(&stack));
         over.add_overlay(&empty);
-        let editor = gtk::Entry::new();
+        let editor = gtk::TextView::new();
         editor.add_css_class("inline-rename");
-        editor.set_halign(gtk::Align::Start);
-        editor.set_valign(gtk::Align::Start);
-        editor.set_width_chars(1);
-        // Its natural width would win over the size it is given, and slide the name aside.
-        editor.set_max_width_chars(1);
-        editor.set_visible(false);
-        over.add_overlay(&editor);
-        over.set_measure_overlay(&editor, false);
-        over.set_clip_overlay(&editor, true);
+        editor.set_wrap_mode(gtk::WrapMode::WordChar);
+        editor.set_accepts_tab(false);
+        // In a frame whose margins set its size on every side (see `position_editor`) and that
+        // asks for no room of its own: a long name wraps onto more lines instead of the field
+        // growing past the item or taking the text view's own idea of its height.
+        let editor_frame = gtk::ScrolledWindow::new();
+        editor_frame.set_policy(gtk::PolicyType::Never, gtk::PolicyType::External);
+        editor_frame.set_child(Some(&editor));
+        editor_frame.set_visible(false);
+        over.add_overlay(&editor_frame);
+        over.set_measure_overlay(&editor_frame, false);
+        over.set_clip_overlay(&editor_frame, true);
         let status = kit::ui::text("", "status");
         status.set_ellipsize(pango::EllipsizeMode::End);
         status.set_hexpand(true);
@@ -485,6 +490,7 @@ impl Pane {
             rename_generation: Cell::new(0),
             rename_layer: over,
             editor,
+            editor_frame,
             renaming: RefCell::new(None),
             rename_label: RefCell::new(None),
             dir,
@@ -573,13 +579,14 @@ impl Pane {
             View::Columns => self.current.scroll_to(pos, gtk::ListScrollFlags::empty(), None),
         }
         self.editor.remove_css_class("error");
-        self.editor.set_text(&info.display_name());
+        self.editor.buffer().set_text(&info.display_name());
         *self.renaming.borrow_mut() = Some(info.clone());
-        self.editor.set_visible(true);
+        self.editor_frame.set_visible(true);
         self.position_editor();
         self.editor.grab_focus();
         let (a, b) = rename_selection(&info.display_name(), is_dir(&info));
-        self.editor.select_region(a, b);
+        let buffer = self.editor.buffer();
+        buffer.select_range(&buffer.iter_at_offset(a), &buffer.iter_at_offset(b));
         let me = self.weak();
         let generation = self.rename_generation.get();
         self.editor.add_tick_callback(move |_, _| {
@@ -594,13 +601,13 @@ impl Pane {
         self.rename_generation.set(self.rename_generation.get().wrapping_add(1));
         self.renaming.borrow_mut().take();
         if let Some(label) = self.rename_label.borrow_mut().take().and_then(|w| w.upgrade()) { label.set_opacity(1.0); }
-        self.editor.set_visible(false);
+        self.editor_frame.set_visible(false);
     }
 
     fn commit_rename(&self) {
         let info = self.renaming.borrow().clone();
         let Some(info) = info else { return };
-        if ops::rename(&info, self.editor.text().as_str()) {
+        if ops::rename(&info, self.editor_text().as_str()) {
             self.cancel_rename();
         } else {
             self.editor.add_css_class("error");
@@ -608,12 +615,17 @@ impl Pane {
         }
     }
 
+    fn editor_text(&self) -> glib::GString {
+        let buffer = self.editor.buffer();
+        buffer.text(&buffer.start_iter(), &buffer.end_iter(), false)
+    }
+
     fn position_editor(&self) {
         let Some(file) = self.renaming.borrow().as_ref().and_then(file_of) else { return };
         if let Some(label) = self.rename_label.borrow_mut().take().and_then(|w| w.upgrade()) { label.set_opacity(1.0); }
         let view = self.view_widget();
-        self.editor.set_opacity(0.0);
-        self.editor.set_can_target(false);
+        self.editor_frame.set_opacity(0.0);
+        self.editor_frame.set_can_target(false);
         for (pos, widget) in item_widgets(view) {
             let matches = self.info_at(pos).and_then(|i| file_of(&i)).is_some_and(|f| f.equal(&file));
             if !matches { continue; }
@@ -630,7 +642,7 @@ impl Pane {
             // The field grows with the name as it's typed, up to the item's room, so the text
             // stays put instead of scrolling inside a field the old name's width.
             let room = widget.compute_bounds(&self.rename_layer).unwrap_or(bounds);
-            let typed = self.editor.create_pango_layout(Some(self.editor.text().as_str())).pixel_size().0 as f32 + 18.0;
+            let typed = self.editor.create_pango_layout(Some(self.editor_text().as_str())).pixel_size().0 as f32 + 18.0;
             let (x, w) = if grid {
                 let w = typed.max(bounds.width()).min(room.width());
                 let x = bounds.x() + bounds.width() / 2.0 - w / 2.0;
@@ -638,12 +650,21 @@ impl Pane {
             } else {
                 (bounds.x(), typed.max(bounds.width()).min(room.x() + room.width() - bounds.x()))
             };
-            self.editor.set_margin_start(x.round().max(0.0) as i32);
-            self.editor.set_margin_top(bounds.y().round().max(0.0) as i32);
-            self.editor.set_size_request(w.round() as i32, bounds.height().round() as i32);
-            gtk::prelude::EntryExt::set_alignment(&self.editor, if grid { 0.5 } else { 0.0 });
-            self.editor.set_opacity(1.0);
-            self.editor.set_can_target(true);
+            // The field's every side is set by its margins: as wide as worked out above, and as
+            // tall as the name takes there, wrapped onto as many lines as it needs.
+            let (x, w) = (x.round().max(0.0) as i32, w.round() as i32);
+            let layout = self.editor.create_pango_layout(Some(self.editor_text().as_str()));
+            layout.set_width((w - 14).max(1) * pango::SCALE);
+            layout.set_wrap(pango::WrapMode::WordChar);
+            let top = bounds.y().round().max(0.0) as i32;
+            let h = (layout.pixel_size().1 + 2).max(bounds.height().round() as i32);
+            self.editor_frame.set_margin_start(x);
+            self.editor_frame.set_margin_end((self.rename_layer.width() - x - w).max(0));
+            self.editor_frame.set_margin_top(top);
+            self.editor_frame.set_margin_bottom((self.rename_layer.height() - top - h).max(0));
+            self.editor.set_justification(if grid { gtk::Justification::Center } else { gtk::Justification::Left });
+            self.editor_frame.set_opacity(1.0);
+            self.editor_frame.set_can_target(true);
             label.set_opacity(0.0);
             *self.rename_label.borrow_mut() = Some(label.downgrade());
             break;
@@ -1163,18 +1184,29 @@ impl Pane {
             });
         }
         let me = self.weak();
-        self.editor.connect_changed(|entry| entry.remove_css_class("error"));
-        self.editor.connect_activate(move |_| {
-            if let Some(p) = me.upgrade() { p.commit_rename(); }
+        let ed = self.editor.downgrade();
+        self.editor.buffer().connect_changed(move |buffer| {
+            // A name is one line: what's pasted across lines joins up.
+            let text = buffer.text(&buffer.start_iter(), &buffer.end_iter(), false);
+            if text.contains(['\n', '\r']) {
+                buffer.set_text(&text.replace(['\n', '\r'], ""));
+            }
+            if let Some(ed) = ed.upgrade() { ed.remove_css_class("error"); }
         });
         let keys = gtk::EventControllerKey::new();
-        let me = self.weak();
+        keys.set_propagation_phase(gtk::PropagationPhase::Capture);
         keys.connect_key_pressed(move |_, key, _, _| {
-            if key == gdk::Key::Escape {
-                if let Some(p) = me.upgrade() { p.cancel_rename(); }
-                return glib::Propagation::Stop;
+            match key {
+                gdk::Key::Escape => {
+                    if let Some(p) = me.upgrade() { p.cancel_rename(); }
+                    glib::Propagation::Stop
+                }
+                gdk::Key::Return | gdk::Key::KP_Enter | gdk::Key::ISO_Enter => {
+                    if let Some(p) = me.upgrade() { p.commit_rename(); }
+                    glib::Propagation::Stop
+                }
+                _ => glib::Propagation::Proceed,
             }
-            glib::Propagation::Proceed
         });
         self.editor.add_controller(keys);
         let focus = gtk::EventControllerFocus::new();

@@ -1431,9 +1431,10 @@ gridview.grid > child:hover .thumbbox {{ background: alpha({main}, 0.05); }}
 gridview.grid > child:selected .thumbbox, gridview.grid > child:active .thumbbox {{ background: alpha({main}, 0.13); }}
 gridview.grid > child:active label.fname {{ background: alpha({accent}, 0.75); color: {on_accent}; }}
 gridview.grid > child:focus-visible .thumbbox {{ box-shadow: inset 0 0 0 1.5px alpha({accent}, 0.7); }}
-entry.inline-rename {{ min-height: 0; min-width: 0; padding: 1px 7px; border: none; outline: none; box-shadow: none; background: @d_field; color: {main}; border-radius: 7px; font-size: inherit; }}
-entry.inline-rename.grid-name {{ font-size: 13px; }}
-entry.inline-rename.error {{ color: {risk}; }}
+textview.inline-rename {{ padding: 1px 7px; border: none; outline: none; box-shadow: none; background: @d_field; color: {main}; border-radius: 7px; font-size: inherit; }}
+textview.inline-rename > text {{ background: transparent; color: inherit; }}
+textview.inline-rename.grid-name {{ font-size: 13px; }}
+textview.inline-rename.error {{ color: {risk}; }}
 label.fname {{ font-size: 13px; padding: 1px 7px; border-radius: 7px; }}
 gridview.grid > child:selected label.fname {{ background: {accent}; color: {on_accent}; }}
 columnview.list > header > button {{ background: transparent; border: none; box-shadow: none; color: {meta}; font-size: 12px; font-weight: 600; padding: 6px 10px; }}
