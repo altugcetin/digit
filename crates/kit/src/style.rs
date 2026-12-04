@@ -397,6 +397,9 @@ entry.side-search {{ margin: 0 2px 10px 2px; }}
 .results .row {{ transition: background-color 160ms ease; }}
 .row.found {{ background: alpha({accent}, 0.18); }}
 .card .row {{ transition: background-color 700ms cubic-bezier(0.2, 0, 0, 1); }}
+/* A row a switch above turns off fades out and back instead of greying at once. */
+.card .row label, .card .row image {{ transition: opacity 220ms cubic-bezier(0.2, 0, 0, 1), color 220ms cubic-bezier(0.2, 0, 0, 1), filter 220ms cubic-bezier(0.2, 0, 0, 1); }}
+.card .row switch, .card .row scale {{ transition: filter 220ms cubic-bezier(0.2, 0, 0, 1), background-color 200ms ease, color 200ms ease; }}
 
 .sym {{ font-family: "{glyphs}"; font-size: 20px; font-weight: 400; }}
 .tile {{ color: #ffffff; border-radius: {r_tile}; min-width: 28px; min-height: 28px; font-size: 18px; box-shadow: inset 0 1px alpha(#ffffff, 0.18); }}
