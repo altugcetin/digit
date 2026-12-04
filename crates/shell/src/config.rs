@@ -81,7 +81,8 @@ pub struct Config {
     pub notch_style: String,
     pub menubar: bool,
     pub menubar_look: String,
-    /// When the workspace pill shows beside the logo: "switch" (while switching) or "always".
+    /// Where the workspace pill shows: "notch" (in the notch, in place of the clock), or beside the
+    /// logo "switch" (while switching) or "always".
     pub menubar_spaces: String,
     pub wide_height: f64,
     pub notch_call: String,
@@ -230,7 +231,7 @@ impl Default for Config {
             notch_style: "island".into(),
             menubar: true,
             menubar_look: "adaptive".into(),
-            menubar_spaces: "switch".into(),
+            menubar_spaces: "notch".into(),
             wide_height: 34.0,
             notch_call: "voice".into(),
             call_apps: Vec::new(),

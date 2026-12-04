@@ -1313,7 +1313,7 @@ fn logo(card: &gtk::Box, t: &toml::Table) {
 fn workspaces(body: &gtk::Box, t: &toml::Table) {
     let card = section(body, "Workspaces");
     const SPACES: [(&str, &str); 3] = [("switch", "While switching"), ("always", "Always"), ("notch", "In the notch")];
-    let current = prefs::get_str(t, "menubar_spaces", "switch");
+    let current = prefs::get_str(t, "menubar_spaces", "notch");
     let items = SPACES.iter().map(|(v, name)| (*name, kit::pictures::menubar_spaces(v).upcast())).collect();
     tiles(&card, "workspaces", "Workspace pill", "The workspaces on this screen: beside the logo, or in the notch in place of the clock", items, SPACES.iter().position(|s| s.0 == current).unwrap_or(0), |i| save("menubar_spaces", toml::Value::String(SPACES[i].0.into())));
     let always = t.get("spaces_always").and_then(toml::Value::as_integer).unwrap_or(0).clamp(0, 10).to_string();
