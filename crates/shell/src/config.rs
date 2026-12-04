@@ -186,7 +186,7 @@ impl Default for Config {
             calendars: Vec::new(),
             apps_hidden: Vec::new(),
             apps_shown: Vec::new(),
-            dock_mode: "on".into(),
+            dock_mode: "smart".into(),
             dock_side: "bottom".into(),
             dock_size: 50.0,
             dock_magnify: 1.5,
