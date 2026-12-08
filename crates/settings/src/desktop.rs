@@ -1450,7 +1450,9 @@ const RINGS: [&str; 4] = ["desktop_system_cpu", "desktop_system_memory", "deskto
 /// `DeskWidgets::new`), as the screens' maps do, so both always agree. Gives back the sheet
 /// and its close button; nothing for a widget that isn't known.
 pub(crate) fn widget_sheet(id: &str, group: &gio::SimpleActionGroup) -> Option<(gtk::Box, gtk::Button)> {
-    let wd = WIDGETS.iter().find(|w| w.id == id)?;
+    // By its id here, or by the name its settings go under, which the shell asks by
+    // ("battery" for "batteries").
+    let wd = WIDGETS.iter().find(|w| w.id == id || w.ink == id)?;
     let t = prefs::read();
     let sheet = gtk::Box::new(gtk::Orientation::Vertical, 10);
     sheet.add_css_class("dialog");

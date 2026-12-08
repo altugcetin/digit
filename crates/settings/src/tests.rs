@@ -49,6 +49,10 @@ fn settings_controls_and_dialogs() {
         eprintln!("Skipping GTK checks without a display: {e}");
         return;
     }
+    // The shell asks for a widget's settings by the name they go under ("battery").
+    for name in kit::deskwidget::WIDGETS {
+        assert!(desktop::widget_sheet(name, &desktop::widget_actions()).is_some(), "no settings sheet for the widget {name}");
+    }
     // A rebuilt page must wait for allocation rather than lose its saved offset.
     let window = gtk::Window::new();
     let (page, body) = ui::page("Motion", "");
