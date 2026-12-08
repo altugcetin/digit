@@ -539,6 +539,7 @@ fn battery_grid(placement: &str, clock: &str) -> Grid {
         if clock == "left" { 214 } else { 0 },
         [0; 3],
         1.0,
+        false,
     )
     .map(|r| Rect {
         x: r.x,

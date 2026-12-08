@@ -22,6 +22,7 @@ mod control;
 mod corners;
 mod datepop;
 mod batteries;
+mod battchart;
 mod batterylog;
 mod batterywidget;
 mod desk;

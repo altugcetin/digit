@@ -1,9 +1,14 @@
-//! The batteries widget on the desktop: Control Center's rings, straight on the wallpaper.
+//! The batteries widget on the desktop: Control Center's rings, straight on the wallpaper. A
+//! ring opens its device's history (see `battchart`) under the rings at the top of the screen
+//! and over them at the bottom, until it's clicked again.
 
 use crate::app::App;
+use crate::chart::{self, Colors};
+use crate::feel::{self, Feel};
 use crate::paint::Paint;
 use gtk::{cairo, gdk, glib, prelude::*};
 use gtk4_layer_shell::{Edge, KeyboardMode, Layer, LayerShell};
+use kit::motion::{Curve, Tween};
 use std::cell::RefCell;
 use std::rc::Rc;
 use std::time::Duration;
@@ -16,6 +21,47 @@ const INSET: f64 = 12.0;
 const AIR: f64 = 28.0;
 const SURFACE_W: f64 = SHOWN as f64 * CELL_W + 2.0 * INSET + 2.0 * AIR;
 const SURFACE_H: f64 = CARD_H + 2.0 * AIR;
+const OPEN: Curve = Curve::new(0.16, 1.0, 0.3, 1.0);
+const SHUT: Curve = Curve::new(0.4, 0.0, 0.9, 0.6);
+
+/// The room the surface keeps for a history to open into.
+fn reach() -> f64 {
+    chart::height(true)
+}
+
+type Rect = (f64, f64, f64, f64);
+
+/// A ring, or one of the history's spans (true: the week).
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Spot {
+    Ring(usize),
+    Span(bool),
+}
+
+/// A widget's history: the device it shows, how far it's open, its line drawn in, and its span;
+/// the rings' and buttons' feel, where they are as designed, and the devices in ring order.
+struct Open {
+    id: Option<String>,
+    reveal: Tween,
+    drawn: Tween,
+    week: bool,
+    spots: Feel<Spot>,
+    targets: Vec<(Spot, Rect)>,
+    ids: Vec<String>,
+    ticking: bool,
+}
+
+impl Default for Open {
+    fn default() -> Self {
+        Self { id: None, reveal: Tween::still(0.0), drawn: Tween::still(1.0), week: false, spots: Feel::default(), targets: Vec::new(), ids: Vec::new(), ticking: false }
+    }
+}
+
+impl Open {
+    fn moving(&self, now: i64) -> bool {
+        !self.reveal.settled(now) || !self.drawn.settled(now) || self.spots.busy(now)
+    }
+}
 
 /// The card face (excluding its shadow), in logical monitor coordinates.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -44,14 +90,16 @@ fn surface_margin(top: bool, left: bool, top_margin: i32, clock: i32, dock: i32)
 /// at the top left (see `desk::room`) and `dock` the room the dock keeps on the left, right and
 /// bottom (see `dock::room`). `k` is the size, against as designed: the card grows away from
 /// its corner, the air to the edges staying as it is.
-pub(crate) fn card_rect(placement: &str, device_count: usize, screen: (i32, i32), top_margin: i32, clock: i32, dock: [i32; 3], k: f64) -> Option<CardRect> {
+/// `open`: a history is open, which the card takes all its width and the history's room for.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn card_rect(placement: &str, device_count: usize, screen: (i32, i32), top_margin: i32, clock: i32, dock: [i32; 3], k: f64, open: bool) -> Option<CardRect> {
     if matches!(placement, "" | "off") || device_count == 0 {
         return None;
     }
     let (top, left) = (placement.starts_with("top"), placement.ends_with("left"));
     let margin = surface_margin(top, left, top_margin, clock, dock[2]) as f64;
     let side = if left { dock[0] } else { dock[1] } as f64;
-    let (w, h) = (card_width(device_count) * k, CARD_H * k);
+    let (w, h) = if open { (card_width(SHOWN) * k, (CARD_H + reach()) * k) } else { (card_width(device_count) * k, CARD_H * k) };
     Some(CardRect {
         x: if left { side + card_x(true, screen.0 as f64, w) } else { card_x(false, screen.0 as f64 - side, w) },
         y: if top { margin + AIR } else { screen.1 as f64 - margin - AIR - h },
@@ -66,6 +114,10 @@ fn grown(side: f64, k: f64) -> f64 {
 }
 
 thread_local! {
+    /// The screens where a history is open.
+    static OPENED: RefCell<Vec<String>> = const { RefCell::new(Vec::new()) };
+    /// The rings and buttons on each screen, in its surface, as last drawn.
+    static SPOTS: RefCell<Vec<(String, Vec<Rect>)>> = const { RefCell::new(Vec::new()) };
     /// One on each screen whose places have it.
     static WIDGETS: RefCell<Vec<(gtk::Window, Paint)>> = const { RefCell::new(Vec::new()) };
     static SHOWN_AT: RefCell<String> = const { RefCell::new(String::new()) };
@@ -77,10 +129,35 @@ pub fn changed() {
     WIDGETS.with(|w| w.borrow().iter().for_each(|(_, paint)| paint.queue_draw()));
 }
 
+/// Whether a history is open on the screen `output`.
+pub(crate) fn opened(output: &str) -> bool {
+    OPENED.with(|o| o.borrow().iter().any(|x| x == output))
+}
+
+/// Where the rings and the history's buttons sit on a screen `screen` big, in its coordinates:
+/// the desktop icons' surface leaves these to the widget.
+pub(crate) fn buttons(app: &App, output: &str, screen: (i32, i32)) -> Vec<CardRect> {
+    let place = places(app, output)[1].clone();
+    if matches!(place.as_str(), "" | "off") {
+        return Vec::new();
+    }
+    let Some(spots) = SPOTS.with(|s| s.borrow().iter().find(|(o, _)| o == output).map(|(_, r)| r.clone())) else { return Vec::new() };
+    let (top, left) = (place.starts_with("top"), place.ends_with("left"));
+    let (clock, dock) = (crate::desk::room(app, output), crate::dock::room(output));
+    let k = app.prefs.borrow().size_of("battery");
+    let (sw, sh) = (grown(SURFACE_W, k), grown(SURFACE_H + reach(), k));
+    let x = if left { dock[0] as f64 } else { screen.0 as f64 - dock[1] as f64 - sw };
+    let margin = surface_margin(top, left, app.reserve(), clock, dock[2]) as f64;
+    let y = if top { margin } else { screen.1 as f64 - margin - sh };
+    spots.into_iter().map(|(rx, ry, rw, rh)| CardRect { x: x + rx, y: y + ry, w: rw, h: rh }).collect()
+}
+
 fn clear() {
     for (window, _) in WIDGETS.with(|w| std::mem::take(&mut *w.borrow_mut())) {
         window.destroy();
     }
+    OPENED.with(|o| o.borrow_mut().clear());
+    SPOTS.with(|s| s.borrow_mut().clear());
     if let Some(id) = TIMER.with(|t| t.borrow_mut().take()) {
         id.remove();
     }
@@ -131,10 +208,14 @@ pub fn apply(app: &Rc<App>) {
         window.set_anchor(if left { Edge::Left } else { Edge::Right }, true);
         window.set_margin(if top { Edge::Top } else { Edge::Bottom }, surface_margin(top, left, app.reserve(), clock, dock[2]));
         window.set_margin(if left { Edge::Left } else { Edge::Right }, if left { dock[0] } else { dock[1] });
-        let paint = Paint::new(grown(SURFACE_W, k).ceil() as i32, grown(SURFACE_H, k).ceil() as i32);
+        let paint = Paint::new(grown(SURFACE_W, k).ceil() as i32, grown(SURFACE_H + reach(), k).ceil() as i32);
         let weak = paint.downgrade();
         let a = Rc::downgrade(app);
         let glides = Rc::new(RefCell::new(crate::glide::Glides::default()));
+        let open = Rc::new(RefCell::new(Open::default()));
+        input(app, &paint, &open, &output, k);
+        let o = open.clone();
+        let out = output.clone();
         paint.on_draw(move |s| {
             let (Some(p), Some(app)) = (weak.upgrade(), a.upgrade()) else { return };
             crate::deskcards::sized(s, AIR, k);
@@ -145,9 +226,12 @@ pub fn apply(app: &Rc<App>) {
             {
                 let mut g = glides.borrow_mut();
                 g.begin(on);
-                crate::draw::zoomed(k, || crate::draw::in_font(&font, || crate::draw::rasterized(|| draw(s, &p, &app, &output, left, top, &mut g))));
+                let mut open = o.borrow_mut();
+                crate::draw::zoomed(k, || crate::draw::in_font(&font, || crate::draw::rasterized(|| draw(s, &p, &app, &out, left, top, &mut g, &mut open))));
+                take_clicks(&p, &out, &open.targets, k);
             }
             crate::glide::follow(&p, &glides);
+            keep_going(&p, &o);
         });
         window.set_child(Some(&paint));
         window.connect_realize(|w| {
@@ -169,15 +253,19 @@ pub fn apply(app: &Rc<App>) {
     TIMER.with(|t| *t.borrow_mut() = Some(id));
 }
 
-/// `glides`: the levels on their way to new ones.
-fn draw(s: &gtk::Snapshot, p: &Paint, app: &App, output: &str, left: bool, top: bool, glides: &mut crate::glide::Glides) {
+/// `glides`: the levels on their way to new ones; `open`: the history, which this lays out.
+#[allow(clippy::too_many_arguments)]
+fn draw(s: &gtk::Snapshot, p: &Paint, app: &App, output: &str, left: bool, top: bool, glides: &mut crate::glide::Glides, open: &mut Open) {
     let mut list = crate::batteries::list(app);
+    open.targets.clear();
     if list.is_empty() {
         return;
     }
     // This computer's own battery first, like the Mac's widget.
     list.sort_by_key(|g| !g.own);
     list.truncate(SHOWN);
+    open.ids = list.iter().map(|g| g.id.clone()).collect();
+    let now = glib::monotonic_time();
     let (with_card, levels) = {
         let prefs = app.prefs.borrow();
         (prefs.desktop_battery_bg, prefs.desktop_battery_levels)
@@ -191,24 +279,188 @@ fn draw(s: &gtk::Snapshot, p: &Paint, app: &App, output: &str, left: bool, top: 
     let x = card_x(left, SURFACE_W, w);
     // Without the levels, the names move up under the rings and the card shrinks to fit.
     let h = if levels { CARD_H } else { CARD_H - 18.0 };
-    let top_y = if top { AIR } else { AIR + CARD_H - h };
+    // The rings keep to the edge of the screen they're near; the history opens away from it.
+    let rings = if top { AIR } else { AIR + reach() };
+    let top_y = if top { rings } else { rings + CARD_H - h };
+    let reveal = open.reveal.value(now).clamp(0.0, 1.0);
+    let history = open.id.clone().filter(|_| reveal > 0.001).map(|id| crate::battchart::shown(app, &id, open.week));
+    let full = history.as_ref().map_or(0.0, |v| chart::height(v.note.is_some()));
+    let wide = card_width(SHOWN);
+    // Open, the card takes all its width, so even one device's history has room.
+    let cw = w + (wide - w) * if history.is_some() { reveal } else { 0.0 };
     if let Some(fill) = look.card {
-        crate::deskcards::card(s, app, (x, top_y, w, h), fill);
+        let ext = full * reveal;
+        crate::deskcards::card(s, app, (card_x(left, SURFACE_W, cw), if top { top_y } else { top_y - ext }, cw, h + ext), fill);
     }
     if let Some(shade) = look.shade {
         s.push_shadow(&[gtk::gsk::Shadow::new(shade, 0.0, 1.0, 10.0)]);
     }
-    let now = glib::monotonic_time();
     for (i, g) in list.iter().enumerate() {
         let cx = x + INSET + CELL_W * (i as f64 + 0.5);
+        let cy = top_y + 42.0;
         // The ring and the level go round to a level ten or more away instead of jumping there.
         let mut g = g.clone();
         g.level = glides.at(&g.path, g.level as f64, 10.0, now).round().clamp(0.0, 100.0) as u8;
-        crate::batteries::cell(s, p, &app.cfg, &pal, &g, cx, top_y + 42.0, CELL_W, false, levels);
+        let key = Spot::Ring(i);
+        let chosen = open.id.as_deref() == Some(g.id.as_str()) && open.reveal.target() > 0.0;
+        let lit = 0.10 * open.spots.on(key, chosen, now) + 0.08 * open.spots.glow(key, now);
+        feel::scaled(s, open.spots.scale(key, feel::SMALL, now), cx, cy, || {
+            if lit > 0.001 {
+                crate::draw::fill(s, &crate::draw::round(cx - 27.0, cy - 27.0, 54.0, 54.0, 27.0), look.ink.alpha(lit));
+            }
+            crate::batteries::cell(s, p, &app.cfg, &pal, &g, cx, cy, CELL_W, false, levels);
+        });
+        open.targets.push((key, (cx - CELL_W / 2.0, top_y, CELL_W, h)));
+    }
+    if let Some(v) = &history {
+        let y = if top { top_y + h } else { top_y - full * reveal };
+        let look = chart::Look { widget: p.upcast_ref(), cfg: &app.cfg, colors: Colors::ink(look.ink), round: app.round(), feel: &open.spots, now };
+        let spans = [(Spot::Span(false), "Day", !open.week), (Spot::Span(true), "Week", open.week)];
+        let mut hits = Vec::new();
+        chart::card(s, &look, v, &spans, card_x(left, SURFACE_W, wide) + INSET, y, wide - 2.0 * INSET, reveal, open.drawn.value(now), 0.0, &mut hits);
+        open.targets.extend(hits.into_iter().map(|(k, x, y, w, h)| (k, (x, y, w, h))));
     }
     if look.shade.is_some() {
         s.pop();
     }
+}
+
+/// After a frame: keeps drawing frames while the history opens, closes or draws its line in, or
+/// a ring or button glows.
+fn keep_going(paint: &Paint, open: &Rc<RefCell<Open>>) {
+    let start = {
+        let Ok(mut o) = open.try_borrow_mut() else { return };
+        o.moving(glib::monotonic_time()) && !std::mem::replace(&mut o.ticking, true)
+    };
+    if !start {
+        return;
+    }
+    let open = open.clone();
+    paint.add_tick_callback(move |paint, clock| {
+        paint.queue_draw();
+        let mut o = open.borrow_mut();
+        if o.moving(clock.frame_time()) {
+            glib::ControlFlow::Continue
+        } else {
+            o.ticking = false;
+            glib::ControlFlow::Break
+        }
+    });
+}
+
+/// The rings and buttons take clicks, `k` times as big as designed; the icons are told when
+/// they moved.
+fn take_clicks(p: &Paint, output: &str, targets: &[(Spot, Rect)], k: f64) {
+    let rects: Vec<Rect> = targets.iter().map(|(_, (x, y, w, h))| (AIR + (x - AIR) * k, AIR + (y - AIR) * k, w * k, h * k)).collect();
+    if let Some(surface) = p.root().and_then(|r| r.surface()) {
+        let region = cairo::Region::create();
+        for (x, y, w, h) in &rects {
+            let _ = region.union_rectangle(&cairo::RectangleInt::new(*x as i32, *y as i32, w.ceil() as i32, h.ceil() as i32));
+        }
+        surface.set_input_region(Some(&region));
+    }
+    let moved = SPOTS.with(|s| {
+        let mut s = s.borrow_mut();
+        match s.iter_mut().find(|(o, _)| o == output) {
+            Some((_, old)) if *old == rects => false,
+            Some((_, old)) => {
+                *old = rects;
+                true
+            }
+            None => {
+                s.push((output.to_string(), rects));
+                true
+            }
+        }
+    });
+    if moved {
+        crate::deskicons::widget_buttons_moved();
+    }
+}
+
+/// A ring opens its device's history and closes it again, and the spans switch; they glow under
+/// the pointer. `k`: the size it's drawn at.
+fn input(app: &Rc<App>, paint: &Paint, open: &Rc<RefCell<Open>>, output: &str, k: f64) {
+    let at = move |x: f64, y: f64| (AIR + (x - AIR) / k, AIR + (y - AIR) / k);
+    let spot = |o: &Open, (x, y): (f64, f64)| o.targets.iter().find(|(_, (rx, ry, rw, rh))| x >= *rx && x <= rx + rw && y >= *ry && y <= ry + rh).map(|(s, _)| *s);
+    let click = gtk::GestureClick::new();
+    let (weak, o) = (paint.downgrade(), open.clone());
+    click.connect_pressed(move |_, _, x, y| {
+        let Some(p) = weak.upgrade() else { return };
+        if let Some(s) = spot(&o.borrow(), at(x, y)) {
+            o.borrow().spots.press(s, glib::monotonic_time());
+            keep_going(&p, &o);
+        }
+    });
+    let (weak, o, a, out) = (paint.downgrade(), open.clone(), Rc::downgrade(app), output.to_string());
+    click.connect_released(move |_, _, x, y| {
+        let (Some(p), Some(app)) = (weak.upgrade(), a.upgrade()) else { return };
+        let Some(s) = spot(&o.borrow(), at(x, y)) else { return };
+        let now = glib::monotonic_time();
+        let opened = {
+            let mut open = o.borrow_mut();
+            let shown = open.reveal.target() > 0.0;
+            match s {
+                Spot::Ring(i) => {
+                    let Some(id) = open.ids.get(i).cloned() else { return };
+                    if shown && open.id.as_deref() == Some(id.as_str()) {
+                        open.reveal.go(0.0, now, 240, SHUT);
+                        Some(false)
+                    } else {
+                        open.week = crate::batteries::list(&app).iter().find(|g| g.id == id).is_some_and(crate::battchart::weekly);
+                        open.id = Some(id);
+                        open.drawn.set(0.0);
+                        open.drawn.go(1.0, now, 620, OPEN);
+                        open.reveal.go(1.0, now, 420, OPEN);
+                        (!shown).then_some(true)
+                    }
+                }
+                Spot::Span(week) if open.week != week => {
+                    open.week = week;
+                    open.drawn.set(0.0);
+                    open.drawn.go(1.0, now, 620, OPEN);
+                    None
+                }
+                Spot::Span(_) => None,
+            }
+        };
+        if let Some(on) = opened {
+            OPENED.with(|x| {
+                let mut x = x.borrow_mut();
+                x.retain(|v| *v != out);
+                if on {
+                    x.push(out.clone());
+                }
+            });
+            // The icons make way for the history, or take its room back.
+            crate::deskicons::apply(&app);
+        }
+        p.queue_draw();
+        keep_going(&p, &o);
+    });
+    let (weak, o) = (paint.downgrade(), open.clone());
+    click.connect_end(move |_, _| {
+        let Some(p) = weak.upgrade() else { return };
+        o.borrow().spots.release(glib::monotonic_time());
+        keep_going(&p, &o);
+    });
+    paint.add_controller(click);
+    let motion = gtk::EventControllerMotion::new();
+    let (weak, o) = (paint.downgrade(), open.clone());
+    motion.connect_motion(move |_, x, y| {
+        let Some(p) = weak.upgrade() else { return };
+        let hit = spot(&o.borrow(), at(x, y));
+        p.set_cursor_from_name(hit.map(|_| "pointer"));
+        o.borrow().spots.hover(&hit.into_iter().collect::<Vec<_>>(), glib::monotonic_time());
+        keep_going(&p, &o);
+    });
+    let (weak, o) = (paint.downgrade(), open.clone());
+    motion.connect_leave(move |_| {
+        let Some(p) = weak.upgrade() else { return };
+        o.borrow().spots.hover(&[], glib::monotonic_time());
+        keep_going(&p, &o);
+    });
+    paint.add_controller(motion);
 }
 
 #[cfg(test)]
@@ -225,38 +477,42 @@ mod tests {
                 ("bottom_left", AIR, 600.0 - AIR - CARD_H),
                 ("bottom_right", 800.0 - AIR - w, 600.0 - AIR - CARD_H),
             ] {
-                assert_eq!(card_rect(placement, count, (800, 600), 26, 0, [0; 3], 1.0), Some(CardRect { x, y, w, h: CARD_H }));
+                assert_eq!(card_rect(placement, count, (800, 600), 26, 0, [0; 3], 1.0, false), Some(CardRect { x, y, w, h: CARD_H }));
             }
         }
-        let normal = card_rect("top_left", SHOWN, (800, 600), 26, 0, [0; 3], 1.0).unwrap();
-        let clock = card_rect("top_left", SHOWN, (800, 600), 26, 214, [0; 3], 1.0).unwrap();
+        let normal = card_rect("top_left", SHOWN, (800, 600), 26, 0, [0; 3], 1.0, false).unwrap();
+        let clock = card_rect("top_left", SHOWN, (800, 600), 26, 214, [0; 3], 1.0, false).unwrap();
         assert_eq!(clock.y, normal.y + 214.0);
         // The clock only pushes the left corner down.
-        assert_eq!(card_rect("top_right", SHOWN, (800, 600), 26, 214, [0; 3], 1.0).unwrap().y, normal.y);
-        assert_eq!(card_rect("top_left", 99, (800, 600), 26, 0, [0; 3], 1.0), Some(normal));
-        assert!(card_rect("off", SHOWN, (800, 600), 26, 0, [0; 3], 1.0).is_none());
-        assert!(card_rect("top_right", 0, (800, 600), 26, 0, [0; 3], 1.0).is_none());
+        assert_eq!(card_rect("top_right", SHOWN, (800, 600), 26, 214, [0; 3], 1.0, false).unwrap().y, normal.y);
+        assert_eq!(card_rect("top_left", 99, (800, 600), 26, 0, [0; 3], 1.0, false), Some(normal));
+        assert!(card_rect("off", SHOWN, (800, 600), 26, 0, [0; 3], 1.0, false).is_none());
+        assert!(card_rect("top_right", 0, (800, 600), 26, 0, [0; 3], 1.0, false).is_none());
     }
 
     #[test]
     fn the_dock_pushes_the_batteries_off_its_edge() {
         let w = card_width(SHOWN);
-        let bottom = card_rect("bottom_left", SHOWN, (800, 600), 26, 0, [0, 0, 70], 1.0).unwrap();
+        let bottom = card_rect("bottom_left", SHOWN, (800, 600), 26, 0, [0, 0, 70], 1.0, false).unwrap();
         assert_eq!(bottom.y, 600.0 - 70.0 - AIR - CARD_H);
-        assert_eq!(card_rect("bottom_right", SHOWN, (800, 600), 26, 0, [0, 60, 0], 1.0).unwrap().x, 800.0 - 60.0 - AIR - w);
-        assert_eq!(card_rect("top_left", SHOWN, (800, 600), 26, 0, [60, 0, 0], 1.0).unwrap().x, 60.0 + AIR);
+        assert_eq!(card_rect("bottom_right", SHOWN, (800, 600), 26, 0, [0, 60, 0], 1.0, false).unwrap().x, 800.0 - 60.0 - AIR - w);
+        assert_eq!(card_rect("top_left", SHOWN, (800, 600), 26, 0, [60, 0, 0], 1.0, false).unwrap().x, 60.0 + AIR);
         // A dock at the bottom leaves the top corners where they were.
-        assert_eq!(card_rect("top_left", SHOWN, (800, 600), 26, 0, [0, 0, 70], 1.0).unwrap().y, 26.0 + AIR);
+        assert_eq!(card_rect("top_left", SHOWN, (800, 600), 26, 0, [0, 0, 70], 1.0, false).unwrap().y, 26.0 + AIR);
     }
 
     #[test]
     fn a_larger_card_grows_away_from_its_corner() {
-        let (one, big) = (card_rect("bottom_right", SHOWN, (800, 600), 26, 0, [0; 3], 1.0).unwrap(), card_rect("bottom_right", SHOWN, (800, 600), 26, 0, [0; 3], 1.5).unwrap());
+        let (one, big) = (card_rect("bottom_right", SHOWN, (800, 600), 26, 0, [0; 3], 1.0, false).unwrap(), card_rect("bottom_right", SHOWN, (800, 600), 26, 0, [0; 3], 1.5, false).unwrap());
         assert_eq!((big.w, big.h), (one.w * 1.5, one.h * 1.5));
         // The air to the edges stays.
         assert_eq!((big.x + big.w, big.y + big.h), (one.x + one.w, one.y + one.h));
-        let top = card_rect("top_left", SHOWN, (800, 600), 26, 0, [0; 3], 1.5).unwrap();
+        let top = card_rect("top_left", SHOWN, (800, 600), 26, 0, [0; 3], 1.5, false).unwrap();
         assert_eq!((top.x, top.y), (AIR, 26.0 + AIR));
+        // A history open takes its room from the edge the card is near outward.
+        let open = card_rect("bottom_left", 1, (800, 600), 26, 0, [0; 3], 1.0, true).unwrap();
+        assert_eq!((open.w, open.h), (card_width(SHOWN), CARD_H + reach()));
+        assert_eq!(open.y + open.h, 600.0 - AIR);
         assert_eq!(grown(SURFACE_W, 1.0), SURFACE_W);
         assert_eq!(grown(SURFACE_W, 2.0) - 2.0 * AIR, 2.0 * (SURFACE_W - 2.0 * AIR));
     }

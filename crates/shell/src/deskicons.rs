@@ -831,7 +831,7 @@ fn leave_widget_buttons(d: &Rc<RefCell<Desktop>>) {
     let (Some(app), Some(surface)) = (d.app.upgrade(), d.window.surface()) else { return };
     let (w, h) = (d.geometry.0, d.geometry.1);
     let region = gtk::cairo::Region::create_rectangle(&gtk::cairo::RectangleInt::new(0, 0, w, h));
-    for r in crate::deskcards::media_buttons(&app, &d.output, (w, h)).into_iter().chain(crate::deskcards::system_buttons(&app, &d.output, (w, h))) {
+    for r in crate::deskcards::media_buttons(&app, &d.output, (w, h)).into_iter().chain(crate::deskcards::system_buttons(&app, &d.output, (w, h))).chain(crate::batterywidget::buttons(&app, &d.output, (w, h))) {
         let _ = region.subtract_rectangle(&gtk::cairo::RectangleInt::new(r.x.floor() as i32, r.y.floor() as i32, r.w.ceil() as i32 + 1, r.h.ceil() as i32 + 1));
     }
     surface.set_input_region(Some(&region));
@@ -1039,7 +1039,7 @@ impl Desktop {
         if let Some(app) = self.app.upgrade().filter(|app| app.cfg.wallpaper) {
             let screen = (self.geometry.0, self.geometry.1);
             let places = crate::batterywidget::places(&app, &self.output);
-            let battery = crate::batterywidget::card_rect(&places[1], crate::batterywidget::SHOWN, screen, app.reserve(), crate::desk::room(&app, &self.output), crate::dock::room(&self.output), app.prefs.borrow().size_of("battery"));
+            let battery = crate::batterywidget::card_rect(&places[1], crate::batterywidget::SHOWN, screen, app.reserve(), crate::desk::room(&app, &self.output), crate::dock::room(&self.output), app.prefs.borrow().size_of("battery"), crate::batterywidget::opened(&self.output));
             let clock = crate::desk::rect(&app, &self.output, screen);
             let all = clock.into_iter().chain(battery).chain(crate::deskcards::rects(&app, &self.output, screen));
             for (slot, r) in self.grid.reserved.iter_mut().zip(all) {
