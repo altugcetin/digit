@@ -284,6 +284,7 @@ fn run() {
         });
     }
     main_loop.run();
+    sysmon::save(&app);
     let _ = std::fs::remove_file(ipc::socket());
     if let Some(n) = app.notify.borrow().as_ref() {
         n.release_name();

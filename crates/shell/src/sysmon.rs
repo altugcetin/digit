@@ -4,6 +4,8 @@
 //! seconds, every fifteen on battery, every two while Control Center or the Game Bar shows them,
 //! and none in Power Saver or while nobody is at the computer (but for the desktop's System
 //! widget, every fifteen in Power Saver). A GPU that has powered down is never woken to be read.
+//! The history is written to a file every five minutes it changed and as the shell quits, so a
+//! restart doesn't empty it.
 
 use crate::app::App;
 use gtk::{gio, glib};
@@ -213,6 +215,74 @@ thread_local! {
     static AGAIN: Cell<bool> = const { Cell::new(false) };
     /// Goes up with every change to the history, so what's drawn from it can be kept until then.
     static VERSION: Cell<u64> = const { Cell::new(0) };
+    /// The history changed since it was last written.
+    static UNSAVED: Cell<bool> = const { Cell::new(false) };
+}
+
+/// Seconds between writes of the history, while it changes.
+const WRITE: u32 = 300;
+/// What the history's file starts with.
+const MAGIC: &[u8] = b"digit-system-history 1\n";
+/// A reading in the file: when (f64), then CPU, memory, memory used, memory there is,
+/// temperature and GPU (f32 each, the last two NaN when not known), then whether the readings
+/// paused after it.
+const RECORD: usize = 8 + 6 * 4 + 1;
+
+/// The history's file, in the state folder, on this computer only.
+fn file() -> PathBuf {
+    kit::theme::state_dir().join("system-history.bin")
+}
+
+fn encode<'a>(readings: impl Iterator<Item = &'a Reading>) -> Vec<u8> {
+    let mut out = MAGIC.to_vec();
+    for r in readings {
+        let s = &r.stats;
+        out.extend_from_slice(&r.at.to_le_bytes());
+        for v in [s.cpu, s.mem, s.used, s.total, s.temp.unwrap_or(f64::NAN), s.gpu.unwrap_or(f64::NAN)] {
+            out.extend_from_slice(&(v as f32).to_le_bytes());
+        }
+        out.push(r.end as u8);
+    }
+    out
+}
+
+/// The readings in `bytes` from `from` (Unix seconds) on; none when it isn't the history's file.
+fn decode(bytes: &[u8], from: f64) -> Vec<Reading> {
+    let Some(body) = bytes.strip_prefix(MAGIC) else { return Vec::new() };
+    body.as_chunks::<RECORD>()
+        .0
+        .iter()
+        .filter_map(|c| {
+            let at = f64::from_le_bytes(c[..8].try_into().ok()?);
+            let v: Vec<f64> = c[8..32].as_chunks::<4>().0.iter().map(|b| f32::from_le_bytes(*b) as f64).collect();
+            let known = |x: f64| (!x.is_nan()).then_some(x);
+            let stats = Stats { cpu: v[0], mem: v[1], used: v[2], total: v[3], temp: known(v[4]), gpu: known(v[5]), ..Default::default() };
+            (at.is_finite() && at >= from).then_some(Reading { at, stats, end: c[32] != 0 })
+        })
+        .collect()
+}
+
+/// Writes the history if it changed since it last was (and is kept at all).
+pub fn save(app: &App) {
+    if !UNSAVED.replace(false) || !app.prefs.borrow().system_history {
+        return;
+    }
+    let bytes = HISTORY.with(|h| encode(h.borrow().iter()));
+    if let Err(e) = kit::atomic::write(&file(), bytes) {
+        eprintln!("digit: system history: {e}");
+    }
+}
+
+/// Takes back the last hour the file kept, the readings stopping where the shell went away.
+fn restore() {
+    let mut readings = std::fs::read(file()).map(|b| decode(&b, now() - KEEP)).unwrap_or_default();
+    if let Some(r) = readings.last_mut() {
+        r.end = true;
+    }
+    if !readings.is_empty() {
+        HISTORY.with(|h| *h.borrow_mut() = readings.into());
+        changed();
+    }
 }
 
 /// What shows the readings as they come.
@@ -238,6 +308,18 @@ fn pace(watching: bool, desk: bool, keeping: bool, away: bool, saving: bool, on_
 }
 
 pub fn start(app: &Rc<App>) {
+    if app.prefs.borrow().system_history {
+        restore();
+    } else {
+        // Turned off: what was kept goes.
+        let _ = std::fs::remove_file(file());
+    }
+    let weak = Rc::downgrade(app);
+    glib::timeout_add_seconds_local(WRITE, move || {
+        let Some(app) = weak.upgrade() else { return glib::ControlFlow::Break };
+        save(&app);
+        glib::ControlFlow::Continue
+    });
     schedule(&Rc::downgrade(app), Duration::ZERO);
 }
 
@@ -282,6 +364,7 @@ pub fn version() -> u64 {
 
 fn changed() {
     VERSION.set(VERSION.get().wrapping_add(1));
+    UNSAVED.set(true);
 }
 
 pub fn now() -> f64 {
@@ -379,6 +462,20 @@ mod tests {
         assert_eq!(gpu_usage("120"), Some(1.0));
         assert_eq!(gpu_usage("N/A"), None);
         assert_eq!(gpu_usage(""), None);
+    }
+
+    #[test]
+    fn the_history_comes_back_from_its_file_as_it_was() {
+        let r = |at: f64, gpu: Option<f64>, end: bool| Reading { at, stats: Stats { cpu: 0.25, mem: 0.5, used: 8.0, total: 32.0, temp: Some(48.0), gpu, ..Default::default() }, end };
+        let kept = [r(100.0, Some(0.75), false), r(105.0, None, true), r(200.0, Some(0.5), false)];
+        let bytes = encode(kept.iter());
+        assert_eq!(bytes.len(), MAGIC.len() + 3 * RECORD);
+        assert_eq!(decode(&bytes, 0.0), kept);
+        // Older than wanted, it stays behind.
+        assert_eq!(decode(&bytes, 150.0), kept[2..]);
+        // Not the history's file, or cut short.
+        assert!(decode(b"something else", 0.0).is_empty());
+        assert_eq!(decode(&bytes[..bytes.len() - 1], 0.0), kept[..2]);
     }
 
     #[test]
