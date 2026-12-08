@@ -196,12 +196,14 @@ struct Live {
     spots: Feel<Spot>,
     /// Where its rings and buttons are, as designed.
     targets: Vec<(Spot, Rect)>,
+    /// It's in a left corner: its rings keep to the left.
+    left: bool,
     ticking: bool,
 }
 
 impl Default for Live {
     fn default() -> Self {
-        Self { glow: std::array::from_fn(|_| Tween::still(0.0)), feel: Feel::default(), glides: Default::default(), track: Swap::default(), usage: Usage::default(), spots: Feel::default(), targets: Vec::new(), ticking: false }
+        Self { glow: std::array::from_fn(|_| Tween::still(0.0)), feel: Feel::default(), glides: Default::default(), track: Swap::default(), usage: Usage::default(), spots: Feel::default(), targets: Vec::new(), left: false, ticking: false }
     }
 }
 
@@ -412,7 +414,13 @@ pub(crate) fn rects(app: &App, output: &str, screen: (i32, i32)) -> Vec<CardRect
             let (top, left) = (place.starts_with("top"), place.ends_with("left"));
             let scale = k.scale(&prefs);
             let open = *k == Kind::System && OPENED.with(|o| o.borrow().iter().any(|o| o == output));
-            let (w, h) = (k.size().0 * scale, (k.size().1 + if open { k.reach() } else { 0.0 }) * scale);
+            // The System widget is as wide as the rings it shows, and all its width while open.
+            let rings = prefs.system_rings().len();
+            if *k == Kind::System && rings == 0 {
+                return None;
+            }
+            let wide = if *k == Kind::System && !open { rings as f64 * CELL } else { k.size().0 };
+            let (w, h) = (wide * scale, (k.size().1 + if open { k.reach() } else { 0.0 }) * scale);
             let (side, bottom) = dock_margins(output, top, left);
             let x = if left { side as f64 + AIR } else { screen.0 as f64 - side as f64 - AIR - w };
             let y = if top { top_margin(app, output, left) as f64 + AIR } else { screen.1 as f64 - bottom as f64 - AIR - h };
@@ -519,7 +527,7 @@ pub fn apply(app: &Rc<App>) {
         window.set_margin(if left { Edge::Left } else { Edge::Right }, side);
         window.set_margin(if top { Edge::Top } else { Edge::Bottom }, if top { top_margin(app, &output, left) } else { bottom });
         let paint = Paint::new((w * k + 2.0 * AIR).ceil() as i32, ((h + kind.reach()) * k + 2.0 * AIR).ceil() as i32);
-        let live = Rc::new(RefCell::new(Live::default()));
+        let live = Rc::new(RefCell::new(Live { left, ..Live::default() }));
         let (weak, a, out, l) = (paint.downgrade(), Rc::downgrade(app), output.clone(), live.clone());
         paint.on_draw(move |s| {
             let (Some(p), Some(app)) = (weak.upgrade(), a.upgrade()) else { return };
@@ -730,10 +738,12 @@ fn draw(s: &gtk::Snapshot, p: &Paint, app: &App, kind: Kind, output: &str, top: 
         (kind.backed(&prefs), prefs.desktop_media_controls)
     };
     let look = look(app, output, top, with_card, kind.name());
+    let rings = app.prefs.borrow().system_rings();
     let drawn = match kind {
         Kind::Media => app.media.borrow().present(glib::monotonic_time()),
         Kind::Weather => app.weather.borrow().is_some(),
-        Kind::System | Kind::ScreenTime => true,
+        Kind::System => !rings.is_empty(),
+        Kind::ScreenTime => true,
     };
     if kind == Kind::Media {
         buttons_shown(output, drawn && controls);
@@ -751,15 +761,19 @@ fn draw(s: &gtk::Snapshot, p: &Paint, app: &App, kind: Kind, output: &str, top: 
         surface.set_input_region(Some(&region));
     }
     if !drawn {
+        if kind == Kind::System {
+            live.targets.clear();
+            take_clicks(p, output, &[], k);
+        }
         return;
     }
-    // The System widget's history, when one of its rings has it open.
+    // The System widget's history, when one of its rings shown has it open.
     let history = (kind == Kind::System).then(|| {
         let u = &live.usage;
-        u.ring.filter(|_| u.reveal.value(glib::monotonic_time()) > 0.001).map(|ring| crate::syschart::shown(ring, u.hour))
+        u.ring.filter(|r| rings.contains(r) && u.reveal.value(glib::monotonic_time()) > 0.001).map(|ring| crate::syschart::shown(ring, u.hour))
     }).flatten();
     if let Some(fill) = look.card {
-        let (x, y, w, h) = area(kind, top, live, history.as_deref());
+        let (x, y, w, h) = area(kind, top, live, history.as_deref(), rings.len());
         card(s, app, (x - CARD_PAD, y - CARD_PAD, w + 2.0 * CARD_PAD, h + 2.0 * CARD_PAD), fill);
     }
     // Under the shadow, which must keep still while the glow comes and goes.
@@ -772,7 +786,7 @@ fn draw(s: &gtk::Snapshot, p: &Paint, app: &App, kind: Kind, output: &str, top: 
     match kind {
         Kind::Media => media(s, p, app, look.ink, controls, &mut live.track, on),
         Kind::Weather => weather(s, p, app, look.ink),
-        Kind::System => system(s, p, app, look.ink, live, top, history.as_deref()),
+        Kind::System => system(s, p, app, look.ink, live, top, history.as_deref(), &rings),
         Kind::ScreenTime => screentime(s, p, app, look.ink, look.card.is_some(), k),
     }
     if look.shade.is_some() {
@@ -785,14 +799,19 @@ fn draw(s: &gtk::Snapshot, p: &Paint, app: &App, kind: Kind, output: &str, top: 
 
 /// What a widget draws, as designed: the System widget's rings sit at the edge of the screen
 /// they're near, and their history opens away from it, `history` showing.
-fn area(kind: Kind, top: bool, live: &Live, history: Option<&chart::View>) -> Rect {
+/// `shown`: how many rings the System widget shows; it's as wide as they are, keeping to its
+/// corner, and widens to all its width as its history opens.
+fn area(kind: Kind, top: bool, live: &Live, history: Option<&chart::View>, shown: usize) -> Rect {
     let (w, h) = kind.size();
     if kind != Kind::System {
         return (AIR, AIR, w, h);
     }
     let rings = rings_top(top);
-    let open = history.map_or(0.0, |v| chart::height(v.note.is_some()) * live.usage.reveal.value(glib::monotonic_time()).clamp(0.0, 1.0));
-    (AIR, if top { rings } else { rings - open }, w, h + open)
+    let reveal = if history.is_some() { live.usage.reveal.value(glib::monotonic_time()).clamp(0.0, 1.0) } else { 0.0 };
+    let open = history.map_or(0.0, |v| chart::height(v.note.is_some()) * reveal);
+    let narrow = shown as f64 * CELL;
+    let cw = narrow + (w - narrow) * reveal;
+    (if live.left { AIR } else { AIR + w - cw }, if top { rings } else { rings - open }, cw, h + open)
 }
 
 /// Where the System widget's rings start: under its room for the history at the bottom of the
@@ -959,9 +978,11 @@ fn weather(s: &gtk::Snapshot, p: &Paint, app: &App, ink: Rgb) {
     draw::text(s, p, cfg, &wx.place, 13.0, Face::Text(450), ink.alpha(0.64), rx, y + 52.0, rw, left);
 }
 
-/// The rings, and the history of the one that has it open (`history`), opening away from the
-/// edge of the screen it's near (`top`).
-fn system(s: &gtk::Snapshot, p: &Paint, app: &App, ink: Rgb, live: &mut Live, top: bool, history: Option<&chart::View>) {
+/// The rings `shown` (by their place in `syschart::RINGS`), keeping to the widget's corner, and
+/// the history of the one that has it open (`history`), opening away from the edge of the
+/// screen it's near (`top`).
+#[allow(clippy::too_many_arguments)]
+fn system(s: &gtk::Snapshot, p: &Paint, app: &App, ink: Rgb, live: &mut Live, top: bool, history: Option<&chart::View>, shown: &[usize]) {
     let cfg = &app.cfg;
     let mut st = crate::sysmon::latest().unwrap_or_default();
     let now = glib::monotonic_time();
@@ -980,11 +1001,13 @@ fn system(s: &gtk::Snapshot, p: &Paint, app: &App, ink: Rgb, live: &mut Live, to
         ((st.temp.unwrap_or(0.0) / 100.0).clamp(0.0, 1.0), st.temp.map(|t| format!("{}°", t.round())).unwrap_or_else(|| "–".into()), hot(st.temp.unwrap_or(0.0) / 100.0, 0.85)),
     ];
     let ry = rings_top(top);
-    let (_, h) = Kind::System.size();
+    let (w, h) = Kind::System.size();
+    let x0 = if live.left { AIR } else { AIR + w - shown.len() as f64 * CELL };
     let mut targets = Vec::new();
     let u = &live.usage;
-    for (i, ((glyph, name), (frac, value, tint))) in crate::syschart::RINGS.iter().zip(&values).enumerate() {
-        let cx = AIR + CELL * (i as f64 + 0.5);
+    for (j, &i) in shown.iter().enumerate() {
+        let ((glyph, name), (frac, value, tint)) = (&crate::syschart::RINGS[i], &values[i]);
+        let cx = x0 + CELL * (j as f64 + 0.5);
         let cy = ry + 26.0;
         let key = Spot::Ring(i);
         let chosen = u.ring == Some(i) && u.reveal.target() > 0.0;
@@ -998,7 +1021,7 @@ fn system(s: &gtk::Snapshot, p: &Paint, app: &App, ink: Rgb, live: &mut Live, to
         });
         draw::text(s, p, cfg, value, 13.0, Face::Number(560), ink, cx - CELL / 2.0 + 3.0, cy + 39.0, CELL - 6.0, pango::Alignment::Center);
         draw::text(s, p, cfg, name, 11.5, Face::Text(450), ink.alpha(0.72), cx - CELL / 2.0 + 3.0, cy + 56.0, CELL - 6.0, pango::Alignment::Center);
-        targets.push((key, (AIR + CELL * i as f64, ry, CELL, h)));
+        targets.push((key, (cx - CELL / 2.0, ry, CELL, h)));
     }
     if let Some(v) = history {
         let reveal = u.reveal.value(now).clamp(0.0, 1.0);

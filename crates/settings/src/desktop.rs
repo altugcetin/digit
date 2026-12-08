@@ -1644,7 +1644,7 @@ const WIDGETS: [DeskWidget; 6] = [
         ink: "media",
     },
     DeskWidget { id: "weather", name: "Weather", places: CORNERS_ONLY, draw: draw_weather, options: &[("desktop_weather_bg", "Background", false)], ink: "weather" },
-    DeskWidget { id: "system", name: "System", places: CORNERS_ONLY, draw: draw_system, options: &[("desktop_system_bg", "Background", false)], ink: "system" },
+    DeskWidget { id: "system", name: "System", places: CORNERS_ONLY, draw: draw_system, options: &[("desktop_system_cpu", "CPU", true), ("desktop_system_memory", "Memory", true), ("desktop_system_gpu", "GPU", true), ("desktop_system_temp", "Temperature", true), ("desktop_system_bg", "Background", false)], ink: "system" },
     DeskWidget { id: "screentime", name: "Screen Time", places: CORNERS_ONLY, draw: draw_screentime, options: &[("desktop_screentime_bg", "Background", false)], ink: "screentime" },
 ];
 

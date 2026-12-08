@@ -134,6 +134,12 @@ pub struct Config {
     pub desktop_media_bg: bool,
     pub desktop_weather_bg: bool,
     pub desktop_system_bg: bool,
+    /// Which rings the System widget shows: CPU, memory, GPU and temperature, each on unless
+    /// turned off.
+    pub desktop_system_cpu: bool,
+    pub desktop_system_memory: bool,
+    pub desktop_system_gpu: bool,
+    pub desktop_system_temp: bool,
     pub desktop_screentime_bg: bool,
     /// Each widget's color (see `kit::deskwidget`): "auto", "white", "black" or "accent".
     pub desktop_clock_ink: String,
@@ -275,6 +281,10 @@ impl Default for Config {
             desktop_media_bg: false,
             desktop_weather_bg: false,
             desktop_system_bg: false,
+            desktop_system_cpu: true,
+            desktop_system_memory: true,
+            desktop_system_gpu: true,
+            desktop_system_temp: true,
             desktop_screentime_bg: false,
             desktop_clock_ink: "auto".into(),
             desktop_battery_ink: "auto".into(),
@@ -380,6 +390,12 @@ pub struct Prefs {
     pub desktop_media_bg: bool,
     pub desktop_weather_bg: bool,
     pub desktop_system_bg: bool,
+    /// Which rings the System widget shows: CPU, memory, GPU and temperature, each on unless
+    /// turned off.
+    pub desktop_system_cpu: bool,
+    pub desktop_system_memory: bool,
+    pub desktop_system_gpu: bool,
+    pub desktop_system_temp: bool,
     pub desktop_screentime_bg: bool,
     pub desktop_clock_ink: String,
     pub desktop_battery_ink: String,
@@ -494,6 +510,10 @@ impl From<&Config> for Prefs {
             desktop_media_bg: c.desktop_media_bg,
             desktop_weather_bg: c.desktop_weather_bg,
             desktop_system_bg: c.desktop_system_bg,
+            desktop_system_cpu: c.desktop_system_cpu,
+            desktop_system_memory: c.desktop_system_memory,
+            desktop_system_gpu: c.desktop_system_gpu,
+            desktop_system_temp: c.desktop_system_temp,
             desktop_screentime_bg: c.desktop_screentime_bg,
             desktop_clock_ink: c.desktop_clock_ink.clone(),
             desktop_battery_ink: c.desktop_battery_ink.clone(),
@@ -531,6 +551,11 @@ pub const VOICE: [&str; 24] = [
 ];
 
 impl Prefs {
+    /// The System widget's rings it shows, by their place in `syschart::RINGS`.
+    pub fn system_rings(&self) -> Vec<usize> {
+        [self.desktop_system_cpu, self.desktop_system_memory, self.desktop_system_gpu, self.desktop_system_temp].iter().enumerate().filter(|(_, on)| **on).map(|(i, _)| i).collect()
+    }
+
     /// Where each desktop widget sits on the screen `output` (see `kit::deskwidget::places`).
     pub fn places_on(&self, output: &str, primary: bool) -> [String; 6] {
         let main = [&self.desktop_widget, &self.desktop_battery, &self.desktop_media, &self.desktop_weather, &self.desktop_system, &self.desktop_screentime].map(|p| p.clone());
