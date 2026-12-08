@@ -1,11 +1,20 @@
 //! The system's load: CPU, memory, GPU and temperature, read from the kernel (and NVIDIA's
-//! library). A GPU that has powered down is never woken to be read.
+//! library). Besides the readings the panels take while they show them, the shell keeps the
+//! last hour of readings for the system history and the panels that show the load: every five
+//! seconds, every fifteen on battery, every two while Control Center shows them, and none in
+//! Power Saver or while nobody is at the computer. A GPU that has powered down is never woken
+//! to be read.
 
+use crate::app::App;
 use gtk::{gio, glib};
+use std::cell::{Cell, RefCell};
+use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
+use std::rc::{Rc, Weak};
 use std::sync::OnceLock;
+use std::time::Duration;
 
-#[derive(Clone, Copy, Default, PartialEq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Stats {
     pub cpu: f64,
     pub mem: f64,
@@ -177,6 +186,159 @@ pub async fn nvidia() -> Option<f64> {
     }).await.ok().flatten()
 }
 
+/// A reading kept for the system history: when (Unix seconds), what it read, and whether the
+/// readings paused after it.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Reading {
+    pub at: f64,
+    pub stats: Stats,
+    pub end: bool,
+}
+
+/// How far back the history goes, in seconds.
+pub const KEEP: f64 = 3600.0;
+/// How often a paused history looks again whether to go on.
+const RECHECK: Duration = Duration::from_secs(30);
+
+thread_local! {
+    static HISTORY: RefCell<VecDeque<Reading>> = const { RefCell::new(VecDeque::new()) };
+    static SAMPLER: RefCell<Sampler> = RefCell::new(Sampler::default());
+    /// Who shows the readings as they come (see [`Watcher`]): read often, whatever else holds.
+    static WATCHING: Cell<u8> = const { Cell::new(0) };
+    static NEXT: RefCell<Option<glib::SourceId>> = const { RefCell::new(None) };
+    /// A reading is under way, and whether another was asked for meanwhile.
+    static BUSY: Cell<bool> = const { Cell::new(false) };
+    static AGAIN: Cell<bool> = const { Cell::new(false) };
+}
+
+/// What shows the readings as they come.
+#[derive(Clone, Copy)]
+pub enum Watcher {
+    Control = 1,
+}
+
+/// Seconds between readings: often while they show, none while nobody is at the computer, in
+/// Power Saver or while the history is off, fewer on battery.
+fn pace(watching: bool, keeping: bool, away: bool, saving: bool, on_battery: bool) -> Option<u64> {
+    if watching {
+        Some(2)
+    } else if away || saving || !keeping {
+        None
+    } else if on_battery {
+        Some(15)
+    } else {
+        Some(5)
+    }
+}
+
+pub fn start(app: &Rc<App>) {
+    schedule(&Rc::downgrade(app), Duration::ZERO);
+}
+
+/// Control Center opened or closed: while it's open, a reading comes every two seconds, the
+/// first one now.
+pub fn watch(app: &Rc<App>, who: Watcher, on: bool) {
+    let was = WATCHING.get();
+    let now = if on { was | who as u8 } else { was & !(who as u8) };
+    WATCHING.set(now);
+    if on && was & who as u8 == 0 {
+        schedule(&Rc::downgrade(app), Duration::ZERO);
+    }
+}
+
+/// The last reading, if it's recent.
+pub fn latest() -> Option<Stats> {
+    let now = now();
+    HISTORY.with(|h| h.borrow().back().filter(|r| now - r.at < 60.0).map(|r| r.stats))
+}
+
+/// Runs `f` with the history, oldest first.
+pub fn history<R>(f: impl FnOnce(&VecDeque<Reading>) -> R) -> R {
+    HISTORY.with(|h| f(&h.borrow()))
+}
+
+pub fn now() -> f64 {
+    glib::real_time() as f64 / 1e6
+}
+
+fn schedule(app: &Weak<App>, after: Duration) {
+    if let Some(id) = NEXT.with(|n| n.borrow_mut().take()) {
+        id.remove();
+    }
+    let weak = app.clone();
+    let id = glib::timeout_add_local_once(after, move || {
+        // Fired: forget it without removing it.
+        NEXT.with(|n| n.borrow_mut().take());
+        glib::spawn_future_local(tick(weak));
+    });
+    NEXT.with(|n| *n.borrow_mut() = Some(id));
+}
+
+async fn tick(weak: Weak<App>) {
+    if BUSY.replace(true) {
+        AGAIN.set(true);
+        return;
+    }
+    let Some(app) = weak.upgrade() else { return };
+    let watching = WATCHING.get() != 0;
+    let pace = {
+        let power = app.power.borrow();
+        pace(watching, app.prefs.borrow().system_history, crate::idle::away(), power.saving(), power.on_battery())
+    };
+    drop(app);
+    let next = match pace {
+        None => {
+            HISTORY.with(|h| {
+                if let Some(r) = h.borrow_mut().back_mut() {
+                    r.end = true;
+                }
+            });
+            RECHECK
+        }
+        Some(secs) => {
+            // The CPU's load is what it did since the last reading: after a pause, or at the
+            // start, that would be the whole pause. Read once to start from now.
+            if !HISTORY.with(|h| primed(h.borrow().back(), now())) {
+                SAMPLER.with(|s| s.borrow_mut().sample());
+                glib::timeout_future(Duration::from_millis(500)).await;
+            }
+            let (mut stats, wants) = SAMPLER.with(|s| {
+                let mut s = s.borrow_mut();
+                (s.sample(), s.wants_nvidia())
+            });
+            // nvidia-smi costs too much to run in the background; NVIDIA's library doesn't.
+            if stats.gpu.is_none() && wants && (watching || crate::nvml::available()) {
+                stats.gpu = nvidia().await;
+            }
+            let Some(app) = weak.upgrade() else { return };
+            record(&app, stats);
+            Duration::from_secs(secs)
+        }
+    };
+    BUSY.set(false);
+    schedule(&weak, if AGAIN.replace(false) { Duration::ZERO } else { next });
+}
+
+/// Whether the last reading was taken just before, so the next one's CPU load holds: none taken
+/// yet, one before a pause, or one from long ago (the computer slept) don't.
+fn primed(last: Option<&Reading>, now: f64) -> bool {
+    last.is_some_and(|r| !r.end && now - r.at <= 60.0)
+}
+
+fn record(app: &App, stats: Stats) {
+    let at = now();
+    HISTORY.with(|h| {
+        let mut h = h.borrow_mut();
+        h.push_back(Reading { at, stats, end: false });
+        while h.front().is_some_and(|r| r.at < at - KEEP) {
+            h.pop_front();
+        }
+    });
+    if let Some(c) = app.control.borrow().as_ref() {
+        c.usage(stats);
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -187,5 +349,25 @@ mod tests {
         assert_eq!(gpu_usage("120"), Some(1.0));
         assert_eq!(gpu_usage("N/A"), None);
         assert_eq!(gpu_usage(""), None);
+    }
+
+    #[test]
+    fn the_cpu_starts_over_after_a_pause_or_a_sleep() {
+        let r = |at: f64, end: bool| Reading { at, stats: Stats::default(), end };
+        assert!(!primed(None, 100.0));
+        assert!(primed(Some(&r(95.0, false)), 100.0));
+        assert!(!primed(Some(&r(95.0, true)), 100.0));
+        assert!(!primed(Some(&r(10.0, false)), 100.0));
+    }
+
+    #[test]
+    fn reads_often_while_shown_and_rest_when_nobody_needs_them() {
+        // watching, keeping, away, saving, on battery
+        assert_eq!(pace(true, false, true, true, true), Some(2));
+        assert_eq!(pace(false, true, false, false, false), Some(5));
+        assert_eq!(pace(false, true, false, false, true), Some(15));
+        assert_eq!(pace(false, true, false, true, false), None);
+        assert_eq!(pace(false, true, true, false, false), None);
+        assert_eq!(pace(false, false, false, false, false), None);
     }
 }

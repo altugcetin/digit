@@ -128,6 +128,8 @@ pub struct Config {
     pub screen_time: bool,
     /// Keeps each device's battery level over time (see `batterylog`). On unless turned off.
     pub battery_history: bool,
+    /// Keeps the last hour of the system's load (see `sysmon`). On unless turned off.
+    pub system_history: bool,
     pub desktop_battery_bg: bool,
     pub desktop_media_bg: bool,
     pub desktop_weather_bg: bool,
@@ -268,6 +270,7 @@ impl Default for Config {
             lock_motion: true,
             screen_time: true,
             battery_history: true,
+            system_history: true,
             desktop_battery_bg: false,
             desktop_media_bg: false,
             desktop_weather_bg: false,
@@ -371,6 +374,8 @@ pub struct Prefs {
     pub screen_time: bool,
     /// Keeps each device's battery level over time (see `batterylog`). On unless turned off.
     pub battery_history: bool,
+    /// Keeps the last hour of the system's load (see `sysmon`). On unless turned off.
+    pub system_history: bool,
     pub desktop_battery_bg: bool,
     pub desktop_media_bg: bool,
     pub desktop_weather_bg: bool,
@@ -484,6 +489,7 @@ impl From<&Config> for Prefs {
             lock_motion: c.lock_motion,
             screen_time: c.screen_time,
             battery_history: c.battery_history,
+            system_history: c.system_history,
             desktop_battery_bg: c.desktop_battery_bg,
             desktop_media_bg: c.desktop_media_bg,
             desktop_weather_bg: c.desktop_weather_bg,

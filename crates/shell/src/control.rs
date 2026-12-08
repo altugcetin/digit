@@ -20,6 +20,7 @@ mod charge;
 mod detail;
 mod notes;
 mod sound;
+mod usage;
 
 const W: f64 = 380.0;
 use crate::metrics::{FILLET, PANEL_PAD as PAD, PANEL_RADIUS as RADIUS};
@@ -77,6 +78,9 @@ enum Hit {
     /// A battery ring, which shows that device's history; the history's span (true: a week).
     Battery(usize),
     Span(bool),
+    /// A System ring, which shows its history; the history's span (true: an hour).
+    Usage(usize),
+    Range(bool),
 }
 
 #[derive(Clone, Default)]
@@ -174,6 +178,7 @@ struct State {
     region: (i32, i32, i32, i32),
     sound: sound::Sound,
     charge: charge::Charge,
+    usage: usage::Usage,
     ticking: bool,
     polling: bool,
     scrim: Option<gtk::Window>,
@@ -183,8 +188,8 @@ struct State {
     /// got there: a reading taken before then would show the old level again.
     kbd_busy: u32,
     kbd_set: i64,
+    /// The system's load, as `sysmon` last read it.
     stats: Option<crate::sysmon::Stats>,
-    sampler: crate::sysmon::Sampler,
     sampling: bool,
 }
 
@@ -383,6 +388,7 @@ impl Control {
             region: (0, 0, 0, 0),
             sound: sound::Sound::default(),
             charge: charge::Charge::default(),
+            usage: usage::Usage::default(),
             ticking: false,
             polling: false,
             scrim: None,
@@ -390,7 +396,6 @@ impl Control {
             kbd_busy: 0,
             kbd_set: 0,
             stats: None,
-            sampler: crate::sysmon::Sampler::default(),
             sampling: false,
         }));
         *canvas.imp().state.borrow_mut() = Rc::downgrade(&state);
@@ -624,6 +629,9 @@ impl Control {
             s.sound.reveal.set(0.0);
             s.charge.open = None;
             s.charge.reveal.set(0.0);
+            s.usage.open = None;
+            s.usage.reveal.set(0.0);
+            s.stats = crate::sysmon::latest();
             let now = glib::monotonic_time();
             s.rise.go(1.0, now, 420, motion::Curve::new(0.16, 1.0, 0.3, 1.0));
             s.fade.after(1.0, now, 60, 220, motion::STANDARD);
@@ -650,48 +658,44 @@ impl Control {
         self.kick();
     }
 
+    /// While the panel is open: the system's load comes every two seconds (see `usage`), and
+    /// the keyboard light is read again, as its own key may have changed it.
     fn sample(&self) {
+        let app = self.0.borrow().app.clone();
+        crate::sysmon::watch(&app, crate::sysmon::Watcher::Control, true);
         if std::mem::replace(&mut self.0.borrow_mut().sampling, true) {
             return;
         }
         let weak = Rc::downgrade(&self.0);
         glib::spawn_future_local(async move {
-            let mut gpu: Option<f64> = None;
-            let mut beat = 0u32;
             loop {
+                glib::timeout_future(std::time::Duration::from_secs(2)).await;
                 let Some(s) = weak.upgrade() else { return };
-                let (open, nvidia) = {
-                    let mut st = s.borrow_mut();
-                    if !st.open {
-                        st.sampling = false;
-                        return;
-                    }
-                    let mut stats = st.sampler.sample();
-                    if stats.gpu.is_none() {
-                        stats.gpu = gpu;
-                    }
-                    let changed = st.stats != Some(stats);
-                    st.stats = Some(stats);
-                    if changed && beat > 0 {
-                        st.canvas.queue_draw();
-                    }
-                    (st.open, st.sampler.wants_nvidia())
-                };
-                // Its own key may have changed it.
-                if beat > 0 {
-                    Control(s.clone()).read_kbd();
-                }
-                drop(s);
-                if !open {
+                if !s.borrow().open {
+                    s.borrow_mut().sampling = false;
                     return;
                 }
-                if nvidia && beat % 2 == 0 {
-                    gpu = crate::sysmon::nvidia().await;
-                }
-                beat += 1;
-                glib::timeout_future(std::time::Duration::from_millis(if beat == 1 { 400 } else { 2000 })).await;
+                Control(s).read_kbd();
             }
         });
+    }
+
+    /// A new reading of the system's load.
+    pub fn usage(&self, stats: crate::sysmon::Stats) {
+        let history = {
+            let Ok(mut s) = self.0.try_borrow_mut() else { return };
+            if !s.open {
+                return;
+            }
+            // Drawn again even when the reading is the same: an open history moves on.
+            s.stats = Some(stats);
+            s.canvas.queue_draw();
+            s.usage.open.is_some()
+        };
+        // Its line under the chart may have just come.
+        if history {
+            self.resize_with(260, motion::STANDARD);
+        }
     }
 
     fn poll(&self) {
@@ -730,6 +734,7 @@ impl Control {
             if let Some(f) = s.on_close.take() {
                 glib::idle_add_local_once(f);
             }
+            crate::sysmon::watch(&s.app, crate::sysmon::Watcher::Control, false);
         }
         self.stop_scan();
         self.kick();
@@ -893,6 +898,7 @@ impl Control {
             Some(Hit::Detail(d)) => self.act(d),
             Some(h @ (Hit::SoundMore | Hit::Out(_) | Hit::In(_) | Hit::AppMute(_) | Hit::AppLevel(_))) => self.sound_act(h),
             Some(h @ (Hit::Battery(_) | Hit::Span(_))) => self.charge_act(h),
+            Some(h @ (Hit::Usage(_) | Hit::Range(_))) => self.usage_act(h),
             Some(Hit::Close(i)) => self.forget(i, false),
             Some(Hit::Row(i)) => self.forget(i, true),
             Some(Hit::Slider) | None => {
@@ -1097,7 +1103,7 @@ impl State {
         let cells = crate::batteries::list(&self.app).len();
         let history = self.charge_height() * self.charge.reveal.target();
         let batteries = if cells == 0 { 0.0 } else { HEAD + cells.div_ceil(PER_ROW) as f64 * CELL + 6.0 + history };
-        let system = HEAD + CELL + 6.0;
+        let system = HEAD + CELL + 6.0 + self.usage_height() * self.usage.reveal.target();
         let weather = if self.app.weather.borrow().is_some() { 58.0 } else { 0.0 };
         let sound = self.sound_height() * self.sound.reveal.target();
         PAD + weather + tiles + detail + 14.0 + batteries + system + SOUND + sound + 16.0 + HEAD + list + PAD
@@ -1109,6 +1115,9 @@ impl State {
         }
         if self.charge.reveal.target() == 0.0 && self.charge.reveal.settled(now) {
             self.charge.open = None;
+        }
+        if self.usage.reveal.target() == 0.0 && self.usage.reveal.settled(now) {
+            self.usage.open = None;
         }
         let r = if self.open {
             self.envelope(now).region()
@@ -1135,7 +1144,7 @@ impl State {
             self.height.go(target, now, 260, motion::STANDARD);
             self.scroll_by(0.0);
         }
-        let moving = self.feel.busy(now) || self.notes.busy(now) || [&self.rise, &self.fade, &self.height, &self.reveal, &self.sound.reveal, &self.charge.reveal, &self.charge.drawn].iter().any(|t| !t.settled(now)) || self.glide.left != 0.0 || self.app.palette_moving(now);
+        let moving = self.feel.busy(now) || self.notes.busy(now) || [&self.rise, &self.fade, &self.height, &self.reveal, &self.sound.reveal, &self.charge.reveal, &self.charge.drawn, &self.usage.reveal, &self.usage.drawn].iter().any(|t| !t.settled(now)) || self.glide.left != 0.0 || self.app.palette_moving(now);
         if !moving && !self.open && self.window.is_visible() {
             let window = self.window.clone();
             glib::idle_add_local_once(move || window.set_visible(false));
@@ -1315,13 +1324,21 @@ impl State {
             for (i, (glyph, name, frac, value, tint)) in cells.iter().enumerate() {
                 let cx = x0 + cw * i as f64 + cw / 2.0;
                 let cy = y + 28.0;
-                fill(s, &rounded(cx - 26.0, cy - 26.0, 52.0, 52.0, 26.0), pal.tile(0.05));
-                ring(s, cx, cy, 22.0, *frac, 3.5, pal.ink_main.alpha(0.12), *tint);
-                draw::icon(s, &canvas, &cfg, glyph, 19.0, false, pal.ink_main, cx, cy);
-                draw::text(s, &canvas, &cfg, value, 13.0, Face::Number(560), pal.ink_main, cx - cw / 2.0 + 3.0, cy + 39.0, cw - 6.0, pango::Alignment::Center);
-                draw::text(s, &canvas, &cfg, name, 11.5, Face::Text(450), pal.ink_meta, cx - cw / 2.0 + 3.0, cy + 56.0, cw - 6.0, pango::Alignment::Center);
+                let key = Hit::Usage(i);
+                let chosen = self.usage.reveal.target() > 0.0 && self.usage.open == Some(i);
+                let lit = 0.10 * self.feel.on(key, chosen, now) + 0.07 * self.feel.glow(key, now);
+                feel::scaled(s, self.feel.scale(key, feel::SMALL, now), cx, cy, || {
+                    fill(s, &rounded(cx - 26.0, cy - 26.0, 52.0, 52.0, 26.0), pal.tile(0.05));
+                    fill(s, &rounded(cx - 26.0, cy - 26.0, 52.0, 52.0, 26.0), pal.ink_main.alpha(lit));
+                    ring(s, cx, cy, 22.0, *frac, 3.5, pal.ink_main.alpha(0.12), *tint);
+                    draw::icon(s, &canvas, &cfg, glyph, 19.0, false, pal.ink_main, cx, cy);
+                    draw::text(s, &canvas, &cfg, value, 13.0, Face::Number(560), pal.ink_main, cx - cw / 2.0 + 3.0, cy + 39.0, cw - 6.0, pango::Alignment::Center);
+                    draw::text(s, &canvas, &cfg, name, 11.5, Face::Text(450), pal.ink_meta, cx - cw / 2.0 + 3.0, cy + 56.0, cw - 6.0, pango::Alignment::Center);
+                });
+                hits.push((key, cx - cw / 2.0, y + shift, cw, CELL));
             }
             y += CELL + 6.0;
+            y += self.draw_usage(s, now, x0, y - 6.0, inner, shift, &mut hits);
         }
         let gadgets = crate::batteries::list(&self.app);
         if !gadgets.is_empty() {
