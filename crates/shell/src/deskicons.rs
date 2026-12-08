@@ -821,7 +821,8 @@ pub fn widget_buttons_moved() {
     }
 }
 
-/// Takes every click on the screen but the Now playing buttons. The widgets share this surface's
+/// Takes every click on the screen but the Now playing buttons and the System widget's rings and
+/// buttons. The widgets share this surface's
 /// layer, and the one mapped last is on top: this surface is mapped again whenever it asks for
 /// the keyboard, and would then cover the buttons. Called on each draw, so a new surface takes
 /// it with its first frame.
@@ -830,7 +831,7 @@ fn leave_widget_buttons(d: &Rc<RefCell<Desktop>>) {
     let (Some(app), Some(surface)) = (d.app.upgrade(), d.window.surface()) else { return };
     let (w, h) = (d.geometry.0, d.geometry.1);
     let region = gtk::cairo::Region::create_rectangle(&gtk::cairo::RectangleInt::new(0, 0, w, h));
-    for r in crate::deskcards::media_buttons(&app, &d.output, (w, h)) {
+    for r in crate::deskcards::media_buttons(&app, &d.output, (w, h)).into_iter().chain(crate::deskcards::system_buttons(&app, &d.output, (w, h))) {
         let _ = region.subtract_rectangle(&gtk::cairo::RectangleInt::new(r.x.floor() as i32, r.y.floor() as i32, r.w.ceil() as i32 + 1, r.h.ceil() as i32 + 1));
     }
     surface.set_input_region(Some(&region));

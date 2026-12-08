@@ -5,13 +5,14 @@
 
 use crate::app::App;
 use crate::batterywidget::CardRect;
+use crate::chart::{self, Colors};
 use crate::draw::{self, Face};
-use crate::feel::Feel;
+use crate::feel::{self, Feel};
 use crate::paint::Paint;
 use gtk::{cairo, gdk, glib, pango, prelude::*};
 use gtk4_layer_shell::{Edge, KeyboardMode, Layer, LayerShell};
 use kit::palette::{RED, Rgb};
-use kit::motion::Tween;
+use kit::motion::{Curve, Tween};
 use kit::deskwidget::{Ink, Tone};
 use std::cell::RefCell;
 use std::rc::{Rc, Weak};
@@ -155,6 +156,12 @@ impl Kind {
         p.size_of(self.name())
     }
 
+    /// The room it keeps for its history to open into, under it at the top of the screen and
+    /// over it at the bottom.
+    fn reach(self) -> f64 {
+        if self == Kind::System { chart::height(true) } else { 0.0 }
+    }
+
     /// The size of what it draws, without the air around it, as designed.
     fn size(self) -> (f64, f64) {
         match self {
@@ -184,20 +191,50 @@ struct Live {
     feel: Feel<usize>,
     glides: crate::glide::Glides,
     track: Swap,
+    /// The System widget's history, and its rings' and buttons' feel.
+    usage: Usage,
+    spots: Feel<Spot>,
+    /// Where its rings and buttons are, as designed.
+    targets: Vec<(Spot, Rect)>,
     ticking: bool,
 }
 
 impl Default for Live {
     fn default() -> Self {
-        Self { glow: std::array::from_fn(|_| Tween::still(0.0)), feel: Feel::default(), glides: Default::default(), track: Swap::default(), ticking: false }
+        Self { glow: std::array::from_fn(|_| Tween::still(0.0)), feel: Feel::default(), glides: Default::default(), track: Swap::default(), usage: Usage::default(), spots: Feel::default(), targets: Vec::new(), ticking: false }
     }
 }
 
 impl Live {
     fn moving(&self, now: i64) -> bool {
-        self.glow.iter().any(|t| !t.settled(now)) || self.feel.busy(now) || self.glides.moving(now) || self.track.moving(now)
+        self.glow.iter().any(|t| !t.settled(now)) || self.feel.busy(now) || self.glides.moving(now) || self.track.moving(now) || self.spots.busy(now) || !self.usage.reveal.settled(now) || !self.usage.drawn.settled(now)
     }
 }
+
+/// A ring of the System widget, or one of its history's spans (true: the hour).
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Spot {
+    Ring(usize),
+    Span(bool),
+}
+
+/// The System widget's history: the ring it shows, how far it's open, its line drawn in, and
+/// whether it shows the last hour rather than ten minutes.
+struct Usage {
+    ring: Option<usize>,
+    reveal: Tween,
+    drawn: Tween,
+    hour: bool,
+}
+
+impl Default for Usage {
+    fn default() -> Self {
+        Self { ring: None, reveal: Tween::still(0.0), drawn: Tween::still(1.0), hour: false }
+    }
+}
+
+const OPEN: Curve = Curve::new(0.16, 1.0, 0.3, 1.0);
+const SHUT: Curve = Curve::new(0.4, 0.0, 0.9, 0.6);
 
 /// A track as Now playing shows it.
 #[derive(Clone)]
@@ -285,7 +322,10 @@ thread_local! {
     static APP: RefCell<Weak<App>> = const { RefCell::new(Weak::new()) };
     /// The screens where the Now playing buttons showed when last drawn.
     static BUTTONS_ON: RefCell<Vec<String>> = const { RefCell::new(Vec::new()) };
-    static STATS: RefCell<(crate::sysmon::Sampler, Option<crate::sysmon::Stats>, Option<f64>)> = RefCell::new(Default::default());
+    /// The screens where the System widget's history is open.
+    static OPENED: RefCell<Vec<String>> = const { RefCell::new(Vec::new()) };
+    /// The System widget's rings and buttons on each screen, in its surface, as last drawn.
+    static SPOTS: RefCell<Vec<(String, Vec<Rect>)>> = const { RefCell::new(Vec::new()) };
 }
 
 /// Glows the Now playing button at `at` (an index into `buttons`) of the widget `paint` and
@@ -322,6 +362,11 @@ pub fn media_changed() {
     CARDS.with(|c| c.borrow().iter().filter(|c| c.kind == Kind::Media).for_each(|c| c.paint.queue_draw()));
 }
 
+/// Redraws the System widget, after a new reading.
+pub fn system_changed() {
+    CARDS.with(|c| c.borrow().iter().filter(|c| c.kind == Kind::System).for_each(|c| c.paint.queue_draw()));
+}
+
 /// Redraws the Screen Time widget, after time was counted.
 pub fn screentime_changed() {
     CARDS.with(|c| c.borrow().iter().filter(|c| c.kind == Kind::ScreenTime).for_each(|c| c.paint.queue_draw()));
@@ -339,6 +384,8 @@ fn clear() {
         c.window.destroy();
     }
     BUTTONS_ON.with(|b| b.borrow_mut().clear());
+    OPENED.with(|o| o.borrow_mut().clear());
+    SPOTS.with(|s| s.borrow_mut().clear());
     if let Some(id) = TIMER.with(|t| t.borrow_mut().take()) {
         id.remove();
     }
@@ -364,7 +411,8 @@ pub(crate) fn rects(app: &App, output: &str, screen: (i32, i32)) -> Vec<CardRect
             }
             let (top, left) = (place.starts_with("top"), place.ends_with("left"));
             let scale = k.scale(&prefs);
-            let (w, h) = (k.size().0 * scale, k.size().1 * scale);
+            let open = *k == Kind::System && OPENED.with(|o| o.borrow().iter().any(|o| o == output));
+            let (w, h) = (k.size().0 * scale, (k.size().1 + if open { k.reach() } else { 0.0 }) * scale);
             let (side, bottom) = dock_margins(output, top, left);
             let x = if left { side as f64 + AIR } else { screen.0 as f64 - side as f64 - AIR - w };
             let y = if top { top_margin(app, output, left) as f64 + AIR } else { screen.1 as f64 - bottom as f64 - AIR - h };
@@ -392,6 +440,26 @@ pub(crate) fn media_buttons(app: &App, output: &str, screen: (i32, i32)) -> Vec<
     let (side, bottom) = dock_margins(output, top, left);
     let top_at = if top { top_margin(app, output, left) as f64 } else { 0.0 };
     media_buttons_at(screen, (top, left), k, (side, bottom), top_at)
+}
+
+/// Where the System widget's rings and its history's buttons sit on a screen `screen` big, in
+/// its coordinates: the desktop icons' surface leaves these to it, as it does the Now playing
+/// buttons.
+pub(crate) fn system_buttons(app: &App, output: &str, screen: (i32, i32)) -> Vec<CardRect> {
+    let kind = Kind::System;
+    let place = kind.place_on(app, output);
+    if matches!(place.as_str(), "" | "off") {
+        return Vec::new();
+    }
+    let Some(spots) = SPOTS.with(|s| s.borrow().iter().find(|(o, _)| o == output).map(|(_, r)| r.clone())) else { return Vec::new() };
+    let k = kind.scale(&app.prefs.borrow());
+    let (top, left) = (place.starts_with("top"), place.ends_with("left"));
+    let (side, bottom) = dock_margins(output, top, left);
+    let (w, h) = kind.size();
+    let (sw, sh) = (w * k + 2.0 * AIR, (h + kind.reach()) * k + 2.0 * AIR);
+    let x = if left { side as f64 } else { screen.0 as f64 - side as f64 - sw };
+    let y = if top { top_margin(app, output, left) as f64 } else { screen.1 as f64 - bottom as f64 - sh };
+    spots.into_iter().map(|(rx, ry, rw, rh)| CardRect { x: x + rx, y: y + ry, w: rw, h: rh }).collect()
 }
 
 /// [`media_buttons`] for a widget `k` times as big in the corner `(top, left)`, `margins` (side,
@@ -450,7 +518,7 @@ pub fn apply(app: &Rc<App>) {
         let (side, bottom) = dock_margins(&output, top, left);
         window.set_margin(if left { Edge::Left } else { Edge::Right }, side);
         window.set_margin(if top { Edge::Top } else { Edge::Bottom }, if top { top_margin(app, &output, left) } else { bottom });
-        let paint = Paint::new((w * k + 2.0 * AIR).ceil() as i32, (h * k + 2.0 * AIR).ceil() as i32);
+        let paint = Paint::new((w * k + 2.0 * AIR).ceil() as i32, ((h + kind.reach()) * k + 2.0 * AIR).ceil() as i32);
         let live = Rc::new(RefCell::new(Live::default()));
         let (weak, a, out, l) = (paint.downgrade(), Rc::downgrade(app), output.clone(), live.clone());
         paint.on_draw(move |s| {
@@ -506,13 +574,16 @@ pub fn apply(app: &Rc<App>) {
                 let (x, y) = (AIR + (x - AIR) / k, AIR + (y - AIR) / k);
                 hover(&p, &l, buttons().iter().position(|(_, r)| contains(*r, x, y)));
             });
-            let weak = paint.downgrade();
+            let (weak, l) = (paint.downgrade(), live.clone());
             motion.connect_leave(move |_| {
                 if let Some(p) = weak.upgrade() {
-                    hover(&p, &live, None);
+                    hover(&p, &l, None);
                 }
             });
             paint.add_controller(motion);
+        }
+        if kind == Kind::System {
+            system_input(app, &paint, &live, &output, k);
         }
         window.set_child(Some(&paint));
         window.connect_realize(|w| {
@@ -523,12 +594,97 @@ pub fn apply(app: &Rc<App>) {
         window.present();
         CARDS.with(|c| c.borrow_mut().push(Card { kind, window, paint }));
     }
+    let system = CARDS.with(|c| c.borrow().iter().any(|c| c.kind == Kind::System));
+    crate::sysmon::desk(app, system);
     if CARDS.with(|c| !c.borrow().is_empty()) {
         tick(Rc::downgrade(app), 0);
     }
 }
 
-/// Once a second: what's playing moves on, and every other second the system is sampled.
+/// The System widget's rings open their history and close it again, and its spans switch; they
+/// glow under the pointer. `k`: the size it's drawn at.
+fn system_input(app: &Rc<App>, paint: &Paint, live: &Rc<RefCell<Live>>, output: &str, k: f64) {
+    let at = move |x: f64, y: f64| (AIR + (x - AIR) / k, AIR + (y - AIR) / k);
+    let spot = |live: &Live, (x, y): (f64, f64)| live.targets.iter().find(|(_, r)| contains(*r, x, y)).map(|(s, _)| *s);
+    let click = gtk::GestureClick::new();
+    let (weak, l) = (paint.downgrade(), live.clone());
+    click.connect_pressed(move |_, _, x, y| {
+        let Some(p) = weak.upgrade() else { return };
+        if let Some(s) = spot(&l.borrow(), at(x, y)) {
+            l.borrow().spots.press(s, glib::monotonic_time());
+            keep_going(&p, &l);
+        }
+    });
+    let (weak, l, a, out) = (paint.downgrade(), live.clone(), Rc::downgrade(app), output.to_string());
+    click.connect_released(move |_, _, x, y| {
+        let (Some(p), Some(app)) = (weak.upgrade(), a.upgrade()) else { return };
+        let Some(s) = spot(&l.borrow(), at(x, y)) else { return };
+        let now = glib::monotonic_time();
+        let opened = {
+            let mut live = l.borrow_mut();
+            let u = &mut live.usage;
+            let shown = u.reveal.target() > 0.0;
+            match s {
+                Spot::Ring(i) if shown && u.ring == Some(i) => {
+                    u.reveal.go(0.0, now, 240, SHUT);
+                    Some(false)
+                }
+                Spot::Ring(i) => {
+                    u.ring = Some(i);
+                    u.drawn.set(0.0);
+                    u.drawn.go(1.0, now, 620, OPEN);
+                    u.reveal.go(1.0, now, 420, OPEN);
+                    (!shown).then_some(true)
+                }
+                Spot::Span(hour) if u.hour != hour => {
+                    u.hour = hour;
+                    u.drawn.set(0.0);
+                    u.drawn.go(1.0, now, 620, OPEN);
+                    None
+                }
+                Spot::Span(_) => None,
+            }
+        };
+        if let Some(open) = opened {
+            OPENED.with(|o| {
+                let mut o = o.borrow_mut();
+                o.retain(|x| *x != out);
+                if open {
+                    o.push(out.clone());
+                }
+            });
+            // The icons make way for the history, or take its room back.
+            crate::deskicons::apply(&app);
+        }
+        p.queue_draw();
+        keep_going(&p, &l);
+    });
+    let (weak, l) = (paint.downgrade(), live.clone());
+    click.connect_end(move |_, _| {
+        let Some(p) = weak.upgrade() else { return };
+        l.borrow().spots.release(glib::monotonic_time());
+        keep_going(&p, &l);
+    });
+    paint.add_controller(click);
+    let motion = gtk::EventControllerMotion::new();
+    let (weak, l) = (paint.downgrade(), live.clone());
+    motion.connect_motion(move |_, x, y| {
+        let Some(p) = weak.upgrade() else { return };
+        let hit = spot(&l.borrow(), at(x, y));
+        p.set_cursor_from_name(hit.map(|_| "pointer"));
+        l.borrow().spots.hover(&hit.into_iter().collect::<Vec<_>>(), glib::monotonic_time());
+        keep_going(&p, &l);
+    });
+    let (weak, l) = (paint.downgrade(), live.clone());
+    motion.connect_leave(move |_| {
+        let Some(p) = weak.upgrade() else { return };
+        l.borrow().spots.hover(&[], glib::monotonic_time());
+        keep_going(&p, &l);
+    });
+    paint.add_controller(motion);
+}
+
+/// Once a second: what's playing moves on. (The System widget redraws with each reading.)
 fn tick(app: Weak<App>, beat: u32) {
     let id = glib::timeout_add_local_once(Duration::from_millis(if beat == 0 { 400 } else { 1000 }), move || {
         TIMER.with(|t| t.borrow_mut().take());
@@ -539,29 +695,6 @@ fn tick(app: Weak<App>, beat: u32) {
         }
         if kinds.contains(&Kind::Media) && app.media.borrow().playing {
             media_changed();
-        }
-        if kinds.contains(&Kind::System) && beat.is_multiple_of(2) {
-            let nvidia = STATS.with(|st| {
-                let mut st = st.borrow_mut();
-                let mut stats = st.0.sample();
-                if stats.gpu.is_none() {
-                    stats.gpu = st.2;
-                }
-                let changed = st.1 != Some(stats);
-                st.1 = Some(stats);
-                if changed {
-                    CARDS.with(|c| c.borrow().iter().filter(|c| c.kind == Kind::System).for_each(|c| c.paint.queue_draw()));
-                }
-                st.0.wants_nvidia()
-            });
-            if nvidia && beat.is_multiple_of(4) {
-                glib::spawn_future_local(async {
-                    let gpu = crate::sysmon::nvidia().await;
-                    if gpu.is_some() {
-                        STATS.with(|st| st.borrow_mut().2 = gpu);
-                    }
-                });
-            }
         }
         tick(Rc::downgrade(&app), beat.wrapping_add(1));
     });
@@ -605,8 +738,9 @@ fn draw(s: &gtk::Snapshot, p: &Paint, app: &App, kind: Kind, output: &str, top: 
     if kind == Kind::Media {
         buttons_shown(output, drawn && controls);
     }
-    // Only the media buttons take clicks, and only while they're there.
-    if let Some(surface) = p.root().and_then(|r| r.surface()) {
+    // Only the media buttons take clicks, and only while they're there; the System widget's
+    // rings and buttons take theirs once drawn.
+    if kind != Kind::System && let Some(surface) = p.root().and_then(|r| r.surface()) {
         let region = cairo::Region::create();
         if kind == Kind::Media && drawn && controls {
             for (_, (x, y, w, h)) in buttons() {
@@ -619,9 +753,17 @@ fn draw(s: &gtk::Snapshot, p: &Paint, app: &App, kind: Kind, output: &str, top: 
     if !drawn {
         return;
     }
+    // The System widget's history, when one of its rings has it open.
+    let history = (kind == Kind::System).then(|| {
+        let u = &live.usage;
+        u.ring.filter(|_| u.reveal.value(glib::monotonic_time()) > 0.001).map(|ring| {
+            let readings: Vec<_> = crate::sysmon::history(|h| h.iter().copied().collect());
+            crate::syschart::view(ring, &readings, u.hour, crate::sysmon::now())
+        })
+    }).flatten();
     if let Some(fill) = look.card {
-        let (w, h) = kind.size();
-        card(s, app, (AIR - CARD_PAD, AIR - CARD_PAD, w + 2.0 * CARD_PAD, h + 2.0 * CARD_PAD), fill);
+        let (x, y, w, h) = area(kind, top, live, history.as_ref());
+        card(s, app, (x - CARD_PAD, y - CARD_PAD, w + 2.0 * CARD_PAD, h + 2.0 * CARD_PAD), fill);
     }
     // Under the shadow, which must keep still while the glow comes and goes.
     if kind == Kind::Media && controls {
@@ -633,11 +775,62 @@ fn draw(s: &gtk::Snapshot, p: &Paint, app: &App, kind: Kind, output: &str, top: 
     match kind {
         Kind::Media => media(s, p, app, look.ink, controls, &mut live.track, on),
         Kind::Weather => weather(s, p, app, look.ink),
-        Kind::System => system(s, p, app, look.ink, &mut live.glides),
+        Kind::System => system(s, p, app, look.ink, live, top, history.as_ref()),
         Kind::ScreenTime => screentime(s, p, app, look.ink, look.card.is_some(), k),
     }
     if look.shade.is_some() {
         s.pop();
+    }
+    if kind == Kind::System {
+        take_clicks(p, output, &live.targets, k);
+    }
+}
+
+/// What a widget draws, as designed: the System widget's rings sit at the edge of the screen
+/// they're near, and their history opens away from it, `history` showing.
+fn area(kind: Kind, top: bool, live: &Live, history: Option<&chart::View>) -> Rect {
+    let (w, h) = kind.size();
+    if kind != Kind::System {
+        return (AIR, AIR, w, h);
+    }
+    let rings = rings_top(top);
+    let open = history.map_or(0.0, |v| chart::height(v.note.is_some()) * live.usage.reveal.value(glib::monotonic_time()).clamp(0.0, 1.0));
+    (AIR, if top { rings } else { rings - open }, w, h + open)
+}
+
+/// Where the System widget's rings start: under its room for the history at the bottom of the
+/// screen, at the top of its surface at the top of it.
+fn rings_top(top: bool) -> f64 {
+    if top { AIR } else { AIR + Kind::System.reach() }
+}
+
+/// The System widget's rings and buttons take clicks, `k` times as big as designed; the
+/// icons are told when they moved.
+fn take_clicks(p: &Paint, output: &str, targets: &[(Spot, Rect)], k: f64) {
+    let rects: Vec<Rect> = targets.iter().map(|(_, (x, y, w, h))| (AIR + (x - AIR) * k, AIR + (y - AIR) * k, w * k, h * k)).collect();
+    if let Some(surface) = p.root().and_then(|r| r.surface()) {
+        let region = cairo::Region::create();
+        for (x, y, w, h) in &rects {
+            let _ = region.union_rectangle(&cairo::RectangleInt::new(*x as i32, *y as i32, w.ceil() as i32, h.ceil() as i32));
+        }
+        surface.set_input_region(Some(&region));
+    }
+    let moved = SPOTS.with(|s| {
+        let mut s = s.borrow_mut();
+        match s.iter_mut().find(|(o, _)| o == output) {
+            Some((_, old)) if *old == rects => false,
+            Some((_, old)) => {
+                *old = rects;
+                true
+            }
+            None => {
+                s.push((output.to_string(), rects));
+                true
+            }
+        }
+    });
+    if moved {
+        crate::deskicons::widget_buttons_moved();
     }
 }
 
@@ -769,11 +962,13 @@ fn weather(s: &gtk::Snapshot, p: &Paint, app: &App, ink: Rgb) {
     draw::text(s, p, cfg, &wx.place, 13.0, Face::Text(450), ink.alpha(0.64), rx, y + 52.0, rw, left);
 }
 
-/// `glides`: the values on their way to the last sample's.
-fn system(s: &gtk::Snapshot, p: &Paint, app: &App, ink: Rgb, glides: &mut crate::glide::Glides) {
+/// The rings, and the history of the one that has it open (`history`), opening away from the
+/// edge of the screen it's near (`top`).
+fn system(s: &gtk::Snapshot, p: &Paint, app: &App, ink: Rgb, live: &mut Live, top: bool, history: Option<&chart::View>) {
     let cfg = &app.cfg;
-    let mut st = STATS.with(|st| st.borrow().1).unwrap_or_default();
+    let mut st = crate::sysmon::latest().unwrap_or_default();
     let now = glib::monotonic_time();
+    let glides = &mut live.glides;
     // Only a change of a tenth or more glides; the small ones of every sample just show.
     st.cpu = glides.at("cpu", st.cpu, 0.1, now);
     st.mem = glides.at("mem", st.mem, 0.1, now);
@@ -781,20 +976,45 @@ fn system(s: &gtk::Snapshot, p: &Paint, app: &App, ink: Rgb, glides: &mut crate:
     st.gpu = st.gpu.map(|g| glides.at("gpu", g, 0.1, now));
     st.temp = st.temp.map(|t| glides.at("temp", t, 10.0, now));
     let hot = |v: f64, warn: f64| if v >= warn { RED } else { ink };
-    let cells: [(&str, &str, f64, String, Rgb); 4] = [
-        ("memory", "CPU", st.cpu, format!("{}%", (st.cpu * 100.0).round()), hot(st.cpu, 0.9)),
-        ("memory_alt", "Memory", st.mem, if st.total > 0.0 { format!("{:.1} GB", st.used) } else { "–".into() }, hot(st.mem, 0.9)),
-        ("developer_board", "GPU", st.gpu.unwrap_or(0.0), st.gpu.map(|g| format!("{}%", (g * 100.0).round())).unwrap_or_else(|| "–".into()), hot(st.gpu.unwrap_or(0.0), 0.95)),
-        ("device_thermostat", "Temp", (st.temp.unwrap_or(0.0) / 100.0).clamp(0.0, 1.0), st.temp.map(|t| format!("{}°", t.round())).unwrap_or_else(|| "–".into()), hot(st.temp.unwrap_or(0.0) / 100.0, 0.85)),
+    let values: [(f64, String, Rgb); 4] = [
+        (st.cpu, format!("{}%", (st.cpu * 100.0).round()), hot(st.cpu, 0.9)),
+        (st.mem, if st.total > 0.0 { format!("{:.1} GB", st.used) } else { "–".into() }, hot(st.mem, 0.9)),
+        (st.gpu.unwrap_or(0.0), st.gpu.map(|g| format!("{}%", (g * 100.0).round())).unwrap_or_else(|| "–".into()), hot(st.gpu.unwrap_or(0.0), 0.95)),
+        ((st.temp.unwrap_or(0.0) / 100.0).clamp(0.0, 1.0), st.temp.map(|t| format!("{}°", t.round())).unwrap_or_else(|| "–".into()), hot(st.temp.unwrap_or(0.0) / 100.0, 0.85)),
     ];
-    for (i, (glyph, name, frac, value, tint)) in cells.iter().enumerate() {
+    let ry = rings_top(top);
+    let (_, h) = Kind::System.size();
+    let mut targets = Vec::new();
+    let u = &live.usage;
+    for (i, ((glyph, name), (frac, value, tint))) in crate::syschart::RINGS.iter().zip(&values).enumerate() {
         let cx = AIR + CELL * (i as f64 + 0.5);
-        let cy = AIR + 26.0;
-        crate::control::ring(s, cx, cy, 22.0, *frac, 3.5, ink.alpha(0.2), *tint);
-        draw::icon(s, p, cfg, glyph, 19.0, false, ink, cx, cy);
+        let cy = ry + 26.0;
+        let key = Spot::Ring(i);
+        let chosen = u.ring == Some(i) && u.reveal.target() > 0.0;
+        let lit = 0.10 * live.spots.on(key, chosen, now) + 0.08 * live.spots.glow(key, now);
+        feel::scaled(s, live.spots.scale(key, feel::SMALL, now), cx, cy, || {
+            if lit > 0.001 {
+                draw::fill(s, &draw::round(cx - 27.0, cy - 27.0, 54.0, 54.0, 27.0), ink.alpha(lit));
+            }
+            crate::control::ring(s, cx, cy, 22.0, *frac, 3.5, ink.alpha(0.2), *tint);
+            draw::icon(s, p, cfg, glyph, 19.0, chosen, ink, cx, cy);
+        });
         draw::text(s, p, cfg, value, 13.0, Face::Number(560), ink, cx - CELL / 2.0 + 3.0, cy + 39.0, CELL - 6.0, pango::Alignment::Center);
         draw::text(s, p, cfg, name, 11.5, Face::Text(450), ink.alpha(0.72), cx - CELL / 2.0 + 3.0, cy + 56.0, CELL - 6.0, pango::Alignment::Center);
+        targets.push((key, (AIR + CELL * i as f64, ry, CELL, h)));
     }
+    if let Some(v) = history {
+        let reveal = u.reveal.value(now).clamp(0.0, 1.0);
+        let full = chart::height(v.note.is_some());
+        // At the top of the screen it opens under the rings; at the bottom, over them.
+        let y = if top { ry + h } else { ry - full * reveal };
+        let look = chart::Look { widget: p.upcast_ref(), cfg, colors: Colors::ink(ink), round: app.round(), feel: &live.spots, now };
+        let spans = crate::syschart::SPANS.map(|(hour, label)| (Spot::Span(hour), label, u.hour == hour));
+        let mut hits = Vec::new();
+        chart::card(s, &look, v, &spans, AIR, y, Kind::System.size().0, reveal, u.drawn.value(now), 0.0, &mut hits);
+        targets.extend(hits.into_iter().map(|(k, x, y, w, h)| (k, (x, y, w, h))));
+    }
+    live.targets = targets;
 }
 
 /// The widget's width, and how much of it the list of apps takes at the right.

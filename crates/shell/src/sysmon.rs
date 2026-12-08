@@ -1,9 +1,9 @@
 //! The system's load: CPU, memory, GPU and temperature, read from the kernel (and NVIDIA's
 //! library). Besides the readings the panels take while they show them, the shell keeps the
 //! last hour of readings for the system history and the panels that show the load: every five
-//! seconds, every fifteen on battery, every two while Control Center shows them, and none in
-//! Power Saver or while nobody is at the computer. A GPU that has powered down is never woken
-//! to be read.
+//! seconds, every fifteen on battery, every two while Control Center shows them,
+//! and none in Power Saver or while nobody is at the computer (but for the desktop's System
+//! widget, every fifteen in Power Saver). A GPU that has powered down is never woken to be read.
 
 use crate::app::App;
 use gtk::{gio, glib};
@@ -205,6 +205,8 @@ thread_local! {
     static SAMPLER: RefCell<Sampler> = RefCell::new(Sampler::default());
     /// Who shows the readings as they come (see [`Watcher`]): read often, whatever else holds.
     static WATCHING: Cell<u8> = const { Cell::new(0) };
+    /// The desktop's System widget is out: it shouldn't stand still for long.
+    static DESK: Cell<bool> = const { Cell::new(false) };
     static NEXT: RefCell<Option<glib::SourceId>> = const { RefCell::new(None) };
     /// A reading is under way, and whether another was asked for meanwhile.
     static BUSY: Cell<bool> = const { Cell::new(false) };
@@ -218,13 +220,14 @@ pub enum Watcher {
 }
 
 /// Seconds between readings: often while they show, none while nobody is at the computer, in
-/// Power Saver or while the history is off, fewer on battery.
-fn pace(watching: bool, keeping: bool, away: bool, saving: bool, on_battery: bool) -> Option<u64> {
+/// Power Saver or while the history is off (but slowly for the desktop widget `desk`), fewer
+/// on battery.
+fn pace(watching: bool, desk: bool, keeping: bool, away: bool, saving: bool, on_battery: bool) -> Option<u64> {
     if watching {
         Some(2)
-    } else if away || saving || !keeping {
+    } else if away || ((saving || !keeping) && !desk) {
         None
-    } else if on_battery {
+    } else if on_battery || saving {
         Some(15)
     } else {
         Some(5)
@@ -242,6 +245,13 @@ pub fn watch(app: &Rc<App>, who: Watcher, on: bool) {
     let now = if on { was | who as u8 } else { was & !(who as u8) };
     WATCHING.set(now);
     if on && was & who as u8 == 0 {
+        schedule(&Rc::downgrade(app), Duration::ZERO);
+    }
+}
+
+/// The desktop's System widget came out or went away.
+pub fn desk(app: &Rc<App>, on: bool) {
+    if DESK.replace(on) != on && on {
         schedule(&Rc::downgrade(app), Duration::ZERO);
     }
 }
@@ -283,7 +293,7 @@ async fn tick(weak: Weak<App>) {
     let watching = WATCHING.get() != 0;
     let pace = {
         let power = app.power.borrow();
-        pace(watching, app.prefs.borrow().system_history, crate::idle::away(), power.saving(), power.on_battery())
+        pace(watching, DESK.get(), app.prefs.borrow().system_history, crate::idle::away(), power.saving(), power.on_battery())
     };
     drop(app);
     let next = match pace {
@@ -337,6 +347,7 @@ fn record(app: &App, stats: Stats) {
     if let Some(c) = app.control.borrow().as_ref() {
         c.usage(stats);
     }
+    crate::deskcards::system_changed();
 }
 
 #[cfg(test)]
@@ -362,12 +373,16 @@ mod tests {
 
     #[test]
     fn reads_often_while_shown_and_rest_when_nobody_needs_them() {
-        // watching, keeping, away, saving, on battery
-        assert_eq!(pace(true, false, true, true, true), Some(2));
-        assert_eq!(pace(false, true, false, false, false), Some(5));
-        assert_eq!(pace(false, true, false, false, true), Some(15));
-        assert_eq!(pace(false, true, false, true, false), None);
-        assert_eq!(pace(false, true, true, false, false), None);
-        assert_eq!(pace(false, false, false, false, false), None);
+        // watching, desk, keeping, away, saving, on battery
+        assert_eq!(pace(true, false, false, true, true, true), Some(2));
+        assert_eq!(pace(false, false, true, false, false, false), Some(5));
+        assert_eq!(pace(false, false, true, false, false, true), Some(15));
+        assert_eq!(pace(false, false, true, false, true, false), None);
+        assert_eq!(pace(false, false, true, true, false, false), None);
+        assert_eq!(pace(false, false, false, false, false, false), None);
+        // The desktop widget keeps going, slowly in Power Saver, but not while nobody's there.
+        assert_eq!(pace(false, true, false, false, false, false), Some(5));
+        assert_eq!(pace(false, true, true, false, true, false), Some(15));
+        assert_eq!(pace(false, true, true, true, false, false), None);
     }
 }

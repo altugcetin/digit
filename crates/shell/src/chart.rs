@@ -1,6 +1,7 @@
-//! The history card opened under a row of rings: what it shows and the spans to choose from, a
-//! chart of the values over the span, and a line of what they say. Control Center's battery
-//! and system histories draw with it, on a card of their own.
+//! The history card opened under (or over) a row of rings: what it shows and the spans to
+//! choose from, a chart of the values over the span, and a line of what they say. Control
+//! Center's battery and system histories draw with it, on a card of their own, and so does the
+//! desktop's System widget, in the widget's own ink on its card or straight on the wallpaper.
 
 use crate::config::Config;
 use crate::draw::{self, Face};
@@ -58,6 +59,10 @@ impl Colors {
         Self { fill: Some(pal.tile(0.045)), ink: pal.ink_main, meta: pal.ink_meta, faint: pal.ink_faint, grid: pal.ink_main.alpha(0.07), line: pal.accent }
     }
 
+    /// In one ink, as the desktop's widgets draw.
+    pub fn ink(ink: Rgb) -> Self {
+        Self { fill: None, ink, meta: ink.alpha(0.72), faint: ink.alpha(0.55), grid: ink.alpha(0.14), line: ink }
+    }
 }
 
 /// How the card draws: the widget it's in, the config, its colors and roundness, its buttons'
