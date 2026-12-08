@@ -77,12 +77,26 @@ fn save_soon() {
         return;
     }
     glib::timeout_add_local_once(Duration::from_secs(SAVE), || {
-        SAVING.set(false);
-        match LOG.with(|l| log::write(&l.borrow())) {
-            Ok(()) => WROTE.set(true),
-            Err(e) => eprintln!("digit: battery history: {e}"),
+        if SAVING.get() {
+            write();
         }
     });
+}
+
+fn write() {
+    SAVING.set(false);
+    match LOG.with(|l| log::write(&l.borrow())) {
+        Ok(()) => WROTE.set(true),
+        Err(e) => eprintln!("digit: battery history: {e}"),
+    }
+}
+
+/// As the shell quits: the devices here are seen now, and what waited to be written is.
+pub fn flush(app: &App) {
+    note(app);
+    if SAVING.get() || HERE.with(|h| !h.borrow().is_empty()) {
+        write();
+    }
 }
 
 /// Runs `f` with device `id`'s history, if there is any.
