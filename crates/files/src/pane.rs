@@ -1217,20 +1217,28 @@ impl Pane {
             }
             if let Some(ed) = ed.upgrade() { ed.remove_css_class("error"); }
         });
-        let keys = gtk::EventControllerKey::new();
-        keys.set_propagation_phase(gtk::PropagationPhase::Capture);
-        keys.connect_key_pressed(move |_, key, _, _| {
-            match key {
-                gdk::Key::Escape => {
-                    if let Some(p) = me.upgrade() { p.cancel_rename(); }
-                    glib::Propagation::Stop
-                }
-                gdk::Key::Return | gdk::Key::KP_Enter | gdk::Key::ISO_Enter => {
+        // Enter is known by the line break it types, not by its key: an input method (Chinese,
+        // Japanese, Korean) takes Enter first to confirm what's being composed, and only a
+        // plain Enter reaches the text as a break.
+        let enter = me.clone();
+        self.editor.buffer().connect_insert_text(move |buffer, _, text| {
+            if matches!(text, "\n" | "\r" | "\r\n") {
+                buffer.stop_signal_emission_by_name("insert-text");
+                let me = enter.clone();
+                glib::idle_add_local_once(move || {
                     if let Some(p) = me.upgrade() { p.commit_rename(); }
-                    glib::Propagation::Stop
-                }
-                _ => glib::Propagation::Proceed,
+                });
             }
+        });
+        // Escape after the text and its input method had their turn: while composing, it
+        // drops what's composed first.
+        let keys = gtk::EventControllerKey::new();
+        keys.connect_key_pressed(move |_, key, _, _| {
+            if key != gdk::Key::Escape {
+                return glib::Propagation::Proceed;
+            }
+            if let Some(p) = me.upgrade() { p.cancel_rename(); }
+            glib::Propagation::Stop
         });
         self.editor.add_controller(keys);
         let focus = gtk::EventControllerFocus::new();
@@ -2465,7 +2473,47 @@ impl TrashFlight {
 
 #[cfg(test)]
 mod rename_tests {
-    use super::{rename_selection, validate_name};
+    use super::{Pane, rename_selection, validate_name};
+    use gtk::{gio, glib, prelude::*};
+
+    fn settle(ms: u64, done: impl Fn() -> bool) -> bool {
+        let ctx = glib::MainContext::default();
+        let end = std::time::Instant::now() + std::time::Duration::from_millis(ms);
+        while std::time::Instant::now() < end {
+            ctx.iteration(false);
+            if done() {
+                return true;
+            }
+        }
+        done()
+    }
+
+    #[test]
+    fn the_line_break_enter_types_commits_the_new_name_and_one_pasted_joins_up() {
+        if !crate::alone("pane::rename_tests::the_line_break_enter_types_commits_the_new_name_and_one_pasted_joins_up") || gtk::init().is_err() {
+            return;
+        }
+        let dir = std::env::temp_dir().join(format!("digit-rename-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("old"), "x").unwrap();
+        let pane = Pane::new(&gio::File::for_path(&dir));
+        let win = gtk::Window::new();
+        win.set_child(Some(&pane.root));
+        win.present();
+        assert!(settle(3000, || pane.info_at(0).is_some()), "the folder never listed");
+        pane.start_rename(pane.info_at(0).unwrap());
+        let buffer = pane.editor.buffer();
+        // Pasted across lines: it joins up, and nothing is renamed yet.
+        buffer.set_text("");
+        buffer.insert_at_cursor("ne\nw");
+        assert_eq!(pane.editor_text(), "new");
+        assert!(dir.join("old").exists());
+        // Enter types a line break: that commits.
+        buffer.insert_at_cursor("\n");
+        assert!(settle(3000, || dir.join("new").exists()), "Enter didn't rename");
+        assert!(pane.renaming.borrow().is_none());
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
 
     #[test]
     fn selects_stem_using_character_offsets() {
