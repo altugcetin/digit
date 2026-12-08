@@ -4,8 +4,8 @@
 //! seconds, every fifteen on battery, every two while Control Center or the Game Bar shows them,
 //! and none in Power Saver or while nobody is at the computer (but for the desktop's System
 //! widget, every fifteen in Power Saver). A GPU that has powered down is never woken to be read.
-//! The history is written to a file every five minutes it changed and as the shell quits, so a
-//! restart doesn't empty it.
+//! The history is written to a file every five minutes it changed (on a worker thread) and as
+//! the shell quits, so a restart doesn't empty it.
 
 use crate::app::App;
 use gtk::{gio, glib};
@@ -262,14 +262,22 @@ fn decode(bytes: &[u8], from: f64) -> Vec<Reading> {
         .collect()
 }
 
-/// Writes the history if it changed since it last was (and is kept at all).
-pub fn save(app: &App) {
+/// Writes the history if it changed since it last was (and is kept at all), on a worker thread
+/// unless `now`.
+pub fn save(app: &App, now: bool) {
     if !UNSAVED.replace(false) || !app.prefs.borrow().system_history {
         return;
     }
     let bytes = HISTORY.with(|h| encode(h.borrow().iter()));
-    if let Err(e) = kit::atomic::write(&file(), bytes) {
-        eprintln!("digit: system history: {e}");
+    let done = |r: std::io::Result<()>| {
+        if let Err(e) = r {
+            eprintln!("digit: system history: {e}");
+        }
+    };
+    if now {
+        done(kit::atomic::write_now(&file(), &bytes));
+    } else {
+        kit::atomic::write_behind(file(), bytes, done);
     }
 }
 
@@ -317,7 +325,7 @@ pub fn start(app: &Rc<App>) {
     let weak = Rc::downgrade(app);
     glib::timeout_add_seconds_local(WRITE, move || {
         let Some(app) = weak.upgrade() else { return glib::ControlFlow::Break };
-        save(&app);
+        save(&app, false);
         glib::ControlFlow::Continue
     });
     schedule(&Rc::downgrade(app), Duration::ZERO);

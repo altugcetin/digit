@@ -34,13 +34,13 @@ pub fn read() -> Log {
     std::fs::read_to_string(file()).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default()
 }
 
-/// Writes the log through a temporary file, so a crash never leaves half of it.
-pub fn write(log: &Log) -> std::io::Result<()> {
+/// The log as written to its file (see `kit::atomic`), without the days that have grown too old.
+pub fn encode(log: &Log) -> Vec<u8> {
     let mut log = log.clone();
     while log.len() > DAYS {
         log.pop_first();
     }
-    crate::atomic::write(&file(), serde_json::to_string(&log).unwrap_or_default())
+    serde_json::to_vec(&log).unwrap_or_default()
 }
 
 pub fn clear() {

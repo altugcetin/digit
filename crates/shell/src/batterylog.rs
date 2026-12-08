@@ -2,7 +2,8 @@
 //! comes in (UPower's devices, this computer's own battery, the phone), the devices whose level or
 //! charging changed get a reading, and those gone get their last one. Every five minutes the
 //! devices here are noted as seen, so a line stops where the computer went off or to sleep
-//! (see `kit::batterylog::STALE`). The file is written a little after the readings settle.
+//! (see `kit::batterylog::STALE`). The file is written a little after the readings settle, on a
+//! worker thread, and as the shell quits.
 
 use crate::app::App;
 use gtk::glib;
@@ -78,16 +79,23 @@ fn save_soon() {
     }
     glib::timeout_add_local_once(Duration::from_secs(SAVE), || {
         if SAVING.get() {
-            write();
+            write(false);
         }
     });
 }
 
-fn write() {
+/// Writes the log, on a worker thread unless `now`.
+fn write(now: bool) {
     SAVING.set(false);
-    match LOG.with(|l| log::write(&l.borrow())) {
+    let bytes = LOG.with(|l| log::encode(&l.borrow()));
+    let done = |r: std::io::Result<()>| match r {
         Ok(()) => WROTE.set(true),
         Err(e) => eprintln!("digit: battery history: {e}"),
+    };
+    if now {
+        done(kit::atomic::write_now(&log::file(), &bytes));
+    } else {
+        kit::atomic::write_behind(log::file(), bytes, done);
     }
 }
 
@@ -95,7 +103,7 @@ fn write() {
 pub fn flush(app: &App) {
     note(app);
     if SAVING.get() || HERE.with(|h| !h.borrow().is_empty()) {
-        write();
+        write(true);
     }
 }
 

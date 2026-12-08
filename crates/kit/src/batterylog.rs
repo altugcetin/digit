@@ -79,11 +79,11 @@ pub fn read() -> Log {
     std::fs::read_to_string(file()).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default()
 }
 
-/// Writes the log through a temporary file, so a crash never leaves half of it.
-pub fn write(log: &Log) -> std::io::Result<()> {
+/// The log as written to its file (see `kit::atomic`), without what's grown too old.
+pub fn encode(log: &Log) -> Vec<u8> {
     let mut log = log.clone();
     prune(&mut log, now());
-    crate::atomic::write(&file(), serde_json::to_string(&log).unwrap_or_default())
+    serde_json::to_vec(&log).unwrap_or_default()
 }
 
 pub fn clear() {

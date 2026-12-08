@@ -2,9 +2,11 @@
 //! then renamed over it, so a crash or a full disk leaves the old file or the new one, never
 //! part of either. Every state and settings file Digit keeps is written this way.
 
+use std::collections::HashMap;
 use std::io::{self, Write};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
 
 /// Replaces `path` with `bytes`, making its folder when it is missing.
 pub fn write(path: &Path, bytes: impl AsRef<[u8]>) -> io::Result<()> {
@@ -28,10 +30,60 @@ pub fn write(path: &Path, bytes: impl AsRef<[u8]>) -> io::Result<()> {
     result
 }
 
+/// Each path written in order (see [`write_behind`]): the newest write that reached it.
+static WRITTEN: Mutex<Option<HashMap<PathBuf, Arc<Mutex<u64>>>>> = Mutex::new(None);
+static ASKED: AtomicU64 = AtomicU64::new(1);
+
+/// Writes `bytes` to `path` as write number `seq`, unless a newer one got there first.
+fn write_in_order(path: &Path, bytes: &[u8], seq: u64) -> io::Result<()> {
+    let slot = {
+        let mut all = WRITTEN.lock().unwrap_or_else(|e| e.into_inner());
+        all.get_or_insert_with(HashMap::new).entry(path.to_path_buf()).or_default().clone()
+    };
+    let mut last = slot.lock().unwrap_or_else(|e| e.into_inner());
+    if *last > seq {
+        return Ok(());
+    }
+    write(path, bytes)?;
+    *last = seq;
+    Ok(())
+}
+
+/// [`write`] on a worker thread, so a slow disk never holds up the caller's frames; `done` is
+/// told how it went, back on the main loop. Writes to one path land in the order they were
+/// asked for: one that would land after a newer one is dropped.
+pub fn write_behind(path: PathBuf, bytes: Vec<u8>, done: impl FnOnce(io::Result<()>) + 'static) {
+    let seq = ASKED.fetch_add(1, Ordering::Relaxed);
+    gtk::glib::spawn_future_local(async move {
+        let result = gtk::gio::spawn_blocking(move || write_in_order(&path, &bytes, seq)).await.unwrap_or_else(|_| Err(io::Error::other("the writer stopped")));
+        done(result);
+    });
+}
+
+/// [`write`] now, in order with [`write_behind`]: what's still on its way to `path` and older
+/// doesn't land over it. For writing as a program quits.
+pub fn write_now(path: &Path, bytes: &[u8]) -> io::Result<()> {
+    write_in_order(path, bytes, ASKED.fetch_add(1, Ordering::Relaxed))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use std::os::unix::fs::PermissionsExt;
+
+    #[test]
+    fn an_older_write_never_lands_over_a_newer_one() {
+        let dir = std::env::temp_dir().join(format!("digit-atomic-order-{}", std::process::id()));
+        let file = dir.join("history");
+        let (first, second) = (ASKED.fetch_add(1, Ordering::Relaxed), ASKED.fetch_add(1, Ordering::Relaxed));
+        // The second lands first; the first, coming after it, is dropped.
+        write_in_order(&file, b"second", second).unwrap();
+        write_in_order(&file, b"first", first).unwrap();
+        assert_eq!(std::fs::read(&file).unwrap(), b"second");
+        write_now(&file, b"last").unwrap();
+        assert_eq!(std::fs::read(&file).unwrap(), b"last");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
 
     #[test]
     fn a_write_replaces_the_file_whole_and_a_failed_one_keeps_the_old() {

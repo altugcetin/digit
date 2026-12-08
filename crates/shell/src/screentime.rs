@@ -14,6 +14,8 @@ const SAVE: u32 = 6;
 
 thread_local! {
     static LOG: RefCell<log::Log> = RefCell::new(log::read());
+    /// Time was counted since the log was last written.
+    static UNSAVED: Cell<bool> = const { Cell::new(false) };
 }
 
 /// What the desktop widget shows for today: the total, the time in each hour for the three apps
@@ -45,15 +47,15 @@ pub fn summary() -> Summary {
 }
 
 pub fn start(app: &Rc<App>) {
-    let state = Rc::new((Cell::new(glib::monotonic_time()), Cell::new(0u32), Cell::new(false)));
+    let state = Rc::new((Cell::new(glib::monotonic_time()), Cell::new(0u32)));
     let weak = Rc::downgrade(app);
     glib::timeout_add_seconds_local(TICK, move || {
         let Some(app) = weak.upgrade() else { return glib::ControlFlow::Break };
-        let (last, ticks, dirty) = (&state.0, &state.1, &state.2);
+        let (last, ticks) = (&state.0, &state.1);
         let now = glib::monotonic_time();
         let secs = ((now - last.replace(now)).max(0) / 1_000_000) as u64;
         // Settings clears the history by removing the file; start over rather than write it back.
-        if !log::file().exists() && !dirty.get() && LOG.with(|l| !l.borrow().is_empty()) {
+        if !log::file().exists() && !UNSAVED.get() && LOG.with(|l| !l.borrow().is_empty()) {
             LOG.with(|l| l.borrow_mut().clear());
             crate::deskcards::screentime_changed();
         }
@@ -67,17 +69,37 @@ pub fn start(app: &Rc<App>) {
                     None => (id.clone(), crate::apps::pretty(&id)),
                 };
                 LOG.with(|l| log::add(&mut l.borrow_mut(), &log::today(), &key, &name, glib::DateTime::now_local().map(|d| d.hour() as usize).unwrap_or(0), secs));
-                dirty.set(true);
+                UNSAVED.set(true);
                 crate::deskcards::screentime_changed();
             }
         }
         ticks.set(ticks.get() + 1);
-        if dirty.get() && ticks.get() % SAVE == 0 {
-            if let Err(e) = LOG.with(|l| log::write(&l.borrow())) {
-                eprintln!("digit: screen time: {e}");
-            }
-            dirty.set(false);
+        if UNSAVED.get() && ticks.get() % SAVE == 0 {
+            save(false);
         }
         glib::ControlFlow::Continue
     });
+}
+
+/// As the shell quits: what was counted since the last write is written.
+pub fn flush() {
+    if UNSAVED.get() {
+        save(true);
+    }
+}
+
+/// Writes the log, on a worker thread unless `now`, so a slow disk never holds up a frame.
+fn save(now: bool) {
+    UNSAVED.set(false);
+    let bytes = LOG.with(|l| log::encode(&l.borrow()));
+    let done = |r: std::io::Result<()>| {
+        if let Err(e) = r {
+            eprintln!("digit: screen time: {e}");
+        }
+    };
+    if now {
+        done(kit::atomic::write_now(&log::file(), &bytes));
+    } else {
+        kit::atomic::write_behind(log::file(), bytes, done);
+    }
 }
