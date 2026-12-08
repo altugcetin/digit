@@ -17,8 +17,13 @@ pub(crate) const RINGS: [(&str, &str); 4] = [("memory", "CPU"), ("memory_alt", "
 /// The spans to choose from, the longer one last: whether it's the hour, and its label.
 pub(crate) const SPANS: [(bool, &str); 2] = [(false, "10 min"), (true, "1 hour")];
 
-/// A chart as last made: for which ring and span, from which change of the history.
-type Made = ((usize, bool, u64), Rc<View>);
+/// A chart as last made: for which ring and span, from which change of the history, and in
+/// which few seconds of the clock.
+type Made = ((usize, bool, u64, i64), Rc<View>);
+
+/// Seconds a chart stands for at most: while the readings pause, it still moves on with the
+/// clock, its gap growing at the right.
+const FRESH: f64 = 5.0;
 
 thread_local! {
     /// The last few charts made, so each frame doesn't make them again; Control Center and the
@@ -27,9 +32,9 @@ thread_local! {
 }
 
 /// The chart of ring `kind` over the last hour or ten minutes, made again only once the history
-/// changed.
+/// changed or a few seconds went by.
 pub(crate) fn shown(kind: usize, hour: bool) -> Rc<View> {
-    let key = (kind, hour, crate::sysmon::version());
+    let key = (kind, hour, crate::sysmon::version(), (crate::sysmon::now() / FRESH) as i64);
     if let Some(v) = MADE.with(|m| m.borrow().iter().find(|(k, _)| *k == key).map(|(_, v)| v.clone())) {
         return v;
     }
@@ -37,7 +42,7 @@ pub(crate) fn shown(kind: usize, hour: bool) -> Rc<View> {
     let v = Rc::new(view(kind, &crate::sysmon::since(to - span(hour)), hour, to));
     MADE.with(|m| {
         let mut m = m.borrow_mut();
-        m.retain(|((k, h, ver), _)| *ver == key.2 && (*k, *h) != (kind, hour));
+        m.retain(|((k, h, ver, at), _)| (*ver, *at) == (key.2, key.3) && (*k, *h) != (kind, hour));
         m.push((key, v.clone()));
     });
     v
