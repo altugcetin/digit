@@ -147,6 +147,20 @@ fn fitted(size: Option<(i32, i32)>, room: (i32, i32)) -> (i32, i32) {
     (((w as f64 * k).round() as i32).max(160), ((h as f64 * k).round() as i32).max(120))
 }
 
+/// The pixel size `path`'s header gives, if it can be read within `wait`: the file may sit on a
+/// slow disk or a network mount, and the window doesn't wait longer. Late, the picture takes
+/// its shape once it's loaded.
+fn quick_size(path: std::path::PathBuf, wait: std::time::Duration) -> Option<(i32, i32)> {
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::Builder::new()
+        .name("digit-look-size".into())
+        .spawn(move || {
+            let _ = tx.send(gtk::gdk_pixbuf::Pixbuf::file_info(&path).map(|(_, w, h)| (w, h)));
+        })
+        .ok()?;
+    rx.recv_timeout(wait).ok().flatten()
+}
+
 fn show() {
     let root = gtk::Box::new(gtk::Orientation::Vertical, 0);
     root.add_css_class("look-backdrop");
@@ -282,7 +296,7 @@ pub fn update() {
         let pic = gtk::Picture::new();
         // As big as the picture shows, so no empty band runs beside or above it.
         let room = (maxw.min(900), maxh.min(640));
-        let (fw, fh) = fitted(file.path().and_then(gtk::gdk_pixbuf::Pixbuf::file_info).map(|(_, w, h)| (w, h)), room);
+        let (fw, fh) = fitted(file.path().and_then(|p| quick_size(p, std::time::Duration::from_millis(60))), room);
         pic.set_size_request(fw, fh);
         pic.set_content_fit(gtk::ContentFit::Contain);
         pic.set_overflow(gtk::Overflow::Hidden);
@@ -459,7 +473,18 @@ pub fn update() {
 
 #[cfg(test)]
 mod tests {
-    use super::fitted;
+    use super::{fitted, quick_size};
+
+    #[test]
+    fn a_picture_s_size_comes_from_its_header_or_not_at_all() {
+        let dir = std::env::temp_dir().join(format!("digit-look-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let png = dir.join("p.png");
+        gtk::gdk_pixbuf::Pixbuf::new(gtk::gdk_pixbuf::Colorspace::Rgb, false, 8, 30, 20).unwrap().savev(&png, "png", &[]).unwrap();
+        assert_eq!(quick_size(png, std::time::Duration::from_secs(5)), Some((30, 20)));
+        assert_eq!(quick_size(dir.join("missing.png"), std::time::Duration::from_secs(5)), None);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
 
     #[test]
     fn a_picture_shows_in_its_own_shape_and_never_blown_up() {
