@@ -1579,6 +1579,9 @@ impl Pane {
         glib::idle_add_local_full(glib::Priority::HIGH_IDLE, move || {
             let Some(p) = me.upgrade() else { return glib::ControlFlow::Break };
             p.changing.set(false);
+            if !p.dir.swapping() {
+                p.stack.set_can_target(true);
+            }
             // GTK keeps a view on the item at its top, which sorting moves along: a big folder
             // read in parts would end up at its bottom.
             if p.top.get() && p.sorted.n_items() > 0 {
@@ -1752,6 +1755,9 @@ impl Pane {
         self.filter.changed(gtk::FilterChange::LessStrict);
         self.typed.borrow_mut().0.clear();
         self.dir.set_file(Some(file));
+        // The folder left still shows a moment while this one is read: nothing in it takes a
+        // click meanwhile, which would open or drag what belongs to the folder before.
+        self.stack.set_can_target(!self.dir.swapping());
         *self.pending.borrow_mut() = from.parent().filter(|p| p.equal(file)).and_then(|_| from.basename()).and_then(|n| n.to_str().map(str::to_string));
         // Opened at its top, unless it's to show the folder just left.
         self.top.set(self.pending.borrow().is_none());
@@ -2486,6 +2492,30 @@ mod rename_tests {
             }
         }
         done()
+    }
+
+    #[test]
+    fn the_folder_left_takes_no_clicks_while_the_next_is_read() {
+        if !crate::alone("pane::rename_tests::the_folder_left_takes_no_clicks_while_the_next_is_read") || gtk::init().is_err() {
+            return;
+        }
+        let dir = std::env::temp_dir().join(format!("digit-go-{}", std::process::id()));
+        for (sub, n) in [("a", 2), ("b", 2)] {
+            std::fs::create_dir_all(dir.join(sub)).unwrap();
+            for i in 0..n {
+                std::fs::write(dir.join(sub).join(format!("{i}")), "x").unwrap();
+            }
+        }
+        let pane = Pane::new(&gio::File::for_path(dir.join("a")));
+        let win = gtk::Window::new();
+        win.set_child(Some(&pane.root));
+        win.present();
+        assert!(settle(3000, || pane.info_at(1).is_some()), "the first folder never listed");
+        pane.go(&gio::File::for_path(dir.join("b")), true);
+        assert!(!pane.stack.can_target(), "the folder left still takes clicks");
+        assert!(settle(3000, || pane.stack.can_target()), "the new folder never took clicks");
+        assert!(pane.info_at(0).and_then(|i| super::file_of(&i)).is_some_and(|f| f.parent().is_some_and(|p| p.equal(&gio::File::for_path(dir.join("b"))))));
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]
