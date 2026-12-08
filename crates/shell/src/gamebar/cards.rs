@@ -3,8 +3,7 @@ use crate::audio::{self, Mix};
 use crate::draw::{self, Face};
 use crate::feel::{self, faint};
 use crate::gsr::{self, Mode};
-use crate::sysmon::{Sampler, Stats};
-use gtk::{gdk, gsk, pango, prelude::*};
+use gtk::{gdk, pango, prelude::*};
 use kit::bluez;
 use kit::palette::{Palette, Rgb};
 use std::cell::RefCell;
@@ -22,8 +21,11 @@ const AIM_SWATCH: f64 = 44.0;
 const ART: f64 = 84.0;
 const MEDIA_TEXT: f64 = PAD + ART + 16.0;
 const MAX_ROWS: usize = 6;
-const GRAPH_H: f64 = 86.0;
-const HISTORY: usize = 60;
+const GRAPH_H: f64 = 96.0;
+/// The big value over the graph, and the average and peak beside it.
+const VALUE_H: f64 = 44.0;
+/// Seconds of the system's history the graph shows.
+const SPAN: f64 = 120.0;
 const AIM_COLORS: [Rgb; 3] = [Rgb::new(0.25, 1.0, 0.45), Rgb::new(1.0, 0.25, 0.3), Rgb::new(1.0, 1.0, 1.0)];
 
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -81,11 +83,7 @@ type AppFace = (String, Option<gdk::Paintable>);
 #[derive(Default)]
 pub struct Data {
     pub beat: u64,
-    pub sampler: Sampler,
-    pub stats: Stats,
-    pub nvidia: Option<f64>,
-    /// CPU, RAM, swap and GPU use, oldest first.
-    pub history: [Vec<f64>; 4],
+    /// The System ring Resources shows (see `syschart::RINGS`).
     pub res_tab: usize,
     pub mix_tab: usize,
     pub mix: Option<Mix>,
@@ -103,17 +101,6 @@ pub struct Data {
 }
 
 impl Data {
-    pub fn push(&mut self, stats: Stats) {
-        self.stats = stats;
-        let swap = if stats.swap_total > 0.0 { stats.swap_used / stats.swap_total } else { 0.0 };
-        for (h, v) in self.history.iter_mut().zip([stats.cpu, stats.mem, swap, stats.gpu.unwrap_or(0.0)]) {
-            h.push(v);
-            if h.len() > HISTORY {
-                h.remove(0);
-            }
-        }
-    }
-
     /// Row 0 is the device, the rest are app streams.
     pub fn channel(&self, row: usize) -> Option<audio::Channel> {
         let mix = self.mix.as_ref()?;
@@ -129,12 +116,12 @@ impl Data {
         }
     }
 
-    fn tabs(&self) -> Vec<&'static str> {
-        let mut t = vec!["CPU", "RAM", "Swap"];
-        if self.stats.gpu.is_some() {
-            t.push("GPU");
-        }
-        t
+    /// The rings Resources can show, by their place in `syschart::RINGS`, with their labels:
+    /// the GPU and the temperature when they can be read.
+    fn tabs(&self) -> Vec<(usize, &'static str)> {
+        let st = crate::sysmon::latest().unwrap_or_default();
+        let has = [true, true, st.gpu.is_some(), st.temp.is_some()];
+        crate::syschart::RINGS.iter().enumerate().filter(|(i, _)| has[*i]).map(|(i, (_, name))| (i, if i == 1 { "Memory" } else { *name })).collect()
     }
 }
 
@@ -170,7 +157,7 @@ pub fn height(st: &State, kind: Kind) -> f64 {
     let d = &st.data;
     match kind {
         Kind::Recorder => HEAD + 200.0,
-        Kind::Resources => HEAD + 2.0 + TAB_H + 14.0 + GRAPH_H + PAD,
+        Kind::Resources => HEAD + 2.0 + TAB_H + 14.0 + VALUE_H + GRAPH_H + PAD,
         Kind::Mixer => {
             let apps = d.mix.as_ref().map_or(0, |m| m.apps.len());
             let rows = mix_rows(d) as f64 * ROW + if apps == 0 { 40.0 } else { 0.0 };
@@ -240,7 +227,15 @@ pub fn items(st: &State, kind: Kind, w: f64) -> Vec<Item> {
             out.push(item(Hit::Rec(Rec::Folder), PAD, HEAD + 152.0, fw, PILL_H));
             out.push(item(Hit::Rec(Rec::Settings), PAD + fw + 8.0, HEAD + 152.0, PILL_H + 8.0, PILL_H));
         }
-        Kind::Resources => out = tab_items(st, &d.tabs(), Hit::ResTab),
+        Kind::Resources => {
+            let tabs = d.tabs();
+            let labels: Vec<&str> = tabs.iter().map(|(_, l)| *l).collect();
+            out = tab_items(st, &labels, Hit::ResTab);
+            // A tab is known by its ring, which stays put when the GPU's comes or goes.
+            for (it, (ring, _)) in out.iter_mut().zip(&tabs) {
+                it.hit = Hit::ResTab(*ring);
+            }
+        }
         Kind::Mixer => {
             out = tab_items(st, &["Output", "Input"], Hit::MixTab);
             let (sx, sw) = slider(w);
@@ -445,48 +440,70 @@ pub fn draw(st: &State, s: &gtk::Snapshot, kind: Kind, pal: &Palette, w: f64, h:
         }
         Kind::Resources => {
             let tabs = d.tabs();
-            let tab = d.res_tab.min(tabs.len() - 1);
-            ink.tabs(&items, &tabs, tab);
-            let st_ = d.stats;
-            let (value, sub) = match tab {
-                0 => (st_.cpu, st_.temp.map(|t| format!("{t:.0}°C")).unwrap_or_default()),
-                1 => (st_.mem, format!("{:.1} of {:.0} GB", st_.used, st_.total)),
-                2 if st_.swap_total > 0.0 => (st_.swap_used / st_.swap_total, format!("{:.1} of {:.0} GB", st_.swap_used, st_.swap_total)),
-                2 => (0.0, "No swap".to_string()),
-                _ => (st_.gpu.unwrap_or(0.0), String::new()),
-            };
+            let chosen = tabs.iter().position(|(ring, _)| *ring == d.res_tab).unwrap_or(0);
+            let ring = tabs[chosen].0;
+            let labels: Vec<&str> = tabs.iter().map(|(_, l)| *l).collect();
+            ink.tabs(&items, &labels, chosen);
+            let to = crate::sysmon::now();
+            let readings: Vec<_> = crate::sysmon::history(|h| h.iter().filter(|r| r.at >= to - SPAN - 10.0).copied().collect());
+            let latest = crate::sysmon::latest().unwrap_or_default();
+            let words = |s: &crate::sysmon::Stats| crate::syschart::words(ring, s);
+            let value = if crate::syschart::value(ring, &latest).is_some() { words(&latest) } else { "–".into() };
             let top = HEAD + 2.0 + TAB_H + 14.0;
-            ink.text(&format!("{:.0}%", value * 100.0), 30.0, Face::Number(620), pal.ink_main, PAD + 2.0, top + 24.0, 120.0, left);
-            ink.text(&sub, 12.0, Face::Number(500), pal.ink_meta, PAD + 2.0, top + 56.0, 120.0, left);
-            let (gx, gw) = (PAD + 128.0, w - 2.0 * PAD - 128.0);
-            // The graph takes whatever height the card was given.
-            let gh = (h - top - PAD).max(GRAPH_H);
-            let frame = draw::round(gx, top, gw, gh, 14.0 * st.app.round());
-            draw::fill(s, &frame, pal.ink_main.alpha(0.05));
-            let hist = &d.history[tab.min(3)];
-            if hist.len() >= 2 {
-                s.push_rounded_clip(&frame);
-                let step = gw / (HISTORY - 1) as f64;
-                let x0 = gx + gw - (hist.len() - 1) as f64 * step;
-                let at = |i: usize, v: f64| (x0 + i as f64 * step, top + gh - 6.0 - v.clamp(0.0, 1.0) * (gh - 14.0));
-                let line = gsk::PathBuilder::new();
-                let area = gsk::PathBuilder::new();
-                area.move_to(x0 as f32, (top + gh) as f32);
-                for (i, v) in hist.iter().enumerate() {
-                    let (x, y) = at(i, *v);
-                    if i == 0 {
-                        line.move_to(x as f32, y as f32);
-                    } else {
-                        line.line_to(x as f32, y as f32);
-                    }
-                    area.line_to(x as f32, y as f32);
+            let mid = top + VALUE_H / 2.0 - 4.0;
+            let vw = draw::width(&st.paint, &st.app.cfg, &value, 30.0, Face::Number(620)).ceil() + 4.0;
+            ink.text(&value, 30.0, Face::Number(620), pal.ink_main, PAD + 2.0, mid, vw, left);
+            // Beside it: the average and the peak over the graph's span (memory: of how much).
+            let shown: Vec<&crate::sysmon::Reading> = readings.iter().filter(|r| r.at >= to - SPAN && crate::syschart::value(ring, &r.stats).is_some()).collect();
+            let raw = |r: &crate::sysmon::Reading| match ring {
+                1 => r.stats.used,
+                3 => r.stats.temp.unwrap_or(0.0),
+                _ => crate::syschart::value(ring, &r.stats).unwrap_or(0.0),
+            };
+            if shown.len() >= 2 {
+                let mean = shown.iter().map(|r| raw(r)).sum::<f64>() / shown.len() as f64;
+                let peak = shown.iter().copied().max_by(|a, b| raw(a).total_cmp(&raw(b))).map(|r| r.stats).unwrap_or(latest);
+                let mut avg = latest;
+                match ring {
+                    0 => avg.cpu = mean,
+                    1 => avg.used = mean,
+                    2 => avg.gpu = Some(mean),
+                    _ => avg.temp = Some(mean),
                 }
-                area.line_to((gx + gw) as f32, (top + gh) as f32);
-                area.close();
-                s.append_fill(&area.to_path(), gsk::FillRule::Winding, &pal.accent.alpha(0.22).rgba());
-                s.append_stroke(&line.to_path(), &gsk::Stroke::new(2.0), &pal.accent.rgba());
-                s.pop();
+                let first = if ring == 1 { format!("of {:.0} GB", latest.total) } else { format!("Average {}", words(&avg)) };
+                let (rx, rw) = (PAD + vw + 12.0, w - 2.0 * PAD - vw - 12.0);
+                let right = pango::Alignment::Right;
+                ink.text(&first, 12.0, Face::Number(500), pal.ink_meta, rx, mid - 8.0, rw, right);
+                ink.text(&format!("Peak {}", words(&peak)), 12.0, Face::Number(500), pal.ink_meta, rx, mid + 9.0, rw, right);
             }
+            // The graph, the whole width, taking whatever height the card was given.
+            let (gx, gw, gy) = (PAD, w - 2.0 * PAD, top + VALUE_H);
+            let gh = (h - gy - PAD).max(GRAPH_H);
+            let frame = draw::round(gx, gy, gw, gh, 14.0 * st.app.round());
+            draw::fill(s, &frame, pal.ink_main.alpha(0.05));
+            s.push_rounded_clip(&frame);
+            // Room over the line at the top; the area under it runs down to the frame's edge.
+            let (py, ph) = (gy + 10.0, gh - 10.0);
+            s.append_color(&pal.ink_main.alpha(0.06).rgba(), &gtk::graphene::Rect::new(gx as f32, (py + ph / 2.0).round() as f32 - 0.5, gw as f32, 1.0));
+            let mut marks: Vec<crate::chart::Mark> = Vec::new();
+            for (i, r) in readings.iter().enumerate() {
+                let Some(v) = crate::syschart::value(ring, &r.stats) else {
+                    if let Some(m) = marks.last_mut() {
+                        m.end = true;
+                    }
+                    continue;
+                };
+                if let Some(m) = marks.last_mut().filter(|_| i > 0 && r.at - readings[i - 1].at > 60.0) {
+                    m.end = true;
+                }
+                marks.push(crate::chart::Mark { at: r.at, value: v, alt: false, end: r.end });
+            }
+            let x_at = |at: f64| gx + gw - (to - at) / SPAN * gw;
+            let y_at = |v: f64| py + ph * (1.0 - v.clamp(0.0, 1.0));
+            for run in marks.split_inclusive(|m| m.end) {
+                crate::chart::line(s, run, &x_at, &y_at, pal.accent, 0.22);
+            }
+            s.pop();
         }
         Kind::Mixer => {
             ink.tabs(&items, &["Output", "Input"], d.mix_tab);

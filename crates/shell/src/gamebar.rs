@@ -548,7 +548,9 @@ fn pulse(st: &Shared) {
         let Some(st) = weak.upgrade() else { return glib::ControlFlow::Break };
         let live = st.try_borrow().map(|s| s.window.is_visible() && (s.open || s.cards.iter().any(|c| c.open && c.pinned))).unwrap_or(true);
         if !live {
-            st.borrow_mut().pulsing = false;
+            let mut s = st.borrow_mut();
+            s.pulsing = false;
+            crate::sysmon::watch(&s.app, crate::sysmon::Watcher::GameBar, false);
             return glib::ControlFlow::Break;
         }
         tick(&st);
@@ -559,22 +561,8 @@ fn pulse(st: &Shared) {
 fn tick(st: &Shared) {
     let Ok(mut s) = st.try_borrow_mut() else { return };
     s.data.beat += 1;
-    if s.shown(Kind::Resources) {
-        let mut stats = s.data.sampler.sample();
-        if stats.gpu.is_none() {
-            stats.gpu = s.data.nvidia;
-        }
-        s.data.push(stats);
-        if s.data.beat % 2 == 0 && s.data.sampler.wants_nvidia() {
-            let weak = Rc::downgrade(st);
-            glib::spawn_future_local(async move {
-                let gpu = crate::sysmon::nvidia().await;
-                if let Some(st) = weak.upgrade() {
-                    st.borrow_mut().data.nvidia = gpu;
-                }
-            });
-        }
-    }
+    // Resources draws from the system's history, which comes every two seconds while it shows.
+    crate::sysmon::watch(&s.app, crate::sysmon::Watcher::GameBar, s.shown(Kind::Resources));
     let beat = s.data.beat;
     s.paint.queue_draw();
     drop(s);

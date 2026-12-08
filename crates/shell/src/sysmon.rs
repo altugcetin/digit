@@ -1,7 +1,7 @@
 //! The system's load: CPU, memory, GPU and temperature, read from the kernel (and NVIDIA's
 //! library). Besides the readings the panels take while they show them, the shell keeps the
 //! last hour of readings for the system history and the panels that show the load: every five
-//! seconds, every fifteen on battery, every two while Control Center shows them,
+//! seconds, every fifteen on battery, every two while Control Center or the Game Bar shows them,
 //! and none in Power Saver or while nobody is at the computer (but for the desktop's System
 //! widget, every fifteen in Power Saver). A GPU that has powered down is never woken to be read.
 
@@ -217,6 +217,7 @@ thread_local! {
 #[derive(Clone, Copy)]
 pub enum Watcher {
     Control = 1,
+    GameBar = 2,
 }
 
 /// Seconds between readings: often while they show, none while nobody is at the computer, in
@@ -238,8 +239,8 @@ pub fn start(app: &Rc<App>) {
     schedule(&Rc::downgrade(app), Duration::ZERO);
 }
 
-/// Control Center opened or closed: while it's open, a reading comes every two seconds, the
-/// first one now.
+/// Control Center or the Game Bar opened or closed: while one is open, a reading comes every
+/// two seconds, the first one now.
 pub fn watch(app: &Rc<App>, who: Watcher, on: bool) {
     let was = WATCHING.get();
     let now = if on { was | who as u8 } else { was & !(who as u8) };
