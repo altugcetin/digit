@@ -173,7 +173,7 @@ async fn handle(app: &Rc<App>, words: &[String]) -> String {
                 "unplugged" => Peek::Device { name: "AirPods Pro".into(), icon: "headphones", battery: None, on: false },
                 // An optional name tries long ones: demo output GA104 High Definition Audio Controller
                 "output" => Peek::Output { name: Some(words[2..].join(" ")).filter(|n| !n.is_empty()).unwrap_or_else(|| "AirPods Pro".into()).chars().take(64).collect(), icon: "headphones" },
-                "dnd" => Peek::Mode { icon: "do_not_disturb_on", label: "Do not disturb", on: true },
+                "dnd" => Peek::Mode { icon: "bedtime", label: "Do not disturb", on: true },
                 "recording" => Peek::Privacy { light: crate::privacy::Light::Record, who: "Started".into() },
                 "keyboard" => Peek::Osd { icon: "keyboard", text: "Turkish".into(), level: None },
                 "brightness" => Peek::Osd { icon: "light_mode", text: "Brightness".into(), level: Some(0.6) },
@@ -261,7 +261,7 @@ async fn handle(app: &Rc<App>, words: &[String]) -> String {
                 "night" => {
                     let on = crate::night::active(app);
                     crate::night::force(app, !on);
-                    app.request(Peek::Mode { icon: "nightlight", label: "Night Light", on: !on });
+                    app.request(Peek::Mode { icon: "light_mode", label: "Night Light", on: !on });
                     "ok".into()
                 }
                 _ if crate::media::Command::from_key(action).is_some() => crate::media::key(app, action).into(),
@@ -331,11 +331,11 @@ async fn handle(app: &Rc<App>, words: &[String]) -> String {
             match verb {
                 "dnd" => {
                     app.set_dnd(want);
-                    app.request(Peek::Mode { icon: "do_not_disturb_on", label: "Do not disturb", on: want });
+                    app.request(Peek::Mode { icon: "bedtime", label: "Do not disturb", on: want });
                 }
                 "night" => {
                     crate::night::force(app, want);
-                    app.request(Peek::Mode { icon: "nightlight", label: "Night Light", on: want });
+                    app.request(Peek::Mode { icon: "light_mode", label: "Night Light", on: want });
                 }
                 _ => {
                     crate::awake::set(app, want);

@@ -8,7 +8,7 @@ pub fn hue(name: &str) -> &'static str {
         "palette" | "style" | "interests" => "pink",
         "developer_board" | "dark_mode" => "indigo",
         "memory_alt" | "photo_size_select_small" | "zoom_in" => "teal",
-        "deployed_code" | "touch_app" => "orange",
+        "deployed_code" | "touch_app" | "light_mode" => "orange",
         "bolt" => "yellow",
         "error" | "notifications" => "red",
         "hard_drive" | "terminal" | "info" | "north_west" => "gray",

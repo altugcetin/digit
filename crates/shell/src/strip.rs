@@ -633,7 +633,7 @@ impl Strip {
         }
         let mut glyphs: Vec<(Mark, Option<String>)> = Vec::with_capacity(7);
         if app.dnd.get() {
-            glyphs.push((Mark::Glyph("do_not_disturb_on"), None));
+            glyphs.push((Mark::Glyph("bedtime"), None));
         }
         match app.link.get() {
             Some(kit::nm::Link::Wifi(strength)) => glyphs.push((Mark::Wifi(wifi_arcs(strength)), None)),

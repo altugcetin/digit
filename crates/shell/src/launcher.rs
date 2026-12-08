@@ -233,7 +233,7 @@ const POWER: [(&str, &str, &str, &str); 6] = [
     ("session", "Restart…", "restart_alt", "restart reboot"),
     ("session", "Shut Down…", "power_settings_new", "shut down shutdown power off poweroff"),
     ("session", "Log Out…", "logout", "log out logout sign out exit quit session"),
-    ("night", "Night Light", "nightlight", "night light shift warm blue light"),
+    ("night", "Night Light", "light_mode", "night light shift warm blue light"),
 ];
 
 enum Look {

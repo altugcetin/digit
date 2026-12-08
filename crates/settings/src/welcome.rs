@@ -231,9 +231,9 @@ fn step(index: usize, t: &toml::Table) -> gtk::Widget {
             page.append(&card);
         }
         5 => {
-            page.append(&header("nightlight", "Comfort and safety", "Gentle on your eyes in the evening, locked when you step away."));
+            page.append(&header("light_mode", "Comfort and safety", "Gentle on your eyes in the evening, locked when you step away."));
             let card = ui::card();
-            choice(&card, "nightlight", "Night Light", "Warmer colors in the evening", "night_light", &[("off", "Off"), ("sunset", "Sunset to sunrise"), ("schedule", "20:00 to 07:00"), ("always", "Always on")], &prefs::get_str(t, "night_light", "off"));
+            choice(&card, "light_mode", "Night Light", "Warmer colors in the evening", "night_light", &[("off", "Off"), ("sunset", "Sunset to sunrise"), ("schedule", "20:00 to 07:00"), ("always", "Always on")], &prefs::get_str(t, "night_light", "off"));
             slider(&card, "lock_clock", "Lock after idle", "Minutes. 0 never locks on its own", "idle_lock", (0.0, 60.0, 1.0), prefs::get_f64(t, "idle_lock", 0.0), 0.0, 0);
             slider(&card, "monitor", "Turn off displays", "Minutes without input", "idle_off", (0.0, 60.0, 1.0), prefs::get_f64(t, "idle_off", 10.0), 10.0, 0);
             crate::desktop::toggle(&card, "lock", "Lock before sleep", "Waking up asks for your password", "lock_on_sleep", prefs::get_bool(t, "lock_on_sleep", true));

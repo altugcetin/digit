@@ -849,7 +849,7 @@ impl Control {
         match self.hit(x, y) {
             Some(Hit::Tile(Tile::Quiet)) => {
                 app.set_dnd(!app.dnd.get());
-                app.request(crate::app::Peek::Mode { icon: "do_not_disturb_on", label: "Do not disturb", on: app.dnd.get() });
+                app.request(crate::app::Peek::Mode { icon: "bedtime", label: "Do not disturb", on: app.dnd.get() });
                 self.0.borrow().canvas.queue_draw();
             }
             Some(Hit::Tile(Tile::Awake)) => {
@@ -861,7 +861,7 @@ impl Control {
             Some(Hit::Tile(Tile::Night)) => {
                 let on = crate::night::active(&app);
                 crate::night::force(&app, !on);
-                app.request(crate::app::Peek::Mode { icon: "nightlight", label: "Night Light", on: !on });
+                app.request(crate::app::Peek::Mode { icon: "light_mode", label: "Night Light", on: !on });
                 self.0.borrow().canvas.queue_draw();
             }
             Some(Hit::Tile(Tile::Keyboard)) => self.press_kbd(),
@@ -1173,7 +1173,7 @@ impl State {
             }
             Tile::Quiet => {
                 let on = self.app.dnd.get();
-                ("do_not_disturb_on", "Do not disturb".into(), if on { "On".into() } else { "Off".into() }, on)
+                ("bedtime", "Do not disturb".into(), if on { "On".into() } else { "Off".into() }, on)
             }
             Tile::Awake => {
                 let on = self.app.awake.borrow().as_ref().is_some_and(|a| a.on());
@@ -1190,7 +1190,7 @@ impl State {
                     (false, "sunset") => "From sunset".to_string(),
                     _ => "Off".to_string(),
                 };
-                ("nightlight", "Night Light".into(), state, on)
+                ("light_mode", "Night Light".into(), state, on)
             }
             Tile::Keyboard => {
                 let (state, on) = self.kbd.as_ref().map_or(("Off".into(), false), |k| (k.label(), k.level > 0));

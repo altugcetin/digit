@@ -306,7 +306,7 @@ impl View {
             Head::Peek(Peek::Mode { icon, label, on }) => {
                 let (glyph, tint) = match *label {
                     "Do not disturb" => ("bedtime", PURPLE),
-                    "Night Light" => ("nightlight", ORANGE),
+                    "Night Light" => ("light_mode", ORANGE),
                     "Keep awake" => ("coffee", ORANGE),
                     _ => (*icon, pal.accent),
                 };
