@@ -496,6 +496,10 @@ fn finish(generation: u64) {
     if let Some(id) = st.clock {
         id.remove();
     }
+    // Unlocked: the system's readings, paused while locked, go on at once.
+    if let Some(app) = st.app.upgrade() {
+        crate::sysmon::wake(&app);
+    }
     if matches!(st.mode, Mode::Preview) {
         for f in st.faces {
             f.window.destroy();

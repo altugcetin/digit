@@ -176,6 +176,8 @@ fn show(app: &Rc<App>, now: Power) {
     if let Some(c) = app.control.borrow().clone() {
         c.changed();
     }
+    // Out of Power Saver, the readings paused in it go on at once.
+    crate::sysmon::wake(app);
 }
 
 /// Draws lighter in Power Saver when that's wanted.

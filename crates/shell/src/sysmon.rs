@@ -217,6 +217,8 @@ thread_local! {
     static VERSION: Cell<u64> = const { Cell::new(0) };
     /// The history changed since it was last written.
     static UNSAVED: Cell<bool> = const { Cell::new(false) };
+    /// The readings are paused, looking again only every [`RECHECK`].
+    static PAUSED: Cell<bool> = const { Cell::new(false) };
 }
 
 /// Seconds between writes of the history, while it changes.
@@ -349,10 +351,18 @@ pub fn desk(app: &Rc<App>, on: bool) {
     }
 }
 
-/// The last reading, if it's recent.
+/// The last reading, however long ago: while the readings pause, what was last read shows on
+/// rather than nothing.
 pub fn latest() -> Option<Stats> {
-    let now = now();
-    HISTORY.with(|h| h.borrow().back().filter(|r| now - r.at < 60.0).map(|r| r.stats))
+    HISTORY.with(|h| h.borrow().back().map(|r| r.stats))
+}
+
+/// Something that paused the readings may have ended (someone is back, the screen unlocked,
+/// Power Saver went off): look again now rather than at the next [`RECHECK`].
+pub fn wake(app: &Rc<App>) {
+    if PAUSED.get() {
+        schedule(&Rc::downgrade(app), Duration::ZERO);
+    }
 }
 
 /// The readings from `from` (Unix seconds) on, and the one just before, which a line starts
@@ -404,6 +414,7 @@ async fn tick(weak: Weak<App>) {
         pace(watching, DESK.get(), app.prefs.borrow().system_history, crate::idle::away(), power.saving(), power.on_battery())
     };
     drop(app);
+    PAUSED.set(pace.is_none());
     let next = match pace {
         None => {
             HISTORY.with(|h| {

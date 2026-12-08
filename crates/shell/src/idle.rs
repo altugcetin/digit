@@ -194,7 +194,12 @@ fn act(app: &Rc<App>, step: Step, idled: bool) {
                 let _ = m.call_method("Suspend", &(false,)).await;
             });
         }
-        (Step::Away, idled) => AWAY_NOW.with(|a| a.set(idled)),
+        (Step::Away, idled) => {
+            AWAY_NOW.with(|a| a.set(idled));
+            if !idled {
+                crate::sysmon::wake(app);
+            }
+        }
         (Step::Keys, idled) => crate::brightness::keys_idle(idled),
         (Step::Off, false) => {
             let was_off = IDLE.with(|i| i.borrow_mut().as_mut().map(|s| std::mem::replace(&mut s.off, false)).unwrap_or(false));
