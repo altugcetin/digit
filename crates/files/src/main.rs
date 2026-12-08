@@ -1530,12 +1530,17 @@ fn rounded(css: &str, k: f64) -> String {
     while let Some(at) = rest.find(KEY) {
         let (before, after) = rest.split_at(at + KEY.len());
         out.push_str(before);
-        let digits = after.find(|c: char| !(c.is_ascii_digit() || c == '.')).unwrap_or(after.len());
-        match after[..digits].parse::<f64>() {
-            Ok(px) if after[digits..].starts_with("px") && px < 99.0 => out.push_str(&format!("{:.1}", px * k)),
-            _ => out.push_str(&after[..digits]),
-        }
-        rest = &after[digits..];
+        // Every corner the rule gives (`10px 10px 0 0` has four), up to its end.
+        let end = after.find([';', '}']).unwrap_or(after.len());
+        let value: Vec<String> = after[..end]
+            .split(' ')
+            .map(|v| match v.strip_suffix("px").and_then(|n| n.parse::<f64>().ok()) {
+                Some(px) if px < 99.0 => format!("{:.1}px", px * k),
+                _ => v.to_string(),
+            })
+            .collect();
+        out.push_str(&value.join(" "));
+        rest = &after[end..];
     }
     out.push_str(rest);
     out
@@ -1941,6 +1946,8 @@ mod rounded_tests {
         let css = ".pane { border-radius: 16px; } .toast { border-radius: 999px; } .x { border-radius: 7px; margin: 2px; }";
         assert_eq!(rounded(css, 0.5), ".pane { border-radius: 8.0px; } .toast { border-radius: 999px; } .x { border-radius: 3.5px; margin: 2px; }");
         assert_eq!(rounded(css, 1.0), ".pane { border-radius: 16.0px; } .toast { border-radius: 999px; } .x { border-radius: 7.0px; margin: 2px; }");
+        // Each corner of a rule that gives several.
+        assert_eq!(rounded(".tab { border-radius: 10px 10px 0 0 }", 0.5), ".tab { border-radius: 5.0px 5.0px 0 0 }");
     }
 }
 
