@@ -267,9 +267,12 @@ pub fn column(dir: &gio::File, start: Start, (filter, order): (&gtk::CustomFilte
     let scroll = framed(&scroll, width, Some(fits), done);
     // The way down is picked out as soon as the folder lists it, and again when it changes.
     let mark = Rc::new(RefCell::new(mark));
+    // Held weakly: this runs from the model's own signal, and holding the model (or the
+    // selection over it) here would keep the whole column alive after it closes.
     let place: Rc<dyn Fn()> = {
-        let (weak, s, m, mark) = (view.downgrade(), sel.clone(), sorted.clone(), mark.clone());
+        let (weak, s, m, mark) = (view.downgrade(), sel.downgrade(), sorted.downgrade(), mark.clone());
         Rc::new(move || {
+            let (Some(s), Some(m)) = (s.upgrade(), m.upgrade()) else { return };
             let want = mark.borrow().clone();
             let pos = match want {
                 Some(want) => match (0..m.n_items()).find(|&i| m.item(i).and_downcast::<gio::FileInfo>().and_then(|i| crate::pane::file_of(&i)).is_some_and(|f| f.equal(&want))) {
@@ -383,6 +386,24 @@ pub fn way_down(at: &gio::File, root: Option<&gio::File>) -> Vec<(gio::File, gio
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_closed_column_lets_go_of_its_folder() {
+        if !crate::alone("columns::tests::a_closed_column_lets_go_of_its_folder") || gtk::init().is_err() {
+            return;
+        }
+        let dir = std::env::temp_dir().join(format!("digit-column-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("a"), "x").unwrap();
+        let (filter, order) = (gtk::CustomFilter::new(|_| true), gtk::MultiSorter::new());
+        let col = column(&gio::File::for_path(&dir), Start { mark: None, seed: None }, (&filter, &order), Rc::new(Cell::new(22)), 200, |_| {}, |_| {});
+        let store = kit::tag::get::<Rc<crate::listing::Listing>>(&col, "digit-listing").map(|l| l.model().downgrade()).expect("the column's listing");
+        drop(col);
+        let ctx = glib::MainContext::default();
+        while ctx.iteration(false) {}
+        assert!(store.upgrade().is_none(), "the folder's listing outlived its column");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
 
     #[test]
     fn columns_start_at_the_place_opened_then_home_then_the_root() {
