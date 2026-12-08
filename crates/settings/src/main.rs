@@ -570,6 +570,11 @@ fn window(app: &gtk::Application) -> gtk::ApplicationWindow {
 }
 
 fn present(app: &gtk::Application, page: Option<&str>) {
+    // "widget:system", from a right click on the desktop: that widget's settings.
+    if let Some(id) = page.and_then(|p| p.strip_prefix("widget:")) {
+        open_widget(app, id);
+        return;
+    }
     if page == Some("welcome") {
         if let Some(display) = gtk::gdk::Display::default() {
             if SHELL.with(|s| s.borrow().is_none()) {
@@ -603,6 +608,51 @@ fn present(app: &gtk::Application, page: Option<&str>) {
         }
         None => show(page.unwrap_or("overview")),
     }
+    window.present();
+}
+
+/// Widget `id`'s settings: over Settings when it's open, else on their own, a sheet over the
+/// dimmed screen that closes with Escape, its close button or a click beside it.
+fn open_widget(app: &gtk::Application, id: &str) {
+    let group = desktop::widget_actions();
+    if let Some(window) = SHELL.with(|s| s.borrow().as_ref().map(|s| s.window.clone())) {
+        window.present();
+        desktop::open_widget_sheet(window.upcast_ref(), id, &group);
+        return;
+    }
+    let Some((sheet, close)) = desktop::widget_sheet(id, &group) else { return };
+    if let Some(display) = gtk::gdk::Display::default() {
+        kit::style::live_with(&display, style::css, refresh_brand);
+    }
+    use gtk4_layer_shell::{Edge, KeyboardMode, Layer, LayerShell};
+    let window = gtk::ApplicationWindow::new(app);
+    window.set_title(Some("Widget settings"));
+    window.add_css_class("digit-dialog");
+    window.init_layer_shell();
+    window.set_namespace(Some("digit-settings"));
+    window.set_layer(Layer::Overlay);
+    window.set_keyboard_mode(KeyboardMode::Exclusive);
+    for edge in [Edge::Top, Edge::Bottom, Edge::Left, Edge::Right] {
+        window.set_anchor(edge, true);
+    }
+    window.set_exclusive_zone(-1);
+    let (layer, backdrop) = kit::ui::overlay_card(&sheet);
+    window.set_child(Some(&layer));
+    ui::overlay_handling(window.upcast_ref(), &backdrop, &sheet, None);
+    let w = window.downgrade();
+    close.connect_clicked(move |_| {
+        if let Some(w) = w.upgrade() { w.close(); }
+    });
+    let keys = gtk::EventControllerKey::new();
+    let w = window.downgrade();
+    keys.connect_key_pressed(move |_, key, _, _| {
+        if key != gtk::gdk::Key::Escape {
+            return glib::Propagation::Proceed;
+        }
+        if let Some(w) = w.upgrade() { w.close(); }
+        glib::Propagation::Stop
+    });
+    window.add_controller(keys);
     window.present();
 }
 

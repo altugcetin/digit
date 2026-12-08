@@ -366,6 +366,9 @@ window.digit-dialog, window.digit-dialog.background {{ background: transparent; 
 .sheet-backdrop {{ background: rgba(0,0,0,0.42); }}
 .overlay-backdrop {{ background: rgba(0,0,0,0.5); }}
 .overlay-card {{ background: @d_base; color: {main}; font-family: "Readex Pro", sans-serif; border-radius: var(--r-dialog); box-shadow: 0 24px 60px rgba(0,0,0,0.55), 0 0 0 1px alpha({main}, 0.07); }}
+/* A widget's settings: the same sheet over Settings or alone over the desktop, lifted by its
+   shadow, no edge drawn around it. */
+.dialog.widget-sheet {{ background: @d_base; color: {main}; box-shadow: 0 24px 60px rgba(0,0,0,0.55); }}
 .side {{ background: @d_base; padding: 16px 12px; }}
 .controls {{ margin: 10px 12px 0 0; }}
 button.ctl {{ background: transparent; border: none; box-shadow: none; outline: none; border-radius: 999px; min-width: 32px; min-height: 32px; padding: 0; color: {meta}; }}

@@ -150,59 +150,77 @@ fn ask_card(title: &str, detail: &str, cancel: &str, action: &str, kind: &str) -
     (content, no, go)
 }
 
+/// Shows `content` over `parent`'s own content, in its sheet layer (see [`overlay_card`]), as
+/// every dialog of a layer-shell surface comes: over a dimmed backdrop, settling in. Escape
+/// closes it, and so does a click beside it when `beside` says so. Gives back what closes it;
+/// nothing when `parent` has no sheet layer.
+pub fn sheet(parent: &gtk::Window, content: &gtk::Box, beside: bool) -> Option<std::rc::Rc<dyn Fn()>> {
+    let layer = parent.child().and_downcast::<gtk::Overlay>().filter(|o| o.widget_name() == SHEET_LAYER)?;
+    let content = content.clone();
+    let root = gtk::Box::new(gtk::Orientation::Vertical, 0);
+    root.add_css_class("sheet-backdrop");
+    root.set_hexpand(true);
+    root.set_vexpand(true);
+    content.set_halign(gtk::Align::Center);
+    content.set_valign(gtk::Align::Center);
+    content.set_vexpand(true);
+    root.append(&content);
+    root.set_opacity(0.0);
+    layer.add_overlay(&root);
+    settle(&root, &content, 0, true, || {});
+    let closing = std::rc::Rc::new(std::cell::Cell::new(false));
+    let close: std::rc::Rc<dyn Fn()> = {
+        let (root, content, layer) = (root.downgrade(), content.downgrade(), layer.downgrade());
+        std::rc::Rc::new(move || {
+            if closing.replace(true) {
+                return;
+            }
+            let (Some(root), Some(content)) = (root.upgrade(), content.upgrade()) else { return };
+            let (layer, gone) = (layer.clone(), root.downgrade());
+            settle(&root, &content, 0, false, move || {
+                if let (Some(layer), Some(gone)) = (layer.upgrade(), gone.upgrade()) {
+                    layer.remove_overlay(&gone);
+                }
+            });
+        })
+    };
+    let keys = gtk::EventControllerKey::new();
+    let c = close.clone();
+    keys.connect_key_pressed(move |_, key, _, _| {
+        if key == gtk::gdk::Key::Escape {
+            c();
+            return gtk::glib::Propagation::Stop;
+        }
+        gtk::glib::Propagation::Proceed
+    });
+    root.add_controller(keys);
+    if beside {
+        let click = gtk::GestureClick::new();
+        let (c, card) = (close.clone(), content.downgrade());
+        click.connect_released(move |g, _, x, y| {
+            let (Some(card), Some(root)) = (card.upgrade(), g.widget()) else { return };
+            if card.compute_bounds(&root).is_some_and(|b| !b.contains_point(&gtk::graphene::Point::new(x as f32, y as f32))) {
+                c();
+            }
+        });
+        root.add_controller(click);
+    }
+    Some(close)
+}
+
 pub fn ask(parent: Option<&gtk::Window>, title: &str, detail: &str, cancel: &str, action: &str, kind: &str, ok: impl FnOnce() + 'static) {
     let (content, no, go) = ask_card(title, detail, cancel, action, kind);
-    if let Some(layer) = parent.and_then(|p| p.child()).and_downcast::<gtk::Overlay>().filter(|o| o.widget_name() == SHEET_LAYER) {
-        let root = gtk::Box::new(gtk::Orientation::Vertical, 0);
-        root.add_css_class("sheet-backdrop");
-        root.set_hexpand(true);
-        root.set_vexpand(true);
-        content.set_halign(gtk::Align::Center);
-        content.set_valign(gtk::Align::Center);
-        content.set_vexpand(true);
-        root.append(&content);
-        root.set_opacity(0.0);
-        layer.add_overlay(&root);
-        settle(&root, &content, 0, true, || {});
-        let closing = std::rc::Rc::new(std::cell::Cell::new(false));
+    if let Some(close) = parent.and_then(|p| sheet(p, &content, false)) {
         let ok = std::rc::Rc::new(std::cell::RefCell::new(Some(ok)));
-        let close: std::rc::Rc<dyn Fn()> = {
-            let (root, content, layer) = (root.downgrade(), content.downgrade(), layer.downgrade());
-            let ok = ok.clone();
-            std::rc::Rc::new(move || {
-                if closing.replace(true) {
-                    return;
-                }
-                let discarded = ok.borrow_mut().take();
-                drop(discarded);
-                let (Some(root), Some(content)) = (root.upgrade(), content.upgrade()) else { return };
-                let (layer, gone) = (layer.clone(), root.downgrade());
-                settle(&root, &content, 0, false, move || {
-                    if let (Some(layer), Some(gone)) = (layer.upgrade(), gone.upgrade()) {
-                        layer.remove_overlay(&gone);
-                    }
-                });
-            })
-        };
         let c = close.clone();
         no.connect_clicked(move |_| c());
-        let c = close.clone();
         go.connect_clicked(move |_| {
             let confirmed = ok.borrow_mut().take();
-            c();
+            close();
             if let Some(f) = confirmed {
                 f();
             }
         });
-        let keys = gtk::EventControllerKey::new();
-        keys.connect_key_pressed(move |_, key, _, _| {
-            if key == gtk::gdk::Key::Escape {
-                close();
-                return gtk::glib::Propagation::Stop;
-            }
-            gtk::glib::Propagation::Proceed
-        });
-        root.add_controller(keys);
         no.grab_focus();
         return;
     }

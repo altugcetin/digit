@@ -664,7 +664,7 @@ pub fn sections(page: &str) -> &'static [Section] {
         "appearance" => &[shell_look, app_look, roundness, window_buttons, app_themes, effects],
         "dock" => &[dock],
         "notch" => &[notch, menu_bar, workspaces],
-        "desktop" => &[crate::wallpaper::section_for, desktop, screen_edges, widgets_advanced],
+        "desktop" => &[crate::wallpaper::section_for, desktop, screen_edges],
         "spotlight" => &[search, scopes, clipboard],
         "compositor" => &[session],
         "displays" => &[night_light],
@@ -1427,12 +1427,152 @@ fn screen_edges(body: &gtk::Box, t: &toml::Table) {
     toggle(&edge, "fullscreen", "Over fullscreen apps", "Let the dock edge and screen corners open panels while an app or game is fullscreen. Spotlight always opens", "fullscreen_edges", prefs::get_bool(&t, "fullscreen_edges", false));
 }
 
-/// Whether each widget's menu on the screens also has its color, font and background color.
-const WIDGETS_ADVANCED: &str = "desktop_widgets_advanced";
+/// The glyph of a widget's option row.
+fn option_glyph(key: &str) -> &'static str {
+    match key {
+        "desktop_clock_date" => "calendar_today",
+        "desktop_clock_weather" => "partly_cloudy_day",
+        "desktop_battery_levels" => "percent",
+        "desktop_media_controls" => "play_pause",
+        "desktop_system_cpu" => "memory",
+        "desktop_system_memory" => "memory_alt",
+        "desktop_system_gpu" => "developer_board",
+        "desktop_system_temp" => "device_thermostat",
+        _ => "check_box",
+    }
+}
 
-fn widgets_advanced(body: &gtk::Box, t: &toml::Table) {
-    let card = section(body, "Advanced");
-    toggle(&card, "tune", "Show advanced widget settings", "Color, font and background color in each widget's menu on the screens above", WIDGETS_ADVANCED, prefs::get_bool(t, WIDGETS_ADVANCED, false));
+/// The System widget's rings: one of them always stays on.
+const RINGS: [&str; 4] = ["desktop_system_cpu", "desktop_system_memory", "desktop_system_gpu", "desktop_system_temp"];
+
+/// A desktop widget's settings, as a sheet: what it shows, its background, and (folded away)
+/// its color, font and background color. Each control works through `group`'s actions (see
+/// `DeskWidgets::new`), as the screens' maps do, so both always agree. Gives back the sheet
+/// and its close button; nothing for a widget that isn't known.
+pub(crate) fn widget_sheet(id: &str, group: &gio::SimpleActionGroup) -> Option<(gtk::Box, gtk::Button)> {
+    let wd = WIDGETS.iter().find(|w| w.id == id)?;
+    let t = prefs::read();
+    let sheet = gtk::Box::new(gtk::Orientation::Vertical, 10);
+    sheet.add_css_class("dialog");
+    sheet.add_css_class("widget-sheet");
+    sheet.set_size_request(460, -1);
+    sheet.insert_action_group("desk", Some(group));
+    let head = gtk::Box::new(gtk::Orientation::Horizontal, 10);
+    let title = ui::text(wd.name, "name");
+    title.add_css_class("dialog-title");
+    title.set_hexpand(true);
+    title.set_xalign(0.0);
+    head.append(&title);
+    let close = gtk::Button::new();
+    close.set_child(Some(&ui::sym("close")));
+    close.add_css_class("ctl");
+    close.set_valign(gtk::Align::Center);
+    close.set_tooltip_text(Some("Close"));
+    head.append(&close);
+    sheet.append(&head);
+    let switch_for = |key: &str| {
+        let sw = gtk::Switch::new();
+        sw.set_valign(gtk::Align::Center);
+        sw.set_action_name(Some(&format!("desk.{}", option_action(key))));
+        sw
+    };
+    // What it shows.
+    let shows: Vec<_> = wd.options.iter().filter(|o| !o.0.ends_with("_bg")).collect();
+    if !shows.is_empty() {
+        sheet.append(&ui::heading("Shows"));
+        let card = ui::card();
+        let mut rings = Vec::new();
+        for &&(key, name, _) in &shows {
+            let (row, end) = ui::row(Some(option_glyph(key)), name, "");
+            let sw = switch_for(key);
+            end.append(&sw);
+            card.append(&row);
+            if RINGS.contains(&key) {
+                rings.push(sw);
+            }
+        }
+        // The last ring on can't be turned off: the widget would show nothing.
+        if !rings.is_empty() {
+            let rings = Rc::new(rings);
+            let guard = {
+                let rings = rings.clone();
+                move || {
+                    let on = rings.iter().filter(|s| s.is_active()).count();
+                    for s in rings.iter() {
+                        s.set_sensitive(!(on <= 1 && s.is_active()));
+                    }
+                }
+            };
+            guard();
+            let guard = Rc::new(guard);
+            for s in rings.iter() {
+                let g = guard.clone();
+                s.connect_active_notify(move |_| g());
+            }
+        }
+        sheet.append(&card);
+    }
+    // How it looks.
+    sheet.append(&ui::heading("Look"));
+    let look = ui::card();
+    if let Some(&(key, name, _)) = wd.options.iter().find(|o| o.0.ends_with("_bg")) {
+        let (row, end) = ui::row(Some("layers"), name, "A card under the widget");
+        end.append(&switch_for(key));
+        look.append(&row);
+    }
+    let more = advanced_rows(&look);
+    // A choice of `choices` through the action `name`, which holds the chosen one's value.
+    let pick = |icon: &str, title: &str, sub: &str, name: String, choices: &[(&'static str, &'static str)]| {
+        let (row, end) = ui::row(Some(icon), title, sub);
+        let labels: Vec<&str> = choices.iter().map(|c| c.1).collect();
+        let now = group.action_state(&name).and_then(|v| v.get::<String>()).unwrap_or_default();
+        let at = choices.iter().position(|c| c.0 == now).unwrap_or(0);
+        let drop = ui::dropdown(&labels, at as u32);
+        drop.set_valign(gtk::Align::Center);
+        let values: Vec<&'static str> = choices.iter().map(|c| c.0).collect();
+        let (g, action) = (group.downgrade(), name.clone());
+        drop.connect_selected_notify(move |d| {
+            if let (Some(g), Some(v)) = (g.upgrade(), values.get(d.selected() as usize)) {
+                g.activate_action(&action, Some(&v.to_variant()));
+            }
+        });
+        // Picked only while the action can be: the background color, while there's a background.
+        // The whole row greys out, as rows a switch above governs do.
+        row.set_sensitive(group.is_action_enabled(&name));
+        let r = row.downgrade();
+        group.connect_action_enabled_changed(Some(&name), move |_, _, on| {
+            if let Some(r) = r.upgrade() {
+                r.set_sensitive(on);
+            }
+        });
+        end.append(&drop);
+        row
+    };
+    more.append(&pick("palette", "Color", "", format!("ink-{}", wd.ink), &kit::deskwidget::CHOICES));
+    let (font_row, font_end) = ui::row(Some("text_fields"), "Font", "");
+    let font = font_picker(wd.ink, &kit::deskwidget::font(&t, wd.ink));
+    font.set_valign(gtk::Align::Center);
+    font_end.append(&font);
+    more.append(&font_row);
+    if wd.options.iter().any(|o| o.0.ends_with("_bg")) {
+        more.append(&pick("contrast", "Background color", "With a background", format!("card-{}", wd.ink), &kit::deskwidget::TONES));
+    }
+    sheet.append(&look);
+    Some((sheet, close))
+}
+
+/// The actions every widget's settings work through (see `DeskWidgets::new`), for a sheet
+/// opened on its own, from the desktop.
+pub(crate) fn widget_actions() -> gio::SimpleActionGroup {
+    DeskWidgets::new(&prefs::read(), "").group
+}
+
+/// Opens widget `id`'s settings as a sheet over `window`.
+pub(crate) fn open_widget_sheet(window: &gtk::Window, id: &str, group: &gio::SimpleActionGroup) {
+    let Some((sheet, close)) = widget_sheet(id, group) else { return };
+    if let Some(shut) = kit::ui::sheet(window, &sheet, true) {
+        close.connect_clicked(move |_| shut());
+    }
 }
 
 fn power(body: &gtk::Box, t: &toml::Table) {
@@ -1916,7 +2056,7 @@ impl DeskWidgets {
             })
         };
         let click: crate::wallpaper::ClickFn = {
-            let (now, put, spot) = (here_now, put.clone(), spot.clone());
+            let (now, put, spot, group) = (here_now, put.clone(), spot.clone(), self.group.clone());
             Box::new(move |area, (ox, oy), (w, h), (x, y)| {
                 let Some(i) = spot_at(x, y, w, h) else { return };
                 spot.set(i);
@@ -1953,66 +2093,27 @@ impl DeskWidgets {
                     });
                     list.append(&item);
                 }
-                both.append(&list);
+                // The widget here has its settings in a sheet of their own.
                 if let Some(wd) = WIDGETS.iter().find(|wd| wd.id == here) {
-                    both.append(&gtk::Separator::new(gtk::Orientation::Vertical));
-                    let panel = gtk::Box::new(gtk::Orientation::Vertical, 2);
-                    panel.add_css_class("pop-panel");
-                    panel.set_valign(gtk::Align::Start);
-                    let title = gtk::Label::new(Some(wd.name));
-                    title.add_css_class("heading");
-                    title.set_xalign(0.0);
-                    panel.append(&title);
-                    for (key, name, _) in wd.options {
-                        let check = gtk::CheckButton::with_label(name);
-                        check.set_action_name(Some(&format!("desk.{}", option_action(key))));
-                        panel.append(&check);
-                    }
-                    // Color, font and background color only once asked for, at the page's end.
-                    let stored = prefs::read();
-                    if prefs::get_bool(&stored, WIDGETS_ADVANCED, false) {
-                        // Automatic follows the wallpaper; the others hold whatever is behind.
-                        let color = gtk::Label::new(Some("Color"));
-                        color.add_css_class("heading");
-                        color.set_xalign(0.0);
-                        panel.append(&color);
-                        let mut first: Option<gtk::CheckButton> = None;
-                        for (value, name) in kit::deskwidget::CHOICES {
-                            let check = gtk::CheckButton::with_label(name);
-                            check.set_action_name(Some(&format!("desk.ink-{}", wd.ink)));
-                            check.set_action_target_value(Some(&value.to_variant()));
-                            match &first {
-                                Some(f) => check.set_group(Some(f)),
-                                None => first = Some(check.clone()),
-                            }
-                            panel.append(&check);
+                    let line = gtk::Separator::new(gtk::Orientation::Horizontal);
+                    line.set_margin_top(4);
+                    line.set_margin_bottom(4);
+                    list.append(&line);
+                    let item = gtk::Button::new();
+                    item.add_css_class("pop-item");
+                    let label = gtk::Label::new(Some("Widget settings…"));
+                    label.set_xalign(0.0);
+                    item.set_child(Some(&label));
+                    let (pop, area, group, id) = (pop.downgrade(), area.downgrade(), group.clone(), wd.id);
+                    item.connect_clicked(move |_| {
+                        if let Some(pop) = pop.upgrade() { pop.popdown(); }
+                        if let Some(window) = area.upgrade().and_then(|a| a.root()).and_downcast::<gtk::Window>() {
+                            open_widget_sheet(&window, id, &group);
                         }
-                        let font = gtk::Label::new(Some("Font"));
-                        font.add_css_class("heading");
-                        font.set_xalign(0.0);
-                        panel.append(&font);
-                        let pick = font_picker(wd.ink, &kit::deskwidget::font(&stored, wd.ink));
-                        pick.set_halign(gtk::Align::Start);
-                        panel.append(&pick);
-                        // Light or dark under the widget, when it has a background.
-                        let tone = gtk::Label::new(Some("Background color"));
-                        tone.add_css_class("heading");
-                        tone.set_xalign(0.0);
-                        panel.append(&tone);
-                        let mut first: Option<gtk::CheckButton> = None;
-                        for (value, name) in kit::deskwidget::TONES {
-                            let check = gtk::CheckButton::with_label(name);
-                            check.set_action_name(Some(&format!("desk.card-{}", wd.ink)));
-                            check.set_action_target_value(Some(&value.to_variant()));
-                            match &first {
-                                Some(f) => check.set_group(Some(f)),
-                                None => first = Some(check.clone()),
-                            }
-                            panel.append(&check);
-                        }
-                    }
-                    both.append(&panel);
+                    });
+                    list.append(&item);
                 }
+                both.append(&list);
                 pop.set_child(Some(&both));
                 pop.set_has_arrow(false);
                 pop.set_pointing_to(Some(&gtk::gdk::Rectangle::new((ox + r.0) as i32, (oy + r.1) as i32, r.2 as i32, r.3 as i32)));
