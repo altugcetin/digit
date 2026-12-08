@@ -33,6 +33,8 @@ pub fn write(path: &Path, bytes: impl AsRef<[u8]>) -> io::Result<()> {
 /// Each path written in order (see [`write_behind`]): the newest write that reached it.
 static WRITTEN: Mutex<Option<HashMap<PathBuf, Arc<Mutex<u64>>>>> = Mutex::new(None);
 static ASKED: AtomicU64 = AtomicU64::new(1);
+/// Writes from [`write_behind`] still on their way.
+static ON_THE_WAY: AtomicU64 = AtomicU64::new(0);
 
 /// Writes `bytes` to `path` as write number `seq`, unless a newer one got there first.
 fn write_in_order(path: &Path, bytes: &[u8], seq: u64) -> io::Result<()> {
@@ -54,10 +56,30 @@ fn write_in_order(path: &Path, bytes: &[u8], seq: u64) -> io::Result<()> {
 /// asked for: one that would land after a newer one is dropped.
 pub fn write_behind(path: PathBuf, bytes: Vec<u8>, done: impl FnOnce(io::Result<()>) + 'static) {
     let seq = ASKED.fetch_add(1, Ordering::Relaxed);
-    gtk::glib::spawn_future_local(async move {
-        let result = gtk::gio::spawn_blocking(move || write_in_order(&path, &bytes, seq)).await.unwrap_or_else(|_| Err(io::Error::other("the writer stopped")));
-        done(result);
+    ON_THE_WAY.fetch_add(1, Ordering::AcqRel);
+    // Handed to the worker now, not once the main loop next runs: a write asked for just as
+    // the program quits still lands, and [`finish_behind`] waits for it.
+    let writing = gtk::gio::spawn_blocking(move || {
+        let r = write_in_order(&path, &bytes, seq);
+        ON_THE_WAY.fetch_sub(1, Ordering::AcqRel);
+        r
     });
+    gtk::glib::spawn_future_local(async move {
+        done(writing.await.unwrap_or_else(|_| Err(io::Error::other("the writer stopped"))));
+    });
+}
+
+/// Waits up to `limit` for what [`write_behind`] still has on its way, so a program quitting
+/// doesn't cut a write off and leave its temporary file behind. Whether all of them landed.
+pub fn finish_behind(limit: std::time::Duration) -> bool {
+    let end = std::time::Instant::now() + limit;
+    while ON_THE_WAY.load(Ordering::Acquire) > 0 {
+        if std::time::Instant::now() >= end {
+            return false;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    true
 }
 
 /// [`write`] now, in order with [`write_behind`]: what's still on its way to `path` and older
@@ -70,6 +92,18 @@ pub fn write_now(path: &Path, bytes: &[u8]) -> io::Result<()> {
 mod tests {
     use super::*;
     use std::os::unix::fs::PermissionsExt;
+
+    #[test]
+    fn a_write_behind_lands_without_the_main_loop_running() {
+        let dir = std::env::temp_dir().join(format!("digit-atomic-behind-{}", std::process::id()));
+        let file = dir.join("history");
+        let ctx = gtk::glib::MainContext::new();
+        ctx.with_thread_default(|| write_behind(file.clone(), b"kept".to_vec(), |_| {})).unwrap();
+        // Nobody runs `ctx`, as when a program quits: the write still lands.
+        assert!(finish_behind(std::time::Duration::from_secs(5)));
+        assert_eq!(std::fs::read(&file).unwrap(), b"kept");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
 
     #[test]
     fn an_older_write_never_lands_over_a_newer_one() {
