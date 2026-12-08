@@ -108,7 +108,8 @@ pub(super) fn menu_entries(on_icon: bool, selected: usize, undo: bool, untrusted
         vec![Open, Reveal, Separator, Cut, Copy, CopyPath, Separator, Rename, Duplicate, Separator, Trash]
     }
 }
-pub(super) fn menu(d: &Rc<RefCell<Desktop>>, on_icon: bool, x: f64, y: f64) {
+/// `widget`: the desktop widget clicked on, whose settings head the menu.
+pub(super) fn menu(d: &Rc<RefCell<Desktop>>, on_icon: bool, x: f64, y: f64, widget: Option<&'static str>) {
     release_keyboard();
     let (app, monitor, folder, entries, files, clipboard) = {
         let Ok(state) = d.try_borrow() else { return };
@@ -129,7 +130,7 @@ pub(super) fn menu(d: &Rc<RefCell<Desktop>>, on_icon: bool, x: f64, y: f64) {
             state.paint.clone(),
         )
     };
-    let rows = entries
+    let mut rows: Vec<Row> = entries
         .into_iter()
         .map(|action| {
             if action == MenuAction::Separator {
@@ -287,6 +288,10 @@ pub(super) fn menu(d: &Rc<RefCell<Desktop>>, on_icon: bool, x: f64, y: f64) {
             }
         })
         .collect();
+    if let Some(name) = widget {
+        rows.insert(0, Row::Sep);
+        rows.insert(0, Row::item("Widget Settings", move || crate::deskcards::open_settings(name)).glyph("widgets"));
+    }
     // The shared menu uses an Overlay surface with Exclusive keyboard mode and
     // a Top-layer outside-click scrim: no popup grab from the Bottom desktop.
     popmenu::show_desktop(&app, Some(monitor), x, y, rows);

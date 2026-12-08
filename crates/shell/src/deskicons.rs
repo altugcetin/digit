@@ -811,6 +811,28 @@ pub fn apply(app: &Rc<App>) {
     }
 }
 
+/// A right click on a widget's own surface at (`x`, `y`) in it: the desktop's menu there, as
+/// anywhere else on the widget.
+pub fn widget_menu(app: &App, output: &str, name: &'static str, (x, y): (f64, f64)) {
+    let Some(d) = surfaces().into_iter().find(|d| d.borrow().output == output) else { return };
+    let screen = (d.borrow().geometry.0, d.borrow().geometry.1);
+    let Some((ox, oy)) = crate::deskcards::origin_of(app, name, output, screen) else { return };
+    menu(&d, false, ox + x, oy + y, Some(name));
+}
+
+/// The desktop widget at (`x`, `y`) on `d`'s screen, by the name its settings go under.
+fn widget_at(d: &Rc<RefCell<Desktop>>, x: f64, y: f64) -> Option<&'static str> {
+    let d = d.borrow();
+    let app = d.app.upgrade().filter(|app| app.cfg.wallpaper)?;
+    let screen = (d.geometry.0, d.geometry.1);
+    let places = crate::batterywidget::places(&app, &d.output);
+    let devices = crate::batteries::list(&app).len().min(crate::batterywidget::SHOWN);
+    let battery = crate::batterywidget::card_rect(&places[1], devices, screen, app.reserve(), crate::desk::room(&app, &d.output), crate::dock::room(&d.output), app.prefs.borrow().size_of("battery"), crate::batterywidget::opened(&d.output));
+    let clock = crate::desk::rect(&app, &d.output, screen);
+    let all = clock.map(|r| ("clock", r)).into_iter().chain(battery.map(|r| ("battery", r))).chain(crate::deskcards::named_rects(&app, &d.output, screen));
+    all.into_iter().find(|(_, r)| x >= r.x && x <= r.x + r.w && y >= r.y && y <= r.y + r.h).map(|(name, _)| name)
+}
+
 /// The Now playing buttons moved, came or went: each surface leaves their place again, with its
 /// next frame.
 pub fn widget_buttons_moved() {
@@ -1631,7 +1653,9 @@ fn controllers(d: &Rc<RefCell<Desktop>>, paint: &Paint) {
         focus_desktop(&d, true);
         if button == 3 {
             g.set_state(gtk::EventSequenceState::Claimed);
-            menu(&d, on_icon, x, y);
+            // On a widget: the desktop's menu, the widget's settings at its top.
+            let widget = (!on_icon).then(|| widget_at(&d, x, y)).flatten();
+            menu(&d, on_icon, x, y, widget);
         } else if let Some(file) = open_file {
             release_keyboard();
             let app = d.borrow().app.upgrade();

@@ -142,6 +142,16 @@ pub(crate) fn buttons(app: &App, output: &str, screen: (i32, i32)) -> Vec<CardRe
         return Vec::new();
     }
     let Some(spots) = SPOTS.with(|s| s.borrow().iter().find(|(o, _)| o == output).map(|(_, r)| r.clone())) else { return Vec::new() };
+    let Some((x, y)) = origin(app, output, screen) else { return Vec::new() };
+    spots.into_iter().map(|(rx, ry, rw, rh)| CardRect { x: x + rx, y: y + ry, w: rw, h: rh }).collect()
+}
+
+/// Where the widget's surface starts on a screen `screen` big, in its coordinates.
+pub(crate) fn origin(app: &App, output: &str, screen: (i32, i32)) -> Option<(f64, f64)> {
+    let place = places(app, output)[1].clone();
+    if matches!(place.as_str(), "" | "off") {
+        return None;
+    }
     let (top, left) = (place.starts_with("top"), place.ends_with("left"));
     let (clock, dock) = (crate::desk::room(app, output), crate::dock::room(output));
     let k = app.prefs.borrow().size_of("battery");
@@ -149,7 +159,7 @@ pub(crate) fn buttons(app: &App, output: &str, screen: (i32, i32)) -> Vec<CardRe
     let x = if left { dock[0] as f64 } else { screen.0 as f64 - dock[1] as f64 - sw };
     let margin = surface_margin(top, left, app.reserve(), clock, dock[2]) as f64;
     let y = if top { margin } else { screen.1 as f64 - margin - sh };
-    spots.into_iter().map(|(rx, ry, rw, rh)| CardRect { x: x + rx, y: y + ry, w: rw, h: rh }).collect()
+    Some((x, y))
 }
 
 fn clear() {
@@ -214,6 +224,7 @@ pub fn apply(app: &Rc<App>) {
         let glides = Rc::new(RefCell::new(crate::glide::Glides::default()));
         let open = Rc::new(RefCell::new(Open::default()));
         input(app, &paint, &open, &output, k);
+        crate::deskcards::menu_on_right_click(app, &paint, &output, "battery");
         let o = open.clone();
         let out = output.clone();
         paint.on_draw(move |s| {

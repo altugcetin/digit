@@ -403,6 +403,11 @@ fn top_margin(app: &App, output: &str, left: bool) -> i32 {
 /// cards, or just what they draw when they have none (a card's padding would reach into the
 /// next row of icons and empty it). Desktop icons keep out of these.
 pub(crate) fn rects(app: &App, output: &str, screen: (i32, i32)) -> Vec<CardRect> {
+    named_rects(app, output, screen).into_iter().map(|(_, r)| r).collect()
+}
+
+/// [`rects`], each with the name its widget's settings go under.
+pub(crate) fn named_rects(app: &App, output: &str, screen: (i32, i32)) -> Vec<(&'static str, CardRect)> {
     let prefs = app.prefs.borrow().clone();
     Kind::ALL
         .iter()
@@ -425,9 +430,29 @@ pub(crate) fn rects(app: &App, output: &str, screen: (i32, i32)) -> Vec<CardRect
             let x = if left { side as f64 + AIR } else { screen.0 as f64 - side as f64 - AIR - w };
             let y = if top { top_margin(app, output, left) as f64 + AIR } else { screen.1 as f64 - bottom as f64 - AIR - h };
             let pad = if backed { CARD_PAD * scale } else { 0.0 };
-            Some(CardRect { x: x - pad, y: y - pad, w: w + 2.0 * pad, h: h + 2.0 * pad })
+            Some((k.name(), CardRect { x: x - pad, y: y - pad, w: w + 2.0 * pad, h: h + 2.0 * pad }))
         })
         .collect()
+}
+
+/// Opens the settings of the desktop widget `name` ("clock", "system"…) in Settings.
+pub(crate) fn open_settings(name: &str) {
+    let _ = crate::child::spawn(&["digit-settings".as_ref(), format!("widget:{name}").as_ref()], gtk::gio::SubprocessFlags::NONE);
+}
+
+/// A right click on what a widget takes clicks on (its buttons, its rings) opens the desktop's
+/// menu with the widget's settings at its top, as one anywhere else on it does.
+pub(crate) fn menu_on_right_click(app: &Rc<App>, paint: &Paint, output: &str, name: &'static str) {
+    let click = gtk::GestureClick::new();
+    click.set_button(gdk::BUTTON_SECONDARY);
+    let (app, output) = (Rc::downgrade(app), output.to_string());
+    click.connect_pressed(move |g, _, x, y| {
+        g.set_state(gtk::EventSequenceState::Claimed);
+        if let Some(app) = app.upgrade() {
+            crate::deskicons::widget_menu(&app, &output, name, (x, y));
+        }
+    });
+    paint.add_controller(click);
 }
 
 /// Where the Now playing buttons sit on a screen `screen` big, in its coordinates, while the
@@ -460,6 +485,16 @@ pub(crate) fn system_buttons(app: &App, output: &str, screen: (i32, i32)) -> Vec
         return Vec::new();
     }
     let Some(spots) = SPOTS.with(|s| s.borrow().iter().find(|(o, _)| o == output).map(|(_, r)| r.clone())) else { return Vec::new() };
+    let Some((x, y)) = origin(app, kind, output, screen) else { return Vec::new() };
+    spots.into_iter().map(|(rx, ry, rw, rh)| CardRect { x: x + rx, y: y + ry, w: rw, h: rh }).collect()
+}
+
+/// Where the surface of widget `kind` starts on a screen `screen` big, in its coordinates.
+fn origin(app: &App, kind: Kind, output: &str, screen: (i32, i32)) -> Option<(f64, f64)> {
+    let place = kind.place_on(app, output);
+    if matches!(place.as_str(), "" | "off") {
+        return None;
+    }
     let k = kind.scale(&app.prefs.borrow());
     let (top, left) = (place.starts_with("top"), place.ends_with("left"));
     let (side, bottom) = dock_margins(output, top, left);
@@ -467,7 +502,16 @@ pub(crate) fn system_buttons(app: &App, output: &str, screen: (i32, i32)) -> Vec
     let (sw, sh) = (w * k + 2.0 * AIR, (h + kind.reach()) * k + 2.0 * AIR);
     let x = if left { side as f64 } else { screen.0 as f64 - side as f64 - sw };
     let y = if top { top_margin(app, output, left) as f64 } else { screen.1 as f64 - bottom as f64 - sh };
-    spots.into_iter().map(|(rx, ry, rw, rh)| CardRect { x: x + rx, y: y + ry, w: rw, h: rh }).collect()
+    Some((x, y))
+}
+
+/// Where the surface of the widget `name` ("system", "battery"…) starts on a screen `screen`
+/// big, in its coordinates.
+pub(crate) fn origin_of(app: &App, name: &str, output: &str, screen: (i32, i32)) -> Option<(f64, f64)> {
+    if name == "battery" {
+        return crate::batterywidget::origin(app, output, screen);
+    }
+    Kind::ALL.into_iter().find(|k| k.name() == name).and_then(|k| origin(app, k, output, screen))
 }
 
 /// [`media_buttons`] for a widget `k` times as big in the corner `(top, left)`, `margins` (side,
@@ -593,6 +637,7 @@ pub fn apply(app: &Rc<App>) {
         if kind == Kind::System {
             system_input(app, &paint, &live, &output, k);
         }
+        menu_on_right_click(app, &paint, &output, kind.name());
         window.set_child(Some(&paint));
         window.connect_realize(|w| {
             if let Some(surface) = w.surface() {
