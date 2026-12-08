@@ -219,6 +219,7 @@ fn run() {
     powermode::start(&app);
     bluetooth::start(&app);
     devices::start(&app);
+    batterylog::start(&app);
     phone::refresh(&app);
     // An update may bring new default shortcuts; regenerate digit's part of the Hyprland
     // config and have Hyprland read it again if anything changed.

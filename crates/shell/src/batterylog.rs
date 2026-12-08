@@ -1,13 +1,15 @@
 //! Keeps the battery history (`kit::batterylog`) for Control Center: each time a battery reading
 //! comes in (UPower's devices, this computer's own battery, the phone), the devices whose level or
-//! charging changed get a reading, and those gone get their last one. Nothing polls; the file is
-//! written a little after the readings settle.
+//! charging changed get a reading, and those gone get their last one. Every five minutes the
+//! devices here are noted as seen, so a line stops where the computer went off or to sleep
+//! (see `kit::batterylog::STALE`). The file is written a little after the readings settle.
 
 use crate::app::App;
 use gtk::glib;
 use kit::batterylog as log;
 use std::cell::{Cell, RefCell};
 use std::collections::HashSet;
+use std::rc::Rc;
 use std::time::Duration;
 
 /// Seconds the log waits after a change before it's written, so a burst writes once.
@@ -19,6 +21,20 @@ thread_local! {
     static HERE: RefCell<HashSet<String>> = RefCell::new(HashSet::new());
     static SAVING: Cell<bool> = const { Cell::new(false) };
     static WROTE: Cell<bool> = const { Cell::new(false) };
+}
+
+/// Notes the devices here as seen every [`log::HEARTBEAT`], so their lines run on while their
+/// levels hold.
+pub fn start(app: &Rc<App>) {
+    let weak = Rc::downgrade(app);
+    glib::timeout_add_seconds_local(log::HEARTBEAT as u32, move || {
+        let Some(app) = weak.upgrade() else { return glib::ControlFlow::Break };
+        note(&app);
+        if HERE.with(|h| !h.borrow().is_empty()) {
+            save_soon();
+        }
+        glib::ControlFlow::Continue
+    });
 }
 
 /// Notes the batteries as they read now.
@@ -40,7 +56,8 @@ pub fn note(app: &App) {
         let mut l = l.borrow_mut();
         for g in &list {
             if seen.insert(g.id.clone()) {
-                changed |= log::note(&mut l, &g.id, &g.name, g.glyph, now, g.level, g.charging);
+                let r = log::Reading { id: &g.id, name: &g.name, glyph: g.glyph, level: g.level, charging: g.charging, coarse: g.coarse.is_some() };
+                changed |= log::note(&mut l, &r, now);
             }
         }
         HERE.with(|h| {

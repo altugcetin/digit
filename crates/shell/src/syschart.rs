@@ -91,6 +91,7 @@ pub(crate) fn view(kind: usize, readings: &[Reading], hour: bool, to: f64) -> Vi
         scale,
         ticks: chart::clock_ticks(from as i64, to as i64, if hour { 900 } else { 120 }, "%H:%M"),
         note,
+        steps: false,
     }
 }
 

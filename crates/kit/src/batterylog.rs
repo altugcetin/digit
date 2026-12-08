@@ -12,6 +12,11 @@ pub const KEY: &str = "battery_history";
 /// Days kept; older readings are dropped when the file is written.
 pub const DAYS: i64 = 30;
 pub const DAY: i64 = 86_400;
+/// How often the shell notes the devices it sees, even when their level holds.
+pub const HEARTBEAT: i64 = 5 * 60;
+/// A device unseen for longer than this was away (the computer off or asleep, the history
+/// off): its line stops where it was last seen rather than running on to its next reading.
+pub const STALE: i64 = 15 * 60;
 
 /// One reading: when (Unix seconds), the level, whether it was charging, and whether the device
 /// went away right after it (no line runs on to the next reading).
@@ -41,6 +46,22 @@ pub struct Device {
     pub name: String,
     pub glyph: String,
     pub points: Vec<Point>,
+    /// When it was last seen (Unix seconds); 0 when not known.
+    #[serde(default)]
+    pub seen: i64,
+    /// Its level is only ever Low, Normal, High or Full: it holds and then steps.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub coarse: bool,
+}
+
+/// A device's reading as the shell sees it.
+pub struct Reading<'a> {
+    pub id: &'a str,
+    pub name: &'a str,
+    pub glyph: &'a str,
+    pub level: u8,
+    pub charging: bool,
+    pub coarse: bool,
 }
 
 /// Device id → its readings, oldest first.
@@ -79,20 +100,39 @@ pub fn prune(log: &mut Log, now: i64) {
     log.retain(|_, d| !d.points.is_empty());
 }
 
-/// Notes what device `id` reads at `at`; a reading the same as the last one adds nothing, unless
-/// the device came back since. Returns whether the log changed.
-pub fn note(log: &mut Log, id: &str, name: &str, glyph: &str, at: i64, level: u8, charging: bool) -> bool {
-    let d = log.entry(id.to_string()).or_default();
+/// Notes what a device reads at `at`, and that it was seen then; a reading the same as the last
+/// one adds nothing, unless the device came back since. A device unseen for longer than
+/// [`STALE`], or a clock gone back, stops the line before this reading. Returns whether the
+/// readings changed (being seen alone isn't a change).
+pub fn note(log: &mut Log, r: &Reading, at: i64) -> bool {
+    let d = log.entry(r.id.to_string()).or_default();
     let mut changed = false;
-    if d.name != name {
-        d.name = name.to_string();
+    if d.name != r.name {
+        d.name = r.name.to_string();
         changed = true;
     }
-    if d.glyph != glyph {
-        d.glyph = glyph.to_string();
+    if d.glyph != r.glyph {
+        d.glyph = r.glyph.to_string();
         changed = true;
     }
-    let level = level.min(100);
+    if d.coarse != r.coarse {
+        d.coarse = r.coarse;
+        changed = true;
+    }
+    if let Some(last) = d.points.last().copied().filter(|p| !p.end) {
+        let away = d.seen > 0 && at - d.seen > STALE;
+        if at < last.at || (away && d.seen <= last.at) {
+            if let Some(p) = d.points.last_mut() {
+                p.end = true;
+            }
+            changed = true;
+        } else if away {
+            d.points.push(Point { at: d.seen, end: true, ..last });
+            changed = true;
+        }
+    }
+    d.seen = at;
+    let (level, charging) = (r.level.min(100), r.charging);
     match d.points.last() {
         Some(p) if !p.end && p.level == level && p.charging == charging => changed,
         _ => {
@@ -104,6 +144,9 @@ pub fn note(log: &mut Log, id: &str, name: &str, glyph: &str, at: i64, level: u8
 
 /// Notes that device `id` went away at `at`: its line runs on to then and stops.
 pub fn leave(log: &mut Log, id: &str, at: i64) -> bool {
+    if let Some(d) = log.get_mut(id) {
+        d.seen = d.seen.max(at);
+    }
     let Some(last) = log.get_mut(id).and_then(|d| d.points.last_mut()) else { return false };
     if last.end {
         return false;
@@ -153,16 +196,67 @@ mod tests {
         Point { at, level, charging: false, end: false }
     }
 
+    fn mouse(level: u8, charging: bool) -> Reading<'static> {
+        Reading { id: "a", name: "Mouse", glyph: "mouse", level, charging, coarse: false }
+    }
+
+    fn ends(log: &Log) -> Vec<(i64, u8, bool)> {
+        log["a"].points.iter().map(|p| (p.at, p.level, p.end)).collect()
+    }
+
+    #[test]
+    fn a_device_unseen_for_long_stops_its_line_where_it_was_last_seen() {
+        let mut log = Log::new();
+        let t = 1000;
+        note(&mut log, &mouse(80, false), t);
+        // Seen by the heartbeat as it held, then the computer was off overnight.
+        assert!(!note(&mut log, &mouse(80, false), t + HEARTBEAT));
+        assert!(note(&mut log, &mouse(60, false), t + HEARTBEAT + 8 * 3600));
+        assert_eq!(ends(&log), [(t, 80, false), (t + HEARTBEAT, 80, true), (t + HEARTBEAT + 8 * 3600, 60, false)]);
+    }
+
+    #[test]
+    fn a_short_while_unseen_keeps_the_line() {
+        let mut log = Log::new();
+        note(&mut log, &mouse(80, false), 1000);
+        note(&mut log, &mouse(79, false), 1000 + STALE - 1);
+        assert_eq!(ends(&log), [(1000, 80, false), (1000 + STALE - 1, 79, false)]);
+    }
+
+    #[test]
+    fn unseen_since_its_last_reading_marks_that_one_the_end() {
+        let mut log = Log::new();
+        note(&mut log, &mouse(80, false), 100);
+        note(&mut log, &mouse(80, false), 100 + STALE + 1);
+        assert_eq!(ends(&log), [(100, 80, true), (100 + STALE + 1, 80, false)]);
+    }
+
+    #[test]
+    fn a_clock_gone_back_stops_the_line() {
+        let mut log = Log::new();
+        note(&mut log, &mouse(80, false), 1000);
+        note(&mut log, &mouse(79, false), 400);
+        assert_eq!(ends(&log), [(1000, 80, true), (400, 79, false)]);
+    }
+
+    #[test]
+    fn a_history_from_before_devices_were_seen_runs_on() {
+        let mut log = Log::new();
+        log.insert("a".into(), Device { name: "Mouse".into(), glyph: "mouse".into(), points: vec![p(0, 80)], seen: 0, coarse: false });
+        note(&mut log, &mouse(60, false), 8 * 3600);
+        assert_eq!(ends(&log), [(0, 80, false), (8 * 3600, 60, false)]);
+    }
+
     #[test]
     fn notes_only_changes_and_a_return_after_leaving() {
         let mut log = Log::new();
-        assert!(note(&mut log, "a", "Mouse", "mouse", 0, 80, false));
-        assert!(!note(&mut log, "a", "Mouse", "mouse", 10, 80, false));
-        assert!(note(&mut log, "a", "Mouse", "mouse", 20, 79, false));
-        assert!(note(&mut log, "a", "Mouse", "mouse", 30, 79, true));
+        assert!(note(&mut log, &mouse(80, false), 0));
+        assert!(!note(&mut log, &mouse(80, false), 10));
+        assert!(note(&mut log, &mouse(79, false), 20));
+        assert!(note(&mut log, &mouse(79, true), 30));
         assert!(leave(&mut log, "a", 40));
         assert!(!leave(&mut log, "a", 50));
-        assert!(note(&mut log, "a", "Mouse", "mouse", 60, 79, true));
+        assert!(note(&mut log, &mouse(79, true), 60));
         let pts = &log["a"].points;
         assert_eq!(pts.iter().map(|p| (p.at, p.level, p.charging, p.end)).collect::<Vec<_>>(), [(0, 80, false, false), (20, 79, false, false), (30, 79, true, false), (40, 79, true, true), (60, 79, true, false)]);
     }
@@ -170,7 +264,7 @@ mod tests {
     #[test]
     fn leaving_right_at_the_last_reading_marks_it() {
         let mut log = Log::new();
-        note(&mut log, "a", "Mouse", "mouse", 5, 50, false);
+        note(&mut log, &mouse(50, false), 5);
         assert!(leave(&mut log, "a", 5));
         assert_eq!(log["a"].points, [Point { at: 5, level: 50, charging: false, end: true }]);
         assert!(!leave(&mut log, "unknown", 5));
@@ -179,7 +273,7 @@ mod tests {
     #[test]
     fn readings_round_trip_as_short_tuples() {
         let mut log = Log::new();
-        note(&mut log, "a", "Mouse", "mouse", 7, 42, true);
+        note(&mut log, &mouse(42, true), 7);
         leave(&mut log, "a", 9);
         let text = serde_json::to_string(&log).unwrap();
         assert!(text.contains("[7,42,1]") && text.contains("[9,42,3]"), "{text}");

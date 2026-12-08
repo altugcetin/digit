@@ -116,8 +116,10 @@ async fn read(conn: &zbus::Connection, path: &str) -> Option<Gadget> {
     } else {
         tidy(&model)
     };
+    // UPower names a device without a serial by the order it came in, which another can take
+    // later: its model keeps the two apart.
     let id = match serial.trim() {
-        "" => path.rsplit('/').next().unwrap_or(path).to_string(),
+        "" => format!("{}:{}", path.rsplit('/').next().unwrap_or(path), model.trim()),
         s => format!("upower:{}", s.to_lowercase()),
     };
     Some(Gadget { path: path.to_string(), id, name, glyph: if own { "laptop" } else { glyph(kind) }, level: value, coarse: label, charging: state == 1, own })

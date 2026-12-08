@@ -49,9 +49,9 @@ impl State {
     pub(super) fn draw_charge(&mut self, s: &gtk::Snapshot, now: i64, x0: f64, y: f64, inner: f64, shift: f64, hits: &mut Vec<(Hit, f64, f64, f64, f64)>) -> f64 {
         let Some(id) = self.charge.open.clone() else { return 0.0 };
         let gadget = crate::batteries::list(&self.app).into_iter().find(|g| g.id == id);
-        let (points, name, glyph) = crate::batterylog::with(&id, |d| match d {
-            Some(d) => (d.points.clone(), d.name.clone(), d.glyph.clone()),
-            None => (Vec::new(), String::new(), String::new()),
+        let (points, name, glyph, coarse) = crate::batterylog::with(&id, |d| match d {
+            Some(d) => (d.points.clone(), d.name.clone(), d.glyph.clone(), d.coarse),
+            None => (Vec::new(), String::new(), String::new(), false),
         });
         let (name, glyph) = match &gadget {
             Some(g) => (g.name.clone(), g.glyph.to_string()),
@@ -59,8 +59,10 @@ impl State {
         };
         let to = log::now();
         // The line runs on to now while the device is here and its history kept.
-        let here = gadget.filter(|_| self.app.prefs.borrow().battery_history).map(|g| Point { at: to, level: g.level, charging: g.charging, end: false });
-        let v = view(name, glyph, &points, here, self.charge.week, to, self.charge_fact(&id));
+        let here = gadget.clone().filter(|_| self.app.prefs.borrow().battery_history).map(|g| Point { at: to, level: g.level, charging: g.charging, end: false });
+        let mut v = view(name, glyph, &points, here, self.charge.week, to, self.charge_fact(&id));
+        // A level that's only Low, Normal or Full holds, then steps.
+        v.steps = coarse || gadget.as_ref().is_some_and(|g| g.coarse.is_some());
         let cfg = self.app.cfg.clone();
         let look = Look { widget: self.canvas.upcast_ref(), cfg: &cfg, colors: Colors::panel(&self.app.palette_at(now)), round: self.app.round(), feel: &self.feel, now };
         let (reveal, drawn) = (self.charge.reveal.value(now).clamp(0.0, 1.0), self.charge.drawn.value(now));
@@ -84,6 +86,7 @@ fn view(name: String, glyph: String, points: &[Point], here: Option<Point>, week
         scale: ["100%".into(), "50%".into(), "0%".into()],
         ticks: if week { days(from, to) } else { chart::clock_ticks(from, to, 6 * 3600, "%H:%M") },
         note,
+        steps: false,
     }
 }
 

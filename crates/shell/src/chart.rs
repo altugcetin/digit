@@ -38,6 +38,8 @@ pub(crate) struct View {
     /// Where the labels under the chart go, and what they say.
     pub ticks: Vec<(f64, String)>,
     pub note: Option<String>,
+    /// The values hold until the next reading and then step, rather than going over to it.
+    pub steps: bool,
 }
 
 /// The colors a card draws in: its own fill (none when it sits on another card or straight on
@@ -146,7 +148,8 @@ pub(crate) fn card<K: Copy + PartialEq>(s: &gtk::Snapshot, look: &Look<K>, v: &V
     let x_at = |at: f64| px + (at - v.from) / span * pw;
     s.push_clip(&graphene::Rect::new(px as f32, (py - 3.0) as f32, (pw * drawn.clamp(0.0, 1.0) + 3.0) as f32, (ph + 6.0) as f32));
     for run in v.marks.split_inclusive(|m| m.end) {
-        line(s, run, &x_at, &y_at, c.line, 0.14);
+        let run = if v.steps { stepped(run) } else { run.to_vec() };
+        line(s, &run, &x_at, &y_at, c.line, 0.14);
     }
     s.pop();
     let ay = py + ph + AXIS / 2.0 + 2.0;
@@ -165,6 +168,18 @@ pub(crate) fn card<K: Copy + PartialEq>(s: &gtk::Snapshot, look: &Look<K>, v: &V
     s.pop();
     hits.extend(local.into_iter().filter(|(_, _, hy, _, hh)| hy + hh <= y + vis + 0.5).map(|(h, hx, hy, hw, hh)| (h, hx, hy + shift, hw, hh)));
     vis
+}
+
+/// `run` held at each value until the next reading, where it steps to that one.
+fn stepped(run: &[Mark]) -> Vec<Mark> {
+    let mut out = Vec::with_capacity(run.len() * 2);
+    for (i, m) in run.iter().enumerate() {
+        if let Some(prev) = i.checked_sub(1).map(|i| run[i]) {
+            out.push(Mark { at: m.at, end: false, ..prev });
+        }
+        out.push(*m);
+    }
+    out
 }
 
 /// One unbroken run of readings in `accent`: the area under it, `area` as strong, and the line,
@@ -225,6 +240,13 @@ pub(crate) fn clock_ticks(from: i64, to: i64, step: i64, format: &str) -> Vec<(f
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_stepped_run_holds_each_value_until_the_next() {
+        let m = |at: f64, value: f64| Mark { at, value, alt: false, end: false };
+        let steps: Vec<(f64, f64)> = stepped(&[m(0.0, 0.55), m(10.0, 0.2), m(20.0, 0.2)]).iter().map(|m| (m.at, m.value)).collect();
+        assert_eq!(steps, [(0.0, 0.55), (10.0, 0.55), (10.0, 0.2), (20.0, 0.2), (20.0, 0.2)]);
+    }
 
     #[test]
     fn clock_ticks_fall_on_whole_steps_of_the_local_clock() {
