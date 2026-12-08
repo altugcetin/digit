@@ -211,6 +211,8 @@ thread_local! {
     /// A reading is under way, and whether another was asked for meanwhile.
     static BUSY: Cell<bool> = const { Cell::new(false) };
     static AGAIN: Cell<bool> = const { Cell::new(false) };
+    /// Goes up with every change to the history, so what's drawn from it can be kept until then.
+    static VERSION: Cell<u64> = const { Cell::new(0) };
 }
 
 /// What shows the readings as they come.
@@ -263,9 +265,23 @@ pub fn latest() -> Option<Stats> {
     HISTORY.with(|h| h.borrow().back().filter(|r| now - r.at < 60.0).map(|r| r.stats))
 }
 
-/// Runs `f` with the history, oldest first.
-pub fn history<R>(f: impl FnOnce(&VecDeque<Reading>) -> R) -> R {
-    HISTORY.with(|h| f(&h.borrow()))
+/// The readings from `from` (Unix seconds) on, and the one just before, which a line starts
+/// from; oldest first.
+pub fn since(from: f64) -> Vec<Reading> {
+    HISTORY.with(|h| {
+        let h = h.borrow();
+        let first = h.iter().take_while(|r| r.at < from).count().saturating_sub(1);
+        h.iter().skip(first).copied().collect()
+    })
+}
+
+/// Which change of the history this is (see `VERSION`).
+pub fn version() -> u64 {
+    VERSION.get()
+}
+
+fn changed() {
+    VERSION.set(VERSION.get().wrapping_add(1));
 }
 
 pub fn now() -> f64 {
@@ -300,8 +316,9 @@ async fn tick(weak: Weak<App>) {
     let next = match pace {
         None => {
             HISTORY.with(|h| {
-                if let Some(r) = h.borrow_mut().back_mut() {
+                if let Some(r) = h.borrow_mut().back_mut().filter(|r| !r.end) {
                     r.end = true;
+                    changed();
                 }
             });
             RECHECK
@@ -345,6 +362,7 @@ fn record(app: &App, stats: Stats) {
             h.pop_front();
         }
     });
+    changed();
     if let Some(c) = app.control.borrow().as_ref() {
         c.usage(stats);
     }

@@ -4,10 +4,10 @@
 
 use super::{Control, Hit, State};
 use crate::chart::{self, Colors, Look, View};
-use crate::syschart::{SPANS, view};
-use crate::sysmon::Reading;
+use crate::syschart::SPANS;
 use gtk::{glib, prelude::*};
 use kit::motion::{Curve, Tween};
+use std::rc::Rc;
 
 const OPEN: Curve = Curve::new(0.16, 1.0, 0.3, 1.0);
 const SHUT: Curve = Curve::new(0.4, 0.0, 0.9, 0.6);
@@ -29,10 +29,8 @@ impl Default for Usage {
 }
 
 impl State {
-    fn usage_view(&self) -> Option<View> {
-        let kind = self.usage.open?;
-        let readings: Vec<Reading> = crate::sysmon::history(|h| h.iter().copied().collect());
-        Some(view(kind, &readings, self.usage.hour, crate::sysmon::now()))
+    fn usage_view(&self) -> Option<Rc<View>> {
+        Some(crate::syschart::shown(self.usage.open?, self.usage.hour))
     }
 
     pub(super) fn usage_height(&self) -> f64 {

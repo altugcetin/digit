@@ -5,6 +5,8 @@
 use crate::chart::{self, Mark, View};
 use crate::sysmon::{Reading, Stats};
 use gtk::glib;
+use std::cell::RefCell;
+use std::rc::Rc;
 
 /// A longer silence between readings than this breaks the line (the computer slept).
 const BREAK: f64 = 60.0;
@@ -14,6 +16,37 @@ pub(crate) const RINGS: [(&str, &str); 4] = [("memory", "CPU"), ("memory_alt", "
 
 /// The spans to choose from, the longer one last: whether it's the hour, and its label.
 pub(crate) const SPANS: [(bool, &str); 2] = [(false, "10 min"), (true, "1 hour")];
+
+/// A chart as last made: for which ring and span, from which change of the history.
+type Made = ((usize, bool, u64), Rc<View>);
+
+thread_local! {
+    /// The last few charts made, so each frame doesn't make them again; Control Center and the
+    /// desktop widget may show different ones at once.
+    static MADE: RefCell<Vec<Made>> = const { RefCell::new(Vec::new()) };
+}
+
+/// The chart of ring `kind` over the last hour or ten minutes, made again only once the history
+/// changed.
+pub(crate) fn shown(kind: usize, hour: bool) -> Rc<View> {
+    let key = (kind, hour, crate::sysmon::version());
+    if let Some(v) = MADE.with(|m| m.borrow().iter().find(|(k, _)| *k == key).map(|(_, v)| v.clone())) {
+        return v;
+    }
+    let to = crate::sysmon::now();
+    let v = Rc::new(view(kind, &crate::sysmon::since(to - span(hour)), hour, to));
+    MADE.with(|m| {
+        let mut m = m.borrow_mut();
+        m.retain(|((k, h, ver), _)| *ver == key.2 && (*k, *h) != (kind, hour));
+        m.push((key, v.clone()));
+    });
+    v
+}
+
+/// The span shown, in seconds.
+fn span(hour: bool) -> f64 {
+    if hour { 3600.0 } else { 600.0 }
+}
 
 /// What ring `kind` shows of a reading, 0 to 1 of its chart.
 pub(crate) fn value(kind: usize, s: &Stats) -> Option<f64> {
@@ -37,7 +70,7 @@ pub(crate) fn words(kind: usize, s: &Stats) -> String {
 /// The chart for ring `kind` from `readings` (oldest first), over the last hour or ten minutes
 /// up to `to`.
 pub(crate) fn view(kind: usize, readings: &[Reading], hour: bool, to: f64) -> View {
-    let from = to - if hour { 3600.0 } else { 600.0 };
+    let from = to - span(hour);
     let start = readings.iter().take_while(|r| r.at < from).count().saturating_sub(1);
     let shown = &readings[start..];
     let mut marks: Vec<Mark> = Vec::new();

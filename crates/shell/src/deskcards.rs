@@ -756,13 +756,10 @@ fn draw(s: &gtk::Snapshot, p: &Paint, app: &App, kind: Kind, output: &str, top: 
     // The System widget's history, when one of its rings has it open.
     let history = (kind == Kind::System).then(|| {
         let u = &live.usage;
-        u.ring.filter(|_| u.reveal.value(glib::monotonic_time()) > 0.001).map(|ring| {
-            let readings: Vec<_> = crate::sysmon::history(|h| h.iter().copied().collect());
-            crate::syschart::view(ring, &readings, u.hour, crate::sysmon::now())
-        })
+        u.ring.filter(|_| u.reveal.value(glib::monotonic_time()) > 0.001).map(|ring| crate::syschart::shown(ring, u.hour))
     }).flatten();
     if let Some(fill) = look.card {
-        let (x, y, w, h) = area(kind, top, live, history.as_ref());
+        let (x, y, w, h) = area(kind, top, live, history.as_deref());
         card(s, app, (x - CARD_PAD, y - CARD_PAD, w + 2.0 * CARD_PAD, h + 2.0 * CARD_PAD), fill);
     }
     // Under the shadow, which must keep still while the glow comes and goes.
@@ -775,7 +772,7 @@ fn draw(s: &gtk::Snapshot, p: &Paint, app: &App, kind: Kind, output: &str, top: 
     match kind {
         Kind::Media => media(s, p, app, look.ink, controls, &mut live.track, on),
         Kind::Weather => weather(s, p, app, look.ink),
-        Kind::System => system(s, p, app, look.ink, live, top, history.as_ref()),
+        Kind::System => system(s, p, app, look.ink, live, top, history.as_deref()),
         Kind::ScreenTime => screentime(s, p, app, look.ink, look.card.is_some(), k),
     }
     if look.shade.is_some() {

@@ -445,7 +445,7 @@ pub fn draw(st: &State, s: &gtk::Snapshot, kind: Kind, pal: &Palette, w: f64, h:
             let labels: Vec<&str> = tabs.iter().map(|(_, l)| *l).collect();
             ink.tabs(&items, &labels, chosen);
             let to = crate::sysmon::now();
-            let readings: Vec<_> = crate::sysmon::history(|h| h.iter().filter(|r| r.at >= to - SPAN - 10.0).copied().collect());
+            let readings = crate::sysmon::since(to - SPAN);
             let latest = crate::sysmon::latest().unwrap_or_default();
             let words = |s: &crate::sysmon::Stats| crate::syschart::words(ring, s);
             let value = if crate::syschart::value(ring, &latest).is_some() { words(&latest) } else { "–".into() };
