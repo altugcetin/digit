@@ -2152,10 +2152,13 @@ impl Pane {
         }
     }
 
+    /// Draws every item again in place (cut ones dim): nothing moves, so nothing glides.
     pub fn redraw_items(&self) {
         let n = self.sorted.n_items();
         if n > 0 {
+            self.hush.set(true);
             self.sorted.items_changed(0, n, n);
+            self.hush.set(false);
         }
     }
 
