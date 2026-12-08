@@ -54,6 +54,7 @@ mod network;
 mod night;
 mod notch;
 mod notify;
+mod nvml;
 mod paint;
 mod panel_corner;
 mod phone;

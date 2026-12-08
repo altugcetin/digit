@@ -1,5 +1,9 @@
+//! The system's load: CPU, memory, GPU and temperature, read from the kernel (and NVIDIA's
+//! library). A GPU that has powered down is never woken to be read.
+
 use gtk::{gio, glib};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
+use std::sync::OnceLock;
 
 #[derive(Clone, Copy, Default, PartialEq)]
 pub struct Stats {
@@ -82,14 +86,44 @@ impl Sampler {
         }
         let hw = self.hwmon.get_or_insert_with(find_hwmon).clone();
         s.temp = hw.and_then(|p| std::fs::read_to_string(p.join("temp1_input")).ok()).and_then(|t| t.trim().parse::<f64>().ok()).map(|t| t / 1000.0);
-        let amd = self.amd.get_or_insert_with(find_amd).clone();
+        let amd = self.amd.get_or_insert_with(find_amd).clone().filter(|p| p.parent().is_none_or(awake));
         s.gpu = amd.and_then(|p| std::fs::read_to_string(p).ok()).and_then(|t| t.trim().parse::<f64>().ok()).map(|g| (g / 100.0).clamp(0.0, 1.0));
         s
     }
 
     pub fn wants_nvidia(&mut self) -> bool {
-        self.amd.get_or_insert_with(find_amd).is_none() && glib::find_program_in_path("nvidia-smi").is_some()
+        self.amd.get_or_insert_with(find_amd).is_none() && nvidia_device().is_some() && (crate::nvml::available() || glib::find_program_in_path("nvidia-smi").is_some())
     }
+}
+
+/// Whether the GPU at `device` (its folder under /sys) is powered up. Reading one that has
+/// powered down would wake it; a GPU that doesn't say is taken as up.
+fn awake(device: &Path) -> bool {
+    std::fs::read_to_string(device.join("power/runtime_status")).map_or(true, |s| s.trim() == "active")
+}
+
+/// The NVIDIA GPU's folder under /sys, when there is one.
+fn nvidia_device() -> Option<&'static Path> {
+    static DEVICE: OnceLock<Option<PathBuf>> = OnceLock::new();
+    DEVICE
+        .get_or_init(|| {
+            let dir = std::fs::read_dir("/sys/class/drm").ok()?;
+            dir.flatten().map(|e| e.path().join("device")).find(|d| std::fs::read_link(d.join("driver")).is_ok_and(|l| l.file_name().is_some_and(|n| n == "nvidia")))
+        })
+        .as_deref()
+}
+
+/// Whether the computer runs on a battery of its own (a laptop), not counting devices'.
+fn laptop() -> bool {
+    static LAPTOP: OnceLock<bool> = OnceLock::new();
+    *LAPTOP.get_or_init(|| {
+        std::fs::read_dir("/sys/class/power_supply").is_ok_and(|d| {
+            d.flatten().any(|e| {
+                let read = |f: &str| std::fs::read_to_string(e.path().join(f)).map(|s| s.trim().to_string()).unwrap_or_default();
+                read("type") == "Battery" && read("scope") != "Device"
+            })
+        })
+    })
 }
 
 static NVIDIA: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
@@ -98,6 +132,8 @@ fn gpu_usage(out: &str) -> Option<f64> {
     out.lines().next()?.trim().parse::<f64>().ok().map(|g| (g / 100.0).clamp(0.0, 1.0))
 }
 
+/// The NVIDIA GPU's load, unless it has powered down: from NVIDIA's library, or from nvidia-smi
+/// when the library isn't there.
 pub async fn nvidia() -> Option<f64> {
     use std::sync::atomic::Ordering;
     if NVIDIA.swap(true, Ordering::AcqRel) {
@@ -109,6 +145,12 @@ pub async fn nvidia() -> Option<f64> {
             fn drop(&mut self) { NVIDIA.store(false, Ordering::Release); }
         }
         let _busy = Busy;
+        if !nvidia_device().is_some_and(awake) {
+            return None;
+        }
+        if crate::nvml::available() {
+            return crate::nvml::load(!laptop());
+        }
         let mut child = std::process::Command::new("nvidia-smi")
             .args(["--query-gpu=utilization.gpu", "--format=csv,noheader,nounits"])
             .stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::null()).spawn().ok()?;
