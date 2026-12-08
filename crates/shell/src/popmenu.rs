@@ -272,11 +272,16 @@ fn show_inner(app: &Rc<App>, monitor: Option<gdk::Monitor>, x: f64, y: f64, titl
     fade.go(1.0, glib::monotonic_time(), 140, motion::STANDARD);
     let screen_w = monitor.as_ref().map(|m| m.geometry().width() as f64).unwrap_or(1920.0);
     let screen_h = monitor.as_ref().map(|m| m.geometry().height() as f64).unwrap_or(1080.0);
-    let limit = (screen_h - y - 16.0).max(160.0);
-    let menu = Rc::new(RefCell::new(Menu { app: app.clone(), window: window.clone(), paint: paint.clone(), title: title.to_string(), rows, hover: None, feel: Feel::default(), ticking: Rc::default(), width, fade, limit, scroll: 0.0 }));
+    let menu = Rc::new(RefCell::new(Menu { app: app.clone(), window: window.clone(), paint: paint.clone(), title: title.to_string(), rows, hover: None, feel: Feel::default(), ticking: Rc::default(), width, fade, limit: f64::MAX, scroll: 0.0 }));
+    // Down from the pointer; near the bottom of the screen, up from it when there's more room
+    // there, so the menu never runs off the screen.
+    let whole = menu.borrow().shown();
+    let (below, above) = (screen_h - y - 16.0, y - 16.0);
+    let (top, limit) = if whole > below && above > below { ((y - whole).max(16.0), above) } else { (y, below.max(160.0)) };
+    menu.borrow_mut().limit = limit;
     let h = menu.borrow().shown();
     window.set_margin(Edge::Left, x.clamp(6.0, (screen_w - width - 6.0).max(6.0)) as i32);
-    window.set_margin(Edge::Top, y as i32);
+    window.set_margin(Edge::Top, top as i32);
     window.set_default_size(width as i32, h as i32);
     paint.set_size_request(width as i32, h as i32);
     window.set_child(Some(&paint));
