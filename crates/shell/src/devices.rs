@@ -83,11 +83,19 @@ fn tidy(model: &str) -> String {
     m.chars().filter(|c| !c.is_control()).take(28).collect()
 }
 
+/// A device's properties, all in one call (one call each would be eight per device on every
+/// change UPower signals), without a proxy that would watch them on the bus too.
+async fn properties(conn: &zbus::Connection, path: &str) -> Option<HashMap<String, zbus::zvariant::OwnedValue>> {
+    let props = zbus::fdo::PropertiesProxy::builder(conn).destination(UPOWER).ok()?.path(path.to_string()).ok()?.cache_properties(zbus::proxy::CacheProperties::No).build().await.ok()?;
+    props.get_all(zbus::names::InterfaceName::from_static_str_unchecked(DEVICE)).await.ok()
+}
+
 async fn read(conn: &zbus::Connection, path: &str) -> Option<Gadget> {
-    let proxy = zbus::Proxy::new_owned(conn.clone(), UPOWER, path.to_string(), DEVICE).await.ok()?;
-    let kind: u32 = proxy.get_property("Type").await.ok()?;
-    let supply: bool = proxy.get_property("PowerSupply").await.unwrap_or(false);
-    let present: bool = proxy.get_property("IsPresent").await.unwrap_or(true);
+    let map = properties(conn, path).await?;
+    let get = |k: &str| map.get(k);
+    let kind: u32 = get("Type")?.downcast_ref().ok()?;
+    let supply: bool = get("PowerSupply").and_then(|v| v.downcast_ref().ok()).unwrap_or(false);
+    let present: bool = get("IsPresent").and_then(|v| v.downcast_ref().ok()).unwrap_or(true);
     if kind == 1 || !present {
         return None;
     }
@@ -95,11 +103,11 @@ async fn read(conn: &zbus::Connection, path: &str) -> Option<Gadget> {
     if supply && !own {
         return None;
     }
-    let percent: f64 = proxy.get_property("Percentage").await.unwrap_or(0.0);
-    let level: u32 = proxy.get_property("BatteryLevel").await.unwrap_or(0);
-    let state: u32 = proxy.get_property("State").await.unwrap_or(0);
-    let model: String = proxy.get_property("Model").await.unwrap_or_default();
-    let serial: String = proxy.get_property("Serial").await.unwrap_or_default();
+    let percent: f64 = get("Percentage").and_then(|v| v.downcast_ref().ok()).unwrap_or(0.0);
+    let level: u32 = get("BatteryLevel").and_then(|v| v.downcast_ref().ok()).unwrap_or(0);
+    let state: u32 = get("State").and_then(|v| v.downcast_ref().ok()).unwrap_or(0);
+    let model: String = get("Model").and_then(|v| v.downcast_ref().ok()).unwrap_or_default();
+    let serial: String = get("Serial").and_then(|v| v.downcast_ref().ok()).unwrap_or_default();
     let (value, label) = match coarse(level) {
         Some((v, l)) => (v, Some(l)),
         None => {
