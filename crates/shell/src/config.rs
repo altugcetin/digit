@@ -126,6 +126,8 @@ pub struct Config {
     pub lock_motion: bool,
     /// Counts how long each app has the focus (see `screentime`). On unless turned off.
     pub screen_time: bool,
+    /// Keeps each device's battery level over time (see `batterylog`). On unless turned off.
+    pub battery_history: bool,
     pub desktop_battery_bg: bool,
     pub desktop_media_bg: bool,
     pub desktop_weather_bg: bool,
@@ -265,6 +267,7 @@ impl Default for Config {
             desktop_motion: true,
             lock_motion: true,
             screen_time: true,
+            battery_history: true,
             desktop_battery_bg: false,
             desktop_media_bg: false,
             desktop_weather_bg: false,
@@ -366,6 +369,8 @@ pub struct Prefs {
     pub lock_motion: bool,
     /// Counts how long each app has the focus (see `screentime`). On unless turned off.
     pub screen_time: bool,
+    /// Keeps each device's battery level over time (see `batterylog`). On unless turned off.
+    pub battery_history: bool,
     pub desktop_battery_bg: bool,
     pub desktop_media_bg: bool,
     pub desktop_weather_bg: bool,
@@ -478,6 +483,7 @@ impl From<&Config> for Prefs {
             desktop_motion: c.desktop_motion,
             lock_motion: c.lock_motion,
             screen_time: c.screen_time,
+            battery_history: c.battery_history,
             desktop_battery_bg: c.desktop_battery_bg,
             desktop_media_bg: c.desktop_media_bg,
             desktop_weather_bg: c.desktop_weather_bg,

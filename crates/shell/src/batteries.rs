@@ -14,12 +14,12 @@ pub fn list(app: &App) -> Vec<Gadget> {
     // UPower can lag behind the kernel, so the laptop uses the same reading as the bar.
     list.retain(|g| !g.own);
     if let Some(b) = app.battery.get() {
-        list.insert(0, Gadget { path: "own".into(), glyph: "laptop", name: "This Computer".into(), level: b.level, coarse: None, charging: b.powered(), own: true });
+        list.insert(0, Gadget { path: "own".into(), id: "this-computer".into(), glyph: "laptop", name: "This Computer".into(), level: b.level, coarse: None, charging: b.powered(), own: true });
     }
     if let Some(p) = crate::phone::phone().filter(|p| p.reachable)
         && let Some((level, charging)) = p.battery
     {
-        list.push(crate::devices::Gadget { path: format!("kdeconnect:{}", p.id), glyph: p.glyph(), name: p.name, level: level.clamp(0, 100) as u8, coarse: None, charging, own: false });
+        list.push(crate::devices::Gadget { path: format!("kdeconnect:{}", p.id), id: format!("kdeconnect:{}", p.id), glyph: p.glyph(), name: p.name, level: level.clamp(0, 100) as u8, coarse: None, charging, own: false });
     }
     list
 }

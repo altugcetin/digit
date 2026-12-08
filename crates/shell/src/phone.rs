@@ -270,6 +270,7 @@ pub fn refresh(app: &Rc<App>) {
             std::mem::take(&mut s.again)
         });
         let Some(app) = weak.upgrade() else { return };
+        crate::batterylog::note(&app);
         app.redraw();
         if let Some(c) = app.control.borrow().as_ref() {
             c.changed();

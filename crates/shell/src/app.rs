@@ -818,6 +818,7 @@ impl App {
 
     pub fn set_gadgets(&self, list: Vec<crate::devices::Gadget>) {
         *self.gadgets.borrow_mut() = list;
+        crate::batterylog::note(self);
         crate::batterywidget::changed();
         if let Some(c) = self.control.borrow().as_ref() {
             c.changed();

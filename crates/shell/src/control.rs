@@ -16,6 +16,7 @@ use std::cell::RefCell;
 use std::rc::{Rc, Weak};
 use zbus::zvariant::OwnedObjectPath;
 
+mod charge;
 mod detail;
 mod notes;
 mod sound;
@@ -73,6 +74,9 @@ enum Hit {
     In(usize),
     AppMute(usize),
     AppLevel(usize),
+    /// A battery ring, which shows that device's history; the history's span (true: a week).
+    Battery(usize),
+    Span(bool),
 }
 
 #[derive(Clone, Default)]
@@ -169,6 +173,7 @@ struct State {
     slider: (f64, f64),
     region: (i32, i32, i32, i32),
     sound: sound::Sound,
+    charge: charge::Charge,
     ticking: bool,
     polling: bool,
     scrim: Option<gtk::Window>,
@@ -377,6 +382,7 @@ impl Control {
             slider: (0.0, 0.0),
             region: (0, 0, 0, 0),
             sound: sound::Sound::default(),
+            charge: charge::Charge::default(),
             ticking: false,
             polling: false,
             scrim: None,
@@ -616,6 +622,8 @@ impl Control {
             s.reveal.set(0.0);
             s.sound.open = false;
             s.sound.reveal.set(0.0);
+            s.charge.open = None;
+            s.charge.reveal.set(0.0);
             let now = glib::monotonic_time();
             s.rise.go(1.0, now, 420, motion::Curve::new(0.16, 1.0, 0.3, 1.0));
             s.fade.after(1.0, now, 60, 220, motion::STANDARD);
@@ -884,6 +892,7 @@ impl Control {
             }
             Some(Hit::Detail(d)) => self.act(d),
             Some(h @ (Hit::SoundMore | Hit::Out(_) | Hit::In(_) | Hit::AppMute(_) | Hit::AppLevel(_))) => self.sound_act(h),
+            Some(h @ (Hit::Battery(_) | Hit::Span(_))) => self.charge_act(h),
             Some(Hit::Close(i)) => self.forget(i, false),
             Some(Hit::Row(i)) => self.forget(i, true),
             Some(Hit::Slider) | None => {
@@ -1086,7 +1095,8 @@ impl State {
         let list = if n == 0 { EMPTY } else { n as f64 * ROW }.max(self.notes.held());
         let detail = self.expand.map(|t| self.detail_height(t) * self.reveal.target()).unwrap_or(0.0);
         let cells = crate::batteries::list(&self.app).len();
-        let batteries = if cells == 0 { 0.0 } else { HEAD + cells.div_ceil(PER_ROW) as f64 * CELL + 6.0 };
+        let history = self.charge_height() * self.charge.reveal.target();
+        let batteries = if cells == 0 { 0.0 } else { HEAD + cells.div_ceil(PER_ROW) as f64 * CELL + 6.0 + history };
         let system = HEAD + CELL + 6.0;
         let weather = if self.app.weather.borrow().is_some() { 58.0 } else { 0.0 };
         let sound = self.sound_height() * self.sound.reveal.target();
@@ -1096,6 +1106,9 @@ impl State {
     fn step(&mut self, now: i64) -> bool {
         if self.reveal.target() == 0.0 && self.reveal.settled(now) {
             self.expand = None;
+        }
+        if self.charge.reveal.target() == 0.0 && self.charge.reveal.settled(now) {
+            self.charge.open = None;
         }
         let r = if self.open {
             self.envelope(now).region()
@@ -1122,7 +1135,7 @@ impl State {
             self.height.go(target, now, 260, motion::STANDARD);
             self.scroll_by(0.0);
         }
-        let moving = self.feel.busy(now) || self.notes.busy(now) || [&self.rise, &self.fade, &self.height, &self.reveal, &self.sound.reveal].iter().any(|t| !t.settled(now)) || self.glide.left != 0.0 || self.app.palette_moving(now);
+        let moving = self.feel.busy(now) || self.notes.busy(now) || [&self.rise, &self.fade, &self.height, &self.reveal, &self.sound.reveal, &self.charge.reveal, &self.charge.drawn].iter().any(|t| !t.settled(now)) || self.glide.left != 0.0 || self.app.palette_moving(now);
         if !moving && !self.open && self.window.is_visible() {
             let window = self.window.clone();
             glib::idle_add_local_once(move || window.set_visible(false));
@@ -1317,10 +1330,19 @@ impl State {
             let cw = inner / PER_ROW as f64;
             for (i, g) in gadgets.iter().enumerate() {
                 let cx = x0 + cw * (i % PER_ROW) as f64 + cw / 2.0;
-                let cy = y + (i / PER_ROW) as f64 * CELL + 28.0;
-                crate::batteries::cell(s, &canvas, &cfg, &pal, g, cx, cy, cw, true, true);
+                let row = y + (i / PER_ROW) as f64 * CELL;
+                let cy = row + 28.0;
+                let key = Hit::Battery(i);
+                let chosen = self.charge.reveal.target() > 0.0 && self.charge.open.as_deref() == Some(g.id.as_str());
+                let lit = 0.10 * self.feel.on(key, chosen, now) + 0.07 * self.feel.glow(key, now);
+                feel::scaled(s, self.feel.scale(key, feel::SMALL, now), cx, cy, || {
+                    fill(s, &rounded(cx - 26.0, cy - 26.0, 52.0, 52.0, 26.0), pal.ink_main.alpha(lit));
+                    crate::batteries::cell(s, &canvas, &cfg, &pal, g, cx, cy, cw, true, true);
+                });
+                hits.push((key, cx - cw / 2.0, row + shift, cw, CELL));
             }
             y += gadgets.len().div_ceil(PER_ROW) as f64 * CELL + 6.0;
+            y += self.draw_charge(s, now, x0, y - 6.0, inner, shift, &mut hits);
         }
         let (level, muted) = self.app.volume.get().unwrap_or((0.0, false));
         let mid = y + SOUND / 2.0;

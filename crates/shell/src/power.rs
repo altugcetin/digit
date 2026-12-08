@@ -104,6 +104,7 @@ pub fn refresh(app: &Rc<App>) {
         if app.battery.replace(now) == now {
             return;
         }
+        crate::batterylog::note(&app);
         crate::batterywidget::changed();
         if let Some(c) = app.control.borrow().as_ref() {
             c.changed();

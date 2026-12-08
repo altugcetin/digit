@@ -11,6 +11,9 @@ const DEVICE: &str = "org.freedesktop.UPower.Device";
 #[derive(Clone, Debug, PartialEq)]
 pub struct Gadget {
     pub path: String,
+    /// Stays the same for one device across connections (its serial or address), for its
+    /// battery history.
+    pub id: String,
     pub name: String,
     pub glyph: &'static str,
     pub level: u8,
@@ -96,6 +99,7 @@ async fn read(conn: &zbus::Connection, path: &str) -> Option<Gadget> {
     let level: u32 = proxy.get_property("BatteryLevel").await.unwrap_or(0);
     let state: u32 = proxy.get_property("State").await.unwrap_or(0);
     let model: String = proxy.get_property("Model").await.unwrap_or_default();
+    let serial: String = proxy.get_property("Serial").await.unwrap_or_default();
     let (value, label) = match coarse(level) {
         Some((v, l)) => (v, Some(l)),
         None => {
@@ -112,7 +116,11 @@ async fn read(conn: &zbus::Connection, path: &str) -> Option<Gadget> {
     } else {
         tidy(&model)
     };
-    Some(Gadget { path: path.to_string(), name, glyph: if own { "laptop" } else { glyph(kind) }, level: value, coarse: label, charging: state == 1, own })
+    let id = match serial.trim() {
+        "" => path.rsplit('/').next().unwrap_or(path).to_string(),
+        s => format!("upower:{}", s.to_lowercase()),
+    };
+    Some(Gadget { path: path.to_string(), id, name, glyph: if own { "laptop" } else { glyph(kind) }, level: value, coarse: label, charging: state == 1, own })
 }
 
 async fn scan(conn: &zbus::Connection) -> Vec<Gadget> {

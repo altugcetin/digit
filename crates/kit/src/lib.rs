@@ -36,6 +36,7 @@ pub mod wallfocus;
 pub mod recent;
 pub mod trash;
 pub mod screentime;
+pub mod batterylog;
 pub mod screens;
 pub mod secret;
 pub mod deskwidget;
