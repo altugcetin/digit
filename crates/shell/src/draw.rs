@@ -25,10 +25,13 @@ thread_local! {
     static GROWN: std::cell::Cell<f64> = const { std::cell::Cell::new(1.0) };
     /// The family text and numbers are drawn in instead of the shell's own, while [`in_font`] runs.
     static FAMILY: RefCell<String> = const { RefCell::new(String::new()) };
+    /// Outlines unhinted (see [`layout`]), but glyphs on whole pixels: placed at fractions,
+    /// each glyph is kept once for every fraction it lands on, and the GL renderer's glyph
+    /// cache fills and is redrawn all the more often.
     static UNHINTED: gtk::cairo::FontOptions = {
         let mut o = gtk::cairo::FontOptions::new().expect("cairo font options");
         o.set_hint_style(gtk::cairo::HintStyle::None);
-        o.set_hint_metrics(gtk::cairo::HintMetrics::Off);
+        o.set_hint_metrics(gtk::cairo::HintMetrics::On);
         o.set_antialias(gtk::cairo::Antialias::Gray);
         o
     };
