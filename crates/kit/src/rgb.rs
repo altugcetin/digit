@@ -6,6 +6,74 @@ use std::time::Duration;
 
 const KEY: &str = "rgb_lighting";
 pub const LOGIN: &str = "rgb_on_login";
+/// RGB lighting is off until turned on in Settings; nothing runs OpenRGB before that.
+pub const ENABLED: &str = "rgb_enabled";
+/// Digit keeps OpenRGB's local server running, so each change skips a hardware scan.
+pub const SERVER: &str = "rgb_server";
+/// The user service Digit starts the server as. Only this one is ever stopped.
+const UNIT: &str = "digit-openrgb.service";
+const PORT: u16 = 6742;
+
+pub fn enabled() -> bool {
+    crate::prefs::flag(&crate::prefs::read(), ENABLED, false)
+}
+
+/// Some OpenRGB server accepts connections on this computer, whoever started it.
+pub fn server_listening() -> bool {
+    ["/proc/net/tcp", "/proc/net/tcp6"].iter().any(|f| std::fs::read_to_string(f).is_ok_and(|t| listens(&t)))
+}
+
+fn listens(table: &str) -> bool {
+    let port = format!(":{PORT:04X}");
+    table.lines().skip(1).any(|l| {
+        let mut cols = l.split_whitespace().skip(1);
+        // The local address, then the remote one, then the state; 0A is listening.
+        cols.next().is_some_and(|local| local.ends_with(&port)) && cols.nth(1) == Some("0A")
+    })
+}
+
+/// An OpenRGB server runs, perhaps still scanning before it listens.
+fn server_process() -> bool {
+    let Ok(dir) = std::fs::read_dir("/proc") else { return false };
+    dir.flatten().any(|e| std::fs::read(e.path().join("cmdline")).is_ok_and(|c| {
+        let mut args = c.split(|b| *b == 0);
+        args.next().is_some_and(|p| p.ends_with(b"openrgb")) && args.any(|a| a == b"--server")
+    }))
+}
+
+pub fn server_running() -> bool {
+    server_listening() || server_process()
+}
+
+// A CLI call while the server is still scanning would scan the hardware beside it.
+async fn settle_server() {
+    for _ in 0..80 {
+        if server_listening() || !server_process() { return }
+        glib::timeout_future(Duration::from_millis(250)).await;
+    }
+}
+
+async fn systemd(args: &[&str]) -> Result<(), String> {
+    let p = gio::Subprocess::newv(&args.iter().map(std::ffi::OsStr::new).collect::<Vec<_>>(), gio::SubprocessFlags::STDOUT_SILENCE | gio::SubprocessFlags::STDERR_PIPE)
+        .map_err(|e| e.to_string())?;
+    let (_, err) = p.communicate_utf8_future(None).await.map_err(|e| e.to_string())?;
+    if p.is_successful() { return Ok(()) }
+    Err(err.as_deref().and_then(|e| e.lines().last()).unwrap_or("systemd failed").chars().take(160).collect())
+}
+
+/// Starts the server as a user service of its own, not a child of Digit, unless one runs.
+pub async fn start_server() -> Result<(), String> {
+    if server_running() { return Ok(()) }
+    let program = glib::find_program_in_path(crate::optional::OPENRGB.program).ok_or("OpenRGB isn't installed")?;
+    let program = program.to_str().ok_or("OpenRGB's path isn't valid")?;
+    systemd(&["systemd-run", "--user", "--quiet", "--collect", "--unit", UNIT, "--description", "OpenRGB server started by Digit",
+        "--", program, "--server", "--server-host", "127.0.0.1"]).await
+}
+
+/// Stops the server Digit started, if it runs; one started some other way keeps running.
+pub async fn stop_server() {
+    let _ = systemd(&["systemctl", "--user", "--quiet", "stop", UNIT]).await;
+}
 
 /// Follow the wallpaper lighting sample unless the user chose a fixed accent or monochrome.
 pub fn accent() -> String {
@@ -233,7 +301,10 @@ async fn lock() -> Result<std::fs::File, String> {
     let file = std::fs::OpenOptions::new().write(true).create(true).truncate(false)
         .open(glib::user_runtime_dir().join("digit-openrgb.lock")).map_err(|e| e.to_string())?;
     for _ in 0..300 {
-        if file.try_lock().is_ok() { return Ok(file) }
+        if file.try_lock().is_ok() {
+            settle_server().await;
+            return Ok(file);
+        }
         glib::timeout_future(Duration::from_millis(100)).await;
     }
     Err("OpenRGB is busy. Try again.".into())
@@ -384,6 +455,16 @@ mod tests {
         }
         assert_eq!(wallpaper_color("#a744ba").as_deref(), Some("#DD2AFF"));
         assert_eq!(wallpaper_color("invalid"), None);
+    }
+
+    #[test]
+    fn a_server_counts_only_while_it_listens_on_its_port() {
+        let head = "  sl  local_address rem_address   st tx_queue rx_queue\n";
+        assert!(listens(&format!("{head}   0: 0100007F:1A56 00000000:0000 0A 00000000:00000000\n")));
+        // A connection to the server, or another port listening, is no server here.
+        assert!(!listens(&format!("{head}   0: 0100007F:B2C4 0100007F:1A56 01 00000000:00000000\n")));
+        assert!(!listens(&format!("{head}   0: 0100007F:1A57 00000000:0000 0A 00000000:00000000\n")));
+        assert!(!listens(head));
     }
 
     #[test]

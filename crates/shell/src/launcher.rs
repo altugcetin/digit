@@ -109,7 +109,7 @@ enum Act {
     Spawn(Vec<String>),
 }
 
-const PAGES: [(&str, &str, &str, &str, &str); 19] = [
+const PAGES: [(&str, &str, &str, &str, &str); 20] = [
     ("wifi", "Wi-Fi", "Settings", "wifi", "wifi wi-fi wireless wlan network internet hotspot password ssid"),
     ("bluetooth", "Bluetooth", "Settings", "bluetooth", "bluetooth pair pairing headphones headset mouse keyboard controller adapter blueman"),
     ("displays", "Displays", "Settings", "monitor", "display displays monitor monitors screen resolution refresh rate hz scale rotation arrange"),
@@ -118,6 +118,7 @@ const PAGES: [(&str, &str, &str, &str, &str); 19] = [
     ("updates", "Software updates", "Settings", "system_update_alt", "update updates upgrade security patch packages"),
     ("apps", "Default and startup apps", "Settings", "apps", "apps applications default startup autostart browser"),
     ("drivers", "Drivers and firmware", "Settings", "memory", "driver drivers nvidia amd intel gpu firmware graphics"),
+    ("accessories", "Accessories", "Settings", "devices_other", "accessories rgb openrgb lights led lighting headset battery receiver razer barracuda"),
     ("appearance", "Appearance", "Settings", "palette", "appearance theme accent color colors scheme icons corners roundness surfaces dark density effects blur shadow rendering"),
     ("dock", "Dock", "Settings", "dock_to_bottom", "dock icons magnification autohide badges"),
     ("notch", "Notch and menu bar", "Settings", "toolbar", "notch island bar menubar menu tray call panels"),

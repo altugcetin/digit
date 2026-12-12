@@ -1,4 +1,5 @@
-//! Respond to palette changes without keeping OpenRGB or a polling loop running.
+//! Respond to palette changes without keeping OpenRGB or a polling loop running. Nothing here
+//! runs until RGB lighting is turned on in Settings.
 use gtk::glib;
 use std::cell::{Cell, RefCell};
 use std::time::Duration;
@@ -10,7 +11,16 @@ thread_local! {
 
 pub fn start() {
     ACCENT.with(|last| last.replace(Some(kit::rgb::accent())));
-    if kit::prefs::flag(&kit::prefs::read(), kit::rgb::LOGIN, false) {
+    let prefs = kit::prefs::read();
+    if !kit::rgb::enabled() || !kit::optional::present(&kit::optional::OPENRGB) { return }
+    if kit::prefs::flag(&prefs, kit::rgb::SERVER, false) {
+        glib::spawn_future_local(async {
+            if let Err(e) = kit::rgb::start_server().await {
+                eprintln!("digit: OpenRGB server: {e}");
+            }
+        });
+    }
+    if kit::prefs::flag(&prefs, kit::rgb::LOGIN, false) {
         schedule(true);
     }
 }
@@ -24,7 +34,7 @@ pub fn accent_changed() {
         *previous = accent;
         true
     });
-    if changed && kit::rgb::Scene::load().lights.iter().any(|l| l.accent) {
+    if changed && kit::rgb::enabled() && kit::rgb::Scene::load().lights.iter().any(|l| l.accent) {
         schedule(false);
     }
 }

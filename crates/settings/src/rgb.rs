@@ -5,26 +5,54 @@ use std::cell::RefCell;
 use std::collections::VecDeque;
 use std::rc::Rc;
 
-pub fn build() -> gtk::Widget {
-    let (scroll, body) = ui::page("RGB lighting", "Control device lights with OpenRGB. Effects and controls vary by device.");
-    if !desktop::needs(&body, &kit::optional::OPENRGB, "RGB lighting") {
-        return scroll.upcast();
+/// The RGB lighting part of Accessories: a switch, and while it's on, OpenRGB's devices,
+/// its server, the lighting and its profiles.
+pub fn section(body: &gtk::Box) {
+    let card = desktop::section(body, "RGB lighting");
+    let (row, end) = ui::row(Some("colors"), "RGB lighting", "Control device lights with OpenRGB. Effects vary by device");
+    let switch = gtk::Switch::new();
+    switch.set_valign(gtk::Align::Center);
+    end.append(&switch);
+    card.append(&row);
+    let tools = gtk::Box::new(gtk::Orientation::Vertical, 2);
+    card.append(&tools);
+    let more = gtk::Box::new(gtk::Orientation::Vertical, 4);
+    body.append(&more);
+    let fill = move |on: bool| {
+        for b in [&tools, &more] {
+            while let Some(child) = b.first_child() { b.remove(&child); }
+        }
+        if on { content(&tools, &more); }
+    };
+    let on = rgb::enabled();
+    fill(on);
+    ui::bind_switch(&switch, on, move |on| {
+        if !desktop::save(rgb::ENABLED, on.into()) { return false }
+        // Off means nothing of Digit's runs OpenRGB, its server included.
+        if !on { glib::spawn_future_local(rgb::stop_server()); }
+        fill(on);
+        true
+    });
+}
+
+fn content(tools: &gtk::Box, more: &gtk::Box) {
+    if !desktop::needs(more, &kit::optional::OPENRGB, "RGB lighting") {
+        return;
     }
-    let tools = desktop::section(&body, "OpenRGB");
     let (row, _) = ui::row(Some("devices"), "Scanning for lights…", "");
     let refresh = ui::button("Refresh", "");
     refresh.connect_clicked(|_| {
         rgb::invalidate();
-        crate::reload("rgb");
+        crate::reload("accessories");
     });
     let before = rgb::usb_snapshot();
-    let page = scroll.downgrade();
+    let page = more.downgrade();
     if let Some(monitor) = kit::device_support::watch(move || {
         if page.upgrade().is_some_and(|w| w.is_mapped()) && before != rgb::usb_snapshot() {
-            crate::reload("rgb");
+            crate::reload("accessories");
         }
     }) {
-        kit::tag::set(&scroll, "rgb-hotplug", monitor);
+        kit::tag::set(more, "rgb-hotplug", monitor);
     }
     let open = ui::button("Launch OpenRGB", "");
     open.connect_clicked(|_| {
@@ -33,10 +61,18 @@ pub fn build() -> gtk::Widget {
         }
     });
     tools.append(&row);
-    let weak = body.downgrade();
+    server_row(tools);
+    let serving = prefs::get_bool(&prefs::read(), rgb::SERVER, false);
+    let (tools, weak) = (tools.clone(), more.downgrade());
     glib::spawn_future_local(async move {
+        // The server scans once as it starts; the list below then comes from it.
+        if serving && let Err(e) = rgb::start_server().await {
+            eprintln!("digit-settings: OpenRGB server: {e}");
+        }
         let found = rgb::scan().await;
-        let Some(body) = weak.upgrade() else { return };
+        // Switched off, or off and on again, while it scanned: what it found belongs to no one.
+        let Some(more) = weak.upgrade() else { return };
+        if row.parent().as_ref() != Some(tools.upcast_ref()) { return }
         tools.remove(&row);
         let status = match &found {
             Ok((devices, _)) => match devices.len() {
@@ -49,15 +85,39 @@ pub fn build() -> gtk::Widget {
         let (ready, slot) = ui::row(Some("devices"), "Devices", &status);
         slot.append(&refresh);
         slot.append(&open);
-        tools.append(&ready);
-        let Ok((devices, profiles)) = found else { return };
-        if !devices.is_empty() { editor(&body, devices); }
-        profile_rows(&body, profiles);
-        let card = desktop::section(&body, "Startup");
-        desktop::toggle(&card, "login", "Apply on login", "Restore the last lighting settings or profile applied here", rgb::LOGIN,
+        tools.prepend(&ready);
+        desktop::toggle(&tools, "login", "Apply on login", "Restore the last lighting settings or profile applied here", rgb::LOGIN,
             prefs::get_bool(&prefs::read(), rgb::LOGIN, false));
+        let Ok((devices, profiles)) = found else { return };
+        if !devices.is_empty() { editor(&more, devices); }
+        profile_rows(&more, profiles);
     });
-    scroll.upcast()
+}
+
+/// Keeps OpenRGB's server running, so a change reaches the lights without a hardware scan.
+fn server_row(card: &gtk::Box) {
+    let on = prefs::get_bool(&prefs::read(), rgb::SERVER, false);
+    let sub = if !on && rgb::server_running() {
+        "Running already, started outside Digit"
+    } else {
+        "Lights change at once instead of after a scan. Digit starts it when you log in"
+    };
+    let (row, end) = ui::row(Some("bolt"), "OpenRGB server", sub);
+    let switch = gtk::Switch::new();
+    switch.set_valign(gtk::Align::Center);
+    ui::bind_switch(&switch, on, |on| {
+        if !desktop::save(rgb::SERVER, on.into()) { return false }
+        glib::spawn_future_local(async move {
+            if on {
+                if let Err(e) = rgb::start_server().await { ui::fail(&format!("Couldn't start the OpenRGB server. {e}")); }
+            } else {
+                rgb::stop_server().await;
+            }
+        });
+        true
+    });
+    end.append(&switch);
+    card.append(&row);
 }
 
 fn picker(card: &gtk::Box, icon: &str, title: &str, sub: &str, options: &[String], index: usize) -> gtk::DropDown {
@@ -306,7 +366,7 @@ fn submit(job: Job) {
         ui::end();
         if crate::main_window().is_some() {
             if let Some(e) = failure { ui::fail(&e); } else { ui::done(message); }
-            if refresh { crate::reload("rgb"); }
+            if refresh { crate::reload("accessories"); }
         }
     });
 }

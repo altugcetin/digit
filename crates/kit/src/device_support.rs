@@ -10,7 +10,7 @@ pub const DISABLED: &str = "device_support_disabled";
 const SHOWN: &str = "device_support_shown";
 const DECLINED: &str = "device_support_declined";
 pub const NOTICE: &str = "Apps in the active local session will have raw read and write access to USB receivers of this model.";
-pub const LATER: &str = "You can enable support anytime in Settings → Drivers.";
+pub const LATER: &str = "You can enable support anytime in Settings → Accessories.";
 
 impl Model {
     pub fn name(self) -> &'static str {
@@ -168,7 +168,7 @@ impl Receiver {
                     }
                 }
                 Some(126 | 127) => Err("Authorization cancelled or denied".into()),
-                _ => Err("Could not apply the device rule. Check Settings → Drivers.".into()),
+                _ => Err("Could not apply the device rule. Check Settings → Accessories.".into()),
             }
         }).await.map_err(|_| "Could not change device support".to_string())?
     }

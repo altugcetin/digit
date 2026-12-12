@@ -488,3 +488,40 @@ fn recording_page_tracks_optional_recorder_and_indexes_rows() {
         assert!(!path.exists(), "clearing the stream address removes its private file");
     }
 }
+
+#[test]
+fn rgb_lighting_stays_off_until_turned_on_and_then_asks_for_openrgb() {
+    let Some(_) = std::env::var_os("DIGIT_SETTINGS_ACCESSORIES_TEST") else {
+        let root = std::env::temp_dir().join(format!("digit-accessories-test-{}", std::process::id()));
+        let bin = root.join("bin");
+        std::fs::create_dir_all(&bin).unwrap();
+        let status = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", "tests::rgb_lighting_stays_off_until_turned_on_and_then_asks_for_openrgb", "--nocapture"])
+            .env("DIGIT_SETTINGS_ACCESSORIES_TEST", "1")
+            .env("XDG_CONFIG_HOME", root.join("config"))
+            .env("XDG_STATE_HOME", root.join("state"))
+            .env("XDG_CACHE_HOME", root.join("cache"))
+            .env("PATH", &bin)
+            .status().unwrap();
+        std::fs::remove_dir_all(root).unwrap();
+        assert!(status.success());
+        return;
+    };
+    if let Err(e) = gtk::init() {
+        eprintln!("Skipping accessories GTK checks without a display: {e}");
+        return;
+    }
+    let page = crate::build_page("accessories");
+    let labels = |page: &gtk::Widget| widgets(page).into_iter().filter_map(|w| w.downcast::<gtk::Label>().ok()).map(|l| l.text().to_string()).collect::<Vec<_>>();
+    let shown = labels(&page);
+    assert!(shown.iter().any(|t| t == "Headset batteries"));
+    assert!(!shown.iter().any(|t| t == "OpenRGB isn't installed" || t == "Scanning for lights…"), "nothing of OpenRGB shows while it's off");
+    let switch = widgets(&page).into_iter().find_map(|w| w.downcast::<gtk::Switch>().ok()).unwrap();
+    assert!(!switch.is_active());
+    switch.set_active(true);
+    assert!(prefs::get_bool(&prefs::read(), kit::rgb::ENABLED, false));
+    assert!(labels(&page).iter().any(|t| t == "OpenRGB isn't installed"));
+    switch.set_active(false);
+    assert!(!labels(&page).iter().any(|t| t == "OpenRGB isn't installed"));
+    assert!(!prefs::get_bool(&prefs::read(), kit::rgb::ENABLED, true));
+}

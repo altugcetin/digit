@@ -1,3 +1,4 @@
+mod accessories;
 mod apps;
 mod battery;
 mod bluetooth;
@@ -36,7 +37,6 @@ pub(crate) const PAGES: [(&str, &str, &str, &str); 22] = [
     ("wifi", "Wi-Fi", "wifi", "Connections"),
     ("bluetooth", "Bluetooth", "bluetooth", "Connections"),
     ("appearance", "Appearance", "palette", "Personalize"),
-    ("rgb", "RGB lighting", "colors", "Personalize"),
     ("dock", "Dock", "dock_to_bottom", "Personalize"),
     ("notch", "Notch and menu bar", "toolbar", "Personalize"),
     ("desktop", "Desktop", "wallpaper", "Personalize"),
@@ -47,6 +47,7 @@ pub(crate) const PAGES: [(&str, &str, &str, &str); 22] = [
     ("mouse", "Mouse and touchpad", "mouse", "Workspace"),
     ("displays", "Displays", "monitor", "Workspace"),
     ("power", "Lock and power", "power_settings_new", "System"),
+    ("accessories", "Accessories", "devices_other", "System"),
     ("screenshots", "Screenshots", "screenshot_region", "System"),
     ("recording", "Recording", "radio_button_checked", "System"),
     ("screentime", "Screen Time", "hourglass_top", "System"),
@@ -81,7 +82,7 @@ thread_local! {
 
 fn build_page(name: &str) -> gtk::Widget {
     match name {
-        "rgb" => rgb::build(),
+        "accessories" => accessories::build(),
         "wifi" => wifi::build(),
         "bluetooth" => bluetooth::build(),
         "updates" => updates::build(),
@@ -127,7 +128,7 @@ pub(crate) fn show(name: &str) {
         let name = if PAGES.iter().any(|p| p.0 == name) { name } else { "overview" };
         *current.borrow_mut() = name.to_string();
         // Optional tools may have been installed since the last visit.
-        if matches!(name, "recording" | "rgb") && let Some(old) = stack.child_by_name(name) {
+        if matches!(name, "recording" | "accessories") && let Some(old) = stack.child_by_name(name) {
             stack.remove(&old);
         }
         if stack.child_by_name(name).is_none() {

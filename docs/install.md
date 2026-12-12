@@ -150,10 +150,19 @@ previous run in `install.log.1`.
 
 ## Optional RGB lighting
 
-Install the native `openrgb` package (tested with OpenRGB 1.1) and open
-**Settings → Personalize → RGB lighting**. Digit runs the CLI as your user.
-It does not start an SDK server. If a device is missing, check whether
-`openrgb --list-detailed` sees it with your normal account, then select **Refresh**.
+RGB lighting is off until you turn it on. Install the native `openrgb` package
+(tested with OpenRGB 1.1), open **Settings → System → Accessories** and turn on
+**RGB lighting**. Until then Digit never runs OpenRGB. Digit runs the CLI as your
+user. If a device is missing, check whether `openrgb --list-detailed` sees it
+with your normal account, then select **Refresh**.
+
+Without a server, every OpenRGB call scans the hardware first, which can take
+seconds. **OpenRGB server** keeps a local server running
+(`openrgb --server --server-host 127.0.0.1`) so changes reach the lights at once.
+Digit starts it as its own user service, `digit-openrgb.service`, not as a child
+of the shell, and starts it again when you log in. Turning the option or RGB
+lighting off stops only that service. A server you started yourself is used
+as it is and left running.
 
 Choose a device or **All devices**, select an effect and press **Apply**.
 Shared effects, brightness and speed depend on hardware support. **Match desktop
@@ -181,7 +190,7 @@ Protocol references include the [Linux Barracuda X observations](https://github.
 and [USB bridge framing](https://github.com/mehdibouchami/razer-barracuda-x-battery/blob/main/src/Protocol.cs).
 
 Connect the receiver while Digit is running and choose **Yes**, or open
-**Settings → Drivers → Additional device support** and choose **Enable**.
+**Settings → System → Accessories → Headset batteries** and choose **Enable**.
 If the receiver is already connected when Digit starts, the first prompt
 appears after five seconds. Approve the change through polkit. **No** skips
 this connection and future startups. Reconnecting the USB receiver while
@@ -190,7 +199,7 @@ again for this device** saves a per-user preference and keeps the manual option
 available. Receivers with no usable serial share this preference by model.
 
 The optional rule gives applications in the active local session raw read and
-write access to receivers of that model. **Disable** in Drivers stops Digit’s
+write access to receivers of that model. **Disable** in Accessories stops Digit’s
 USB battery checks and prompts for this model until you choose **Enable**.
 If Digit installed an access rule, disabling also removes it through polkit.
 Reconnect the receiver to drop any remaining USB access from that rule.
