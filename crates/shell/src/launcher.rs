@@ -94,7 +94,7 @@ impl Kind {
 }
 
 enum Act {
-    App(usize),
+    App { index: usize, flatpak: bool },
     Window(u64),
     Copy(String),
     Emoji(String),
@@ -1205,7 +1205,8 @@ impl Launcher {
                 });
                 for (i, hit) in hits {
                     let e = &apps[i];
-                    items.push(Item { kind: Kind::App, act: Act::App(i), title: e.name.clone(), detail: e.detail.clone(), look: look(e), score: hit });
+                    let act = Act::App { index: i, flatpak: e.flatpak_id.is_some() };
+                    items.push(Item { kind: Kind::App, act, title: e.name.clone(), detail: e.detail.clone(), look: look(e), score: hit });
                 }
             }
             // With PrismLauncher on in Settings, instances matching what's typed show among the
@@ -1561,9 +1562,9 @@ impl Launcher {
                 let argv: Vec<&std::ffi::OsStr> = argv.iter().map(std::ffi::OsStr::new).collect();
                 let _ = gio::Subprocess::newv(&argv, gio::SubprocessFlags::STDOUT_SILENCE | gio::SubprocessFlags::STDERR_SILENCE);
             }
-            Act::App(i) => {
+            Act::App { index, .. } => {
                 let list = app.apps.list();
-                if let Some(e) = list.get(i) {
+                if let Some(e) = list.get(index) {
                     app.apps.launch(e);
                 }
             }
@@ -1643,6 +1644,19 @@ impl Launcher {
             }
         });
     }
+}
+
+// Monochrome Flatpak cube, independent of the installed icon theme.
+fn flatpak_glyph(s: &gtk::Snapshot, right: f64, mid: f64, ink: Rgb) {
+    thread_local! {
+        static CUBE: gsk::Path = gsk::Path::parse(
+            "M7 0 L13 4 V10 L7 14 L1 10 V4 Z M7 2 L2.5 5 L7 8 Z M7 8 V12 L11.5 9 V5 Z"
+        ).unwrap();
+    }
+    s.save();
+    s.translate(&graphene::Point::new((right - 14.0) as f32, (mid - 7.0) as f32));
+    CUBE.with(|path| s.append_fill(path, gsk::FillRule::EvenOdd, &ink.rgba()));
+    s.restore();
 }
 
 fn look(e: &crate::apps::Entry) -> Look {
@@ -2003,10 +2017,18 @@ impl State {
                             s.restore();
                         }
                     }
-                    let detail_w = 220.0;
+                    let detail_right = PAD + WIDTH - INSET - 16.0;
+                    let detail_slot = 220.0;
+                    let mut detail_w = detail_slot;
+                    if matches!(self.items[i].act, Act::App { flatpak: true, .. }) {
+                        let gap = if detail.is_empty() { 0.0 } else { 6.0 };
+                        detail_w -= 14.0 + gap;
+                        let width = draw::width(&canvas, &cfg, &detail, 13.0, Face::Text(420)).min(detail_w);
+                        flatpak_glyph(s, detail_right - width - gap, mid, detail_ink);
+                    }
                     let x = PAD + INSET + 52.0;
-                    draw::text(s, &canvas, &cfg, &title, 15.0, Face::Text(if on { 560 } else { 480 }), title_ink, x, mid, WIDTH - 2.0 * INSET - 52.0 - 20.0 - detail_w, pango::Alignment::Left);
-                    draw::text(s, &canvas, &cfg, &detail, 13.0, Face::Text(420), detail_ink, PAD + WIDTH - INSET - 16.0 - detail_w, mid, detail_w, pango::Alignment::Right);
+                    draw::text(s, &canvas, &cfg, &title, 15.0, Face::Text(if on { 560 } else { 480 }), title_ink, x, mid, WIDTH - 2.0 * INSET - 52.0 - 20.0 - detail_slot, pango::Alignment::Left);
+                    draw::text(s, &canvas, &cfg, &detail, 13.0, Face::Text(420), detail_ink, detail_right - detail_w, mid, detail_w, pango::Alignment::Right);
                 }
             }
             top += h;

@@ -1,6 +1,5 @@
 use crate::app::App;
-use gio_unix::DesktopAppInfo;
-use gtk::{gio, glib, prelude::*};
+use gtk::{gio, glib};
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
 use std::os::unix::fs::MetadataExt;
 use std::rc::Rc;
@@ -28,7 +27,7 @@ fn safe_name(s: &str) -> bool {
 fn target(app: &App, key: &str) -> Target {
     let list = app.apps.list();
     let entry = app.apps.find(key).and_then(|i| list.get(i));
-    let flatpak = entry.and_then(|e| e.info.downcast_ref::<DesktopAppInfo>()).and_then(|d| d.string("X-Flatpak")).map(|s| s.to_string()).filter(|s| safe_name(s));
+    let flatpak = entry.and_then(|e| e.flatpak_id.clone()).filter(|s| safe_name(s));
     let exe = entry.map(|e| e.exec.clone()).filter(|x| safe_name(x) && !matches!(x.as_str(), "flatpak" | "gtk-launch" | "gio") && !KEEP.contains(&x.as_str()) && !GENERIC.contains(&x.as_str()) && !x.starts_with("python"));
     let mut ids = vec![key.trim_end_matches(".desktop").to_lowercase()];
     if let Some(e) = entry {
