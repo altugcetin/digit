@@ -606,6 +606,8 @@ sessions() {
         fi
         rm -f "$tmp"
     fi
+    # Only this root-owned executable can apply optional receiver rules through polkit.
+    superuser install -D -m 755 "$ROOT/target/release/digit-device-support" /usr/lib/digit/device-support || warn "Optional USB receiver support is unavailable."
     # The lock screen's own PAM service, which signs in as login does; one already there is kept.
     if [ ! -e /etc/pam.d/digit ]; then
         superuser install -D -m 644 "$ROOT/data/pam/digit" /etc/pam.d/digit || warn "Could not add Digit's PAM service; the lock screen uses login's."
@@ -625,6 +627,17 @@ uninstall() {
     if unowned /etc/pam.d/digit && cmp -s "$ROOT/data/pam/digit" /etc/pam.d/digit; then
         superuser rm -f /etc/pam.d/digit
     fi
+    if unowned /usr/lib/digit/device-support; then
+        superuser rm -f /usr/lib/digit/device-support
+    fi
+    local rule
+    for rule in "$ROOT"/data/udev/70-digit-*.rules; do
+        f="/etc/udev/rules.d/${rule##*/}"
+        if unowned "$f" && cmp -s "$rule" "$f"; then
+            superuser rm -f "$f"
+            superuser udevadm control --reload-rules
+        fi
+    done
     run rm -f "$BIN/digit-session"
     local a
     for a in "${APPS[@]}"; do

@@ -20,6 +20,19 @@ separate process (see below).
 9. **Desktop settings are plain files.** Digit's own options live in `~/.config/digit/config.toml`, written atomically (temporary file and rename).
 10. **App theming is opt-in.** `theme_gtk` and `theme_qt` default to false. Digit does not change GTK/Qt configuration, desktop gsettings or toolkit session environment unless requested in Settings. The shell is the only toolkit theme writer; it snapshots original files and explicit gsettings values under `$XDG_STATE_HOME/digit/app-themes` (default `~/.local/state/digit/app-themes`) before enabling a toolkit, and restores them when disabled. Icon and window-button choices apply only on explicit changes in Settings.
 
+### Optional device support
+
+Settings and the shell request explicit consent before invoking the root-owned
+`/usr/lib/digit/device-support` through `pkexec`. This one-shot executable ships
+with Digit, has no setuid bit and uses the default polkit authorization.
+It accepts only an enable or disable action and a compiled-in model key.
+It never executes a shell or reads rule content from the user's installation.
+It checks the connected USB ID before enabling, refuses to overwrite custom
+rules and removes only matching rule files. The rule grants active local
+sessions raw HID access for that USB model. It applies to other applications
+in those sessions too. Reconnect the receiver after disabling.
+
+
 ## Store
 
 - **Flatpak** runs from an argument list. Flathub is added for your user, so its apps

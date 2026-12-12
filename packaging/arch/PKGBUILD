@@ -83,6 +83,7 @@ package() {
   for b in "${_bins[@]}"; do
     install -Dm755 "target/release/$b" "$pkgdir/usr/bin/$b"
   done
+  install -Dm755 target/release/digit-device-support "$pkgdir/usr/lib/digit/device-support"
   install -Dm755 data/session/digit-session "$pkgdir/usr/bin/digit-session"
   install -Dm644 -t "$pkgdir/usr/share/wayland-sessions" data/session/*.desktop
   install -Dm644 -t "$pkgdir/usr/share/applications" data/applications/*.desktop

@@ -632,6 +632,10 @@ async fn register(conn: &zbus::Connection, id: &str) -> Result<(), String> {
     authority.call::<_, _, ()>("RegisterAuthenticationAgent", &(subject(id), locale, PATH)).await.map_err(|e| e.to_string())
 }
 
+pub fn active() -> bool {
+    LIVE.with(|l| l.borrow().is_some())
+}
+
 pub fn start(app: &Rc<App>) {
     APP.with(|a| *a.borrow_mut() = Rc::downgrade(app));
     let (tx, rx) = async_channel::unbounded::<Event>();

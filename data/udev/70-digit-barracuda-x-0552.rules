@@ -1,0 +1,2 @@
+# Razer Barracuda X (2022) Macronix USB receiver
+SUBSYSTEM=="hidraw", ATTRS{idVendor}=="1532", ATTRS{idProduct}=="0552", TAG+="uaccess"

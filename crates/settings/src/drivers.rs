@@ -7,7 +7,7 @@ fn base(v: &str) -> &str {
 }
 
 pub fn build() -> gtk::Widget {
-    let (scroll, body) = ui::page("Drivers", "Drivers and their packages. Changes are previewed first, use signed packages only, and take effect after a reboot.");
+    let (scroll, body) = ui::page("Drivers", "Manage driver packages and optional device support. Driver changes may require a restart.");
     let gpus = system::gpus();
     if gpus.is_empty() {
         let card = ui::card();
@@ -28,6 +28,15 @@ pub fn build() -> gtk::Widget {
     }
     if system::sound_without_firmware() {
         sound(&body);
+    }
+    let section = gtk::Box::new(gtk::Orientation::Vertical, 8);
+    body.append(&section);
+    support(&section);
+    let weak = section.downgrade();
+    if let Some(monitor) = kit::device_support::watch(move || {
+        if let Some(section) = weak.upgrade() { support(&section); }
+    }) {
+        kit::tag::set(&section, "digit-receivers", monitor);
     }
     scroll.upcast()
 }
@@ -245,4 +254,59 @@ fn switch(parent: Option<gtk::Window>, ids: Vec<String>, version: String) {
             },
         );
     });
+}
+
+fn support(section: &gtk::Box) {
+    use kit::device_support;
+    while let Some(child) = section.first_child() { section.remove(&child); }
+    let devices = device_support::connected();
+    section.set_visible(!devices.is_empty());
+    if devices.is_empty() { return }
+    section.append(&ui::heading("Additional device support"));
+    let card = ui::card();
+    section.append(&card);
+    let mut seen = Vec::new();
+    for device in devices {
+        if seen.contains(&device.model) { continue }
+        seen.push(device.model);
+        let enable = !device.enabled();
+        let sub = if enable {
+            "Show battery and charging status"
+        } else if device.accessible {
+            "Battery and charging status enabled"
+        } else {
+            "Reconnect the USB receiver to finish"
+        };
+        let (row, end) = ui::row(Some("headset_mic"), device.model.name(), sub);
+        card.append(&row);
+        let action = if enable { "Enable" } else { "Disable" };
+        let button = ui::button(action, if enable { "accent" } else { "" });
+        end.append(&button);
+        let weak = section.downgrade();
+        button.connect_clicked(move |b| {
+            let rule = device.changes_rule(enable);
+            let detail = match (enable, rule) {
+                (true, true) => device_support::NOTICE,
+                (false, true) => "Stop battery checks and remove Digit’s rule for this model. Reconnect the receiver to drop USB access.",
+                (true, false) => "Show battery and charging status using existing USB access.",
+                (false, false) => "Stop battery checks and support prompts for this model. System USB permissions will stay the same.",
+            };
+            let files = if rule { vec![device.model.path().to_string()] } else { Vec::new() };
+            let device = device.clone();
+            let weak = weak.clone();
+            ui::confirm(ui::root(b), &format!("{action} support for {}?", device.model.name()), detail, &files, action, "accent", move || {
+                if !ui::begin() { return }
+                ui::busy("Updating device support", None);
+                glib::spawn_future_local(async move {
+                    let result = device.change(enable).await;
+                    ui::end();
+                    match result {
+                        Ok(message) => ui::done(message),
+                        Err(message) => ui::fail(&message),
+                    }
+                    if let Some(section) = weak.upgrade() { support(&section); }
+                });
+            });
+        });
+    }
 }

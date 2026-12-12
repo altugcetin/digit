@@ -1,3 +1,6 @@
+mod hid;
+mod prompt;
+
 use crate::app::{App, Peek};
 use gtk::glib;
 use std::collections::HashMap;
@@ -142,19 +145,71 @@ async fn scan(conn: &zbus::Connection) -> Vec<Gadget> {
             out.push(g);
         }
     }
-    out.sort_by(|a, b| b.own.cmp(&a.own).then_with(|| a.name.cmp(&b.name)));
     out
 }
 
-pub fn start(app: &Rc<App>) {
+#[derive(Clone, Copy)]
+enum Source {
+    UPower,
+    BlueZ,
+    Hid,
+}
+
+#[derive(Default)]
+struct Batteries {
+    upower: Vec<Gadget>,
+    bluez: Vec<Gadget>,
+    hid: Vec<Gadget>,
+}
+
+impl Batteries {
+    fn update(&mut self, source: Source, list: Vec<Gadget>) -> Vec<Gadget> {
+        match source {
+            Source::UPower => self.upower = list,
+            Source::BlueZ => self.bluez = list,
+            Source::Hid => self.hid = list,
+        }
+        let mut out = self.upower.clone();
+        // Match across providers only. Two receivers of the same model can coexist.
+        for extra in [&self.bluez, &self.hid] {
+            let mut matched = vec![false; out.len()];
+            for g in extra {
+                let duplicate = out.iter().zip(&mut matched).find(|(old, used)| {
+                    !**used && !old.own && (old.id == g.id || old.name.eq_ignore_ascii_case(&g.name))
+                });
+                if let Some((_, used)) = duplicate {
+                    *used = true;
+                } else {
+                    out.push(g.clone());
+                }
+            }
+        }
+        out.sort_by(|a, b| b.own.cmp(&a.own).then_with(|| a.name.cmp(&b.name)).then_with(|| a.id.cmp(&b.id)));
+        out
+    }
+}
+
+async fn bluetooth(conn: &zbus::Connection) -> Vec<Gadget> {
+    kit::bluez::read(conn).await.devices.into_iter().filter(|d| d.connected).filter_map(|d| {
+        let level = d.battery.filter(|v| *v <= 100)?;
+        // Use the same history key as UPower when it reports the Bluetooth address.
+        let id = if d.address.is_empty() { d.path.clone() } else { format!("upower:{}", d.address.to_lowercase()) };
+        Some(Gadget { path: d.path, id, name: tidy(&d.name), glyph: kit::bluez::symbol(&d.icon), level, charging: false, coarse: None, own: false })
+    }).collect()
+}
+
+pub fn start(app: &Rc<App>) -> async_channel::Sender<()> {
     let weak = Rc::downgrade(app);
+    let (tx, rx) = async_channel::unbounded();
     glib::spawn_future_local(async move {
-        let Ok(conn) = crate::bus::system().await else { return };
-        let Ok(rule) = zbus::MatchRule::builder().msg_type(zbus::message::Type::Signal).sender(UPOWER).map(|b| b.build()) else { return };
-        let Ok(stream) = zbus::MessageStream::for_match_rule(rule, &conn, Some(32)).await else { return };
-        let stream = kit::signals::drained(stream);
+        let mut sources = Batteries::default();
         let mut warned: HashMap<String, u8> = HashMap::new();
-        let mut apply = |app: &Rc<App>, list: Vec<Gadget>| {
+        while let Ok((source, devices)) = rx.recv().await {
+            let Some(app) = weak.upgrade() else { break };
+            let list = sources.update(source, devices);
+            if *app.gadgets.borrow() == list {
+                continue;
+            }
             for g in list.iter().filter(|g| !g.own) {
                 let mark = warned.entry(g.path.clone()).or_insert(101);
                 if g.charging || g.level > 20 {
@@ -168,11 +223,53 @@ pub fn start(app: &Rc<App>) {
                 }
             }
             app.set_gadgets(list);
-        };
-        let first = scan(&conn).await;
-        let Some(app) = weak.upgrade() else { return };
-        apply(&app, first);
-        drop(app);
+        }
+    });
+
+    let usb = tx.clone();
+    let (wake, refresh) = async_channel::bounded(1);
+    prompt::start(app, wake.clone());
+    glib::spawn_future_local(async move {
+        loop {
+            let devices = gtk::gio::spawn_blocking(hid::scan).await.unwrap_or_default();
+            if usb.send((Source::Hid, devices)).await.is_err() { break }
+            use futures_util::FutureExt;
+            futures_util::select! {
+                _ = glib::timeout_future(Duration::from_secs(30)).fuse() => {},
+                result = refresh.recv().fuse() => {
+                    if result.is_err() { glib::timeout_future(Duration::from_secs(30)).await; }
+                }
+            }
+        }
+    });
+
+    let bt = tx.clone();
+    glib::spawn_future_local(async move {
+        let Ok(conn) = crate::bus::system().await else { return };
+        let Some(stream) = kit::bluez::changes(&conn).await else { return };
+        let stream = kit::signals::drained(stream);
+        while bt.send((Source::BlueZ, bluetooth(&conn).await)).await.is_ok() {
+            loop {
+                let Ok(msg) = stream.recv().await else { return };
+                let Ok(msg) = msg else { continue };
+                if msg.header().member().is_some_and(|m| matches!(m.as_str(), "InterfacesAdded" | "InterfacesRemoved"))
+                    || msg.body().deserialize::<(String, HashMap<String, zbus::zvariant::OwnedValue>, Vec<String>)>()
+                        .is_ok_and(|(iface, props, _)| iface == "org.bluez.Battery1" || props.contains_key("Connected") || props.contains_key("Alias"))
+                {
+                    break;
+                }
+            }
+            glib::timeout_future(Duration::from_millis(350)).await;
+            kit::signals::pending(&stream);
+        }
+    });
+
+    glib::spawn_future_local(async move {
+        let Ok(conn) = crate::bus::system().await else { return };
+        let Ok(rule) = zbus::MatchRule::builder().msg_type(zbus::message::Type::Signal).sender(UPOWER).map(|b| b.build()) else { return };
+        let Ok(stream) = zbus::MessageStream::for_match_rule(rule, &conn, Some(32)).await else { return };
+        let stream = kit::signals::drained(stream);
+        if tx.send((Source::UPower, scan(&conn).await)).await.is_err() { return }
         while let Ok(msg) = stream.recv().await {
             let Ok(msg) = msg else { continue };
             let member = msg.header().member().map(|m| m.to_string()).unwrap_or_default();
@@ -181,15 +278,42 @@ pub fn start(app: &Rc<App>) {
             }
             glib::timeout_future(Duration::from_millis(350)).await;
             kit::signals::pending(&stream);
-            let list = scan(&conn).await;
-            let Some(app) = weak.upgrade() else { break };
-            if *app.gadgets.borrow() != list {
-                apply(&app, list);
-            }
+            if tx.send((Source::UPower, scan(&conn).await)).await.is_err() { break }
         }
     });
+    wake
 }
 
 pub fn summary(list: &[Gadget]) -> Option<&Gadget> {
     list.iter().filter(|g| !g.own && !g.charging && g.level <= 20).min_by_key(|g| g.level)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn headset(id: &str, level: u8) -> Gadget {
+        Gadget { path: id.into(), id: id.into(), name: "Headset".into(), glyph: "headset_mic", level, charging: false, coarse: None, own: false }
+    }
+
+    #[test]
+    fn independent_snapshots_prefer_upower_and_restore_fallbacks() {
+        let mut sources = Batteries::default();
+        let mut bt = headset("upower:aa", 42);
+        bt.name = "Alias".into();
+        let up = headset("upower:aa", 43);
+        sources.update(Source::BlueZ, vec![bt.clone()]);
+        assert_eq!(sources.update(Source::UPower, vec![up.clone()]), vec![up.clone()]);
+        assert_eq!(sources.update(Source::Hid, vec![headset("usb", 55)]), vec![up]);
+        assert_eq!(sources.update(Source::UPower, vec![]), vec![bt, headset("usb", 55)]);
+        assert_eq!(sources.update(Source::BlueZ, vec![]), vec![headset("usb", 55)]);
+    }
+
+    #[test]
+    fn identical_receivers_keep_separate_battery_histories() {
+        let mut sources = Batteries::default();
+        let list = sources.update(Source::Hid, vec![headset("b", 12), headset("a", 80)]);
+        assert_eq!(list, vec![headset("a", 80), headset("b", 12)]);
+        assert_eq!(summary(&list).unwrap().id, "b");
+    }
 }

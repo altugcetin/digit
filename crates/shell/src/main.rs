@@ -212,14 +212,14 @@ fn run() {
     media::Players::start(&app);
     audio::start(&app);
     dock::apply(&app);
-    watch_config(&app);
     privacy::start(&app);
     gsr::restore(&app);
     gamebar::restore(&app);
     power::start(&app);
     powermode::start(&app);
     bluetooth::start(&app);
-    devices::start(&app);
+    let refresh_devices = devices::start(&app);
+    watch_config(&app, refresh_devices);
     batterylog::start(&app);
     phone::refresh(&app);
     // An update may bring new default shortcuts; regenerate digit's part of the Hyprland
@@ -396,13 +396,14 @@ fn place(app: &Rc<App>) {
     awake::keep(app);
 }
 
-fn theme_preferences() -> Vec<Option<toml::Value>> {
-    let prefs = kit::prefs::read();
+fn theme_preferences(prefs: &toml::Table) -> Vec<Option<toml::Value>> {
     ["theme_gtk", "theme_qt", "gtk_theme", "qt_theme", "qt_colors", "icon_theme", "cursor_theme", "cursor_size"].iter().map(|key| prefs.get(*key).cloned()).collect()
 }
 
-fn watch_config(app: &Rc<App>) {
-    let themes = Rc::new(std::cell::RefCell::new(theme_preferences()));
+fn watch_config(app: &Rc<App>, refresh_devices: async_channel::Sender<()>) {
+    let prefs = kit::prefs::read();
+    let themes = Rc::new(std::cell::RefCell::new(theme_preferences(&prefs)));
+    let disabled = Rc::new(std::cell::RefCell::new(prefs.get(kit::device_support::DISABLED).cloned()));
     let _ = std::fs::create_dir_all(config::dir());
     glib::timeout_add_seconds_local_once(3, confignote::check);
     let dir = gio::File::for_path(config::dir());
@@ -420,11 +421,19 @@ fn watch_config(app: &Rc<App>) {
         let weak = weak.clone();
         let pending = pending.clone();
         let themes = themes.clone();
+        let disabled = disabled.clone();
+        let refresh_devices = refresh_devices.clone();
         glib::timeout_add_local_once(std::time::Duration::from_millis(90), move || {
             pending.set(false);
             if let Some(app) = weak.upgrade() {
                 confignote::check();
-                let next = theme_preferences();
+                let prefs = kit::prefs::read();
+                let support = prefs.get(kit::device_support::DISABLED);
+                if disabled.borrow().as_ref() != support {
+                    disabled.replace(support.cloned());
+                    let _ = refresh_devices.try_send(());
+                }
+                let next = theme_preferences(&prefs);
                 let before = themes.replace(next.clone());
                 if before[..6] != next[..6] { theming::changed(before[5] != next[5]); }
                 if before[6..] != next[6..] { theming::cursor_changed(); }

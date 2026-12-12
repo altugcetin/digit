@@ -1,0 +1,2 @@
+# Razer Barracuda X Chroma USB receiver
+SUBSYSTEM=="hidraw", ATTRS{idVendor}=="1532", ATTRS{idProduct}=="0574", TAG+="uaccess"

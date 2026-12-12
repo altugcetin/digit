@@ -7,6 +7,8 @@ pub mod cursors;
 pub mod app;
 pub mod atomic;
 pub mod bluez;
+pub mod receivers;
+pub mod device_support;
 pub mod calc;
 pub mod color;
 pub mod corners;

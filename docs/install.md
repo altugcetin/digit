@@ -147,3 +147,52 @@ without a display, for headless setups.
 
 The log is saved without colors in `$XDG_CACHE_HOME/digit/install.log`, with the
 previous run in `install.log.1`.
+
+## Optional USB headset battery support
+
+Digit reads device batteries from UPower and connected Bluetooth devices from BlueZ.
+Digit also supports direct battery queries for these Razer USB receivers.
+
+| Headset | USB ID | Status |
+| --- | --- | --- |
+| Barracuda X Chroma | `1532:0574` | Tested on hardware |
+| Barracuda X (2022), Macronix | `1532:0552` | Experimental |
+| Barracuda X (2022), YS-Tech | `1532:0550` | Experimental |
+
+The 2022 readers query battery percentage and USB cable presence. The
+charging indicator on these models means a cable is connected, including
+when the battery is full. Digit leaves devices with a dedicated kernel
+driver to UPower. Each USB ID has its own access rule and preferences.
+
+Protocol references include the [Linux Barracuda X observations](https://github.com/leag/razer-barracuda/blob/main/docs/PROTOCOL.md#battery-and-cable-queries)
+and [USB bridge framing](https://github.com/mehdibouchami/razer-barracuda-x-battery/blob/main/src/Protocol.cs).
+
+Connect the receiver while Digit is running and choose **Yes**, or open
+**Settings → Drivers → Additional device support** and choose **Enable**.
+If the receiver is already connected when Digit starts, the first prompt
+appears after five seconds. Approve the change through polkit. **No** skips
+this connection and future startups. Reconnecting the USB receiver while
+Digit is running offers support again. **Never ask
+again for this device** saves a per-user preference and keeps the manual option
+available. Receivers with no usable serial share this preference by model.
+
+The optional rule gives applications in the active local session raw read and
+write access to receivers of that model. **Disable** in Drivers stops Digit’s
+USB battery checks and prompts for this model until you choose **Enable**.
+If Digit installed an access rule, disabling also removes it through polkit.
+Reconnect the receiver to drop any remaining USB access from that rule.
+Other system rules and standard UPower and Bluetooth readings are unaffected.
+
+### Adding a device
+
+Check UPower and BlueZ first. Each source in `crates/shell/src/devices.rs`
+publishes its complete list independently. An empty list clears that source.
+The shell combines the lists for battery history, notifications and widgets.
+
+For a USB receiver with a verified battery protocol, add its vendor and product
+IDs and rule to `crates/kit/src/receivers.rs`, the label to `device_support.rs`
+and the reader to `crates/shell/src/devices/hid.rs`. Check the interface too if the
+receiver exposes multiple HID nodes. Keep requests bounded, return no reading
+when disconnected, and test against the exact hardware before enabling a model.
+Ship a narrowly scoped optional rule if needed. Run the Barracuda hardware test
+with `cargo test -p digit-shell live_barracuda -- --ignored --nocapture`.
