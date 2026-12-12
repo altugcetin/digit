@@ -33,6 +33,7 @@ pub enum Ask {
 
 #[derive(Clone, Debug)]
 struct Stream {
+    source: u32,
     index: u32,
     owner: String,
     name: String,
@@ -104,6 +105,23 @@ struct Link {
     sock: BufReader<UnixStream>,
     version: u16,
     seq: u32,
+}
+
+fn generic_name(name: &str) -> bool {
+    let lower = name.to_ascii_lowercase();
+    name.trim().is_empty() || ["webrtc", "chromium", "voiceengine", "pulseaudio", "alsa", "pipewire"].iter().any(|g| lower.contains(g))
+}
+
+fn has_playback(owner: &str, name: &str, playing: &[(String, String)]) -> bool {
+    // Discord can reopen capture without process metadata. Keep the original
+    // owner for persisted mutes and use the app name only to pair streams.
+    playing.iter().any(|(other, app)| {
+        if !owner.is_empty() && !other.is_empty() {
+            owner == other
+        } else {
+            name.eq_ignore_ascii_case(app) && !generic_name(name)
+        }
+    })
 }
 
 impl Link {
@@ -196,13 +214,15 @@ impl Link {
             let get = |k: &std::ffi::CStr| String::from_utf8_lossy(props.get_bytes(k).unwrap_or_default()).trim_end_matches('\0').to_string();
             [c"pipewire.access.portal.app_id", c"application.process.binary", c"application.process.id"].into_iter().map(get).find(|v| !v.is_empty()).unwrap_or_default()
         };
-        let playing: Vec<String> = plays.iter().filter(|p| !p.corked).map(|p| owner(&p.props)).filter(|o| !o.is_empty()).collect();
+        let text = |props: &protocol::Props, p: protocol::Prop| String::from_utf8_lossy(props.get(p).unwrap_or_default()).trim_end_matches('\0').to_string();
+        let playing: Vec<_> = plays.iter().filter(|p| !p.corked)
+            .map(|p| (owner(&p.props), text(&p.props, protocol::Prop::ApplicationName))).collect();
         let mut names: Vec<Stream> = Vec::new();
-        let text = |o: &protocol::SourceOutputInfo, p: protocol::Prop| String::from_utf8_lossy(o.props.get(p).unwrap_or_default()).trim_end_matches('\0').to_string();
         for o in outputs.iter().filter(|o| !o.corked && !monitors.contains(&o.source_index) && live.contains(&o.source_index)) {
             let me = owner(&o.props);
-            let duplex = !me.is_empty() && playing.contains(&me);
-            names.push(Stream { index: o.index, name: text(o, protocol::Prop::ApplicationName), binary: text(o, protocol::Prop::ApplicationProcessBinary), owner: me, duplex, muted: o.muted });
+            let name = text(&o.props, protocol::Prop::ApplicationName);
+            let duplex = has_playback(&me, &name, &playing);
+            names.push(Stream { source: o.source_index, index: o.index, name, binary: text(&o.props, protocol::Prop::ApplicationProcessBinary), owner: me, duplex, muted: o.muted });
         }
         let muted = server.default_source_name.as_ref().and_then(|d| sources.iter().find(|s| s.name.as_c_str() == d.as_c_str())).map(|s| s.muted);
         Some((names, muted))
@@ -579,8 +599,49 @@ fn control(asks: mpsc::Receiver<(u64, Ask)>, news: async_channel::Sender<News>) 
 }
 
 const GRACE: i64 = 2_500_000;
+const SWITCH_GRACE: i64 = 9_000_000;
+
+struct Route {
+    index: u32,
+    source: u32,
+    lost: Option<i64>,
+}
+
+impl Stream {
+    fn call_key(&self) -> &str {
+        if generic_name(&self.name) { &self.owner } else { &self.name }
+    }
+}
+
+#[derive(Default)]
+struct Calls {
+    // Keep the last active input across a short gap with no capture stream.
+    routes: std::collections::HashMap<String, Route>,
+}
+
+impl Calls {
+    fn observe(&mut self, streams: &[Stream], now: i64) {
+        self.routes.retain(|_, route| now - *route.lost.get_or_insert(now) < SWITCH_GRACE);
+        for s in streams.iter().filter(|s| s.duplex && !s.call_key().is_empty()) {
+            self.routes.insert(s.call_key().to_owned(), Route { index: s.index, source: s.source, lost: None });
+        }
+    }
+
+    fn deadline(&self, s: &Stream, first: i64) -> i64 {
+        let normal = first + GRACE;
+        if let Some(route) = self.routes.get(s.call_key())
+            && let Some(lost) = route.lost
+            && first <= lost + GRACE
+            && (s.index != route.index || s.source != route.source)
+        {
+            return normal.max(lost + SWITCH_GRACE);
+        }
+        normal
+    }
+}
 
 thread_local! {
+    static CALLS: RefCell<Calls> = RefCell::new(Calls::default());
     static SEEN: RefCell<std::collections::HashMap<u32, i64>> = RefCell::new(std::collections::HashMap::new());
     static GUARDED: RefCell<Option<Vec<(u32, String)>>> = const { RefCell::new(None) };
 }
@@ -615,7 +676,14 @@ fn guard(app: &Rc<App>, streams: &[Stream]) -> Vec<u32> {
     let mut list = GUARDED.with(|g| g.borrow_mut().get_or_insert_with(guarded_load).clone());
     let before = list.clone();
     list.retain(|(i, o)| streams.iter().any(|s| s.index == *i && s.owner == *o));
-    let mut recheck = false;
+    CALLS.with(|c| {
+        if on {
+            c.borrow_mut().observe(streams, now);
+        } else {
+            c.borrow_mut().routes.clear();
+        }
+    });
+    let mut recheck = i64::MAX;
     for s in streams {
         let who = speaker(app, &s.name, &s.binary);
         let voice = app.prefs.borrow().voice(&who) || app.prefs.borrow().voice(&s.binary);
@@ -630,17 +698,18 @@ fn guard(app: &Rc<App>, streams: &[Stream]) -> Vec<u32> {
             continue;
         }
         let first = SEEN.with(|m| *m.borrow_mut().entry(s.index).or_insert(now));
-        if now - first >= GRACE {
+        let deadline = CALLS.with(|c| c.borrow().deadline(s, first));
+        if now >= deadline {
             ask(Ask::Guard(s.index, true));
             list.push((s.index, s.owner.clone()));
             app.request(crate::app::Peek::Osd { icon: "mic_off", text: format!("{who} blocked"), level: None });
         } else {
-            recheck = true;
+            recheck = recheck.min(deadline);
         }
     }
     SEEN.with(|m| m.borrow_mut().retain(|i, _| streams.iter().any(|s| s.index == *i)));
-    if recheck {
-        glib::timeout_add_local_once(Duration::from_millis((GRACE / 1000 + 200) as u64), || ask(Ask::Inputs));
+    if recheck != i64::MAX {
+        glib::timeout_add_local_once(Duration::from_micros((recheck - now) as u64), || ask(Ask::Inputs));
     }
     if list != before {
         guarded_save(&list);
@@ -651,8 +720,7 @@ fn guard(app: &Rc<App>, streams: &[Stream]) -> Vec<u32> {
 }
 
 fn speaker(app: &App, name: &str, binary: &str) -> String {
-    let lower = name.to_ascii_lowercase();
-    let generic = name.is_empty() || ["webrtc", "chromium", "voiceengine", "pulseaudio", "alsa", "pipewire"].iter().any(|g| lower.contains(g));
+    let generic = generic_name(name);
     if !binary.is_empty() && (generic || app.apps.find(binary).is_some()) {
         app.apps.display_name(binary)
     } else if !generic {
@@ -796,7 +864,52 @@ pub fn start(app: &Rc<App>) {
 
 #[cfg(test)]
 mod tests {
-    use super::stepped;
+    use super::{Calls, GRACE, SWITCH_GRACE, Stream, has_playback, stepped};
+
+    #[test]
+    fn only_a_recent_call_switch_extends_the_idle_deadline() {
+        let mut calls = Calls::default();
+        let mut s = Stream { source: 1, index: 7, owner: String::new(), name: "Discord".into(), binary: String::new(), duplex: true, muted: false };
+        calls.observe(&[s.clone()], 0);
+        calls.observe(&[], 100);
+        s.duplex = false;
+        assert_eq!(calls.deadline(&s, 200), 200 + GRACE);
+        s.source = 2;
+        assert_eq!(calls.deadline(&s, 200), 100 + SWITCH_GRACE);
+        s.index = 8;
+        calls.observe(&[s.clone()], 500);
+        assert_eq!(calls.deadline(&s, 200), 100 + SWITCH_GRACE);
+        assert_eq!(calls.deadline(&s, 200 + GRACE), 200 + 2 * GRACE);
+        s.duplex = true;
+        calls.observe(&[s.clone()], 600);
+        s.duplex = false;
+        calls.observe(&[s.clone()], 700);
+        assert_eq!(calls.deadline(&s, 700), 700 + GRACE);
+        s.source = 3;
+        s.name = "Other".into();
+        assert_eq!(calls.deadline(&s, 200), 200 + GRACE);
+        calls.observe(&[], 700 + SWITCH_GRACE);
+        assert!(calls.routes.is_empty());
+    }
+
+    #[test]
+    fn discord_input_switch_keeps_active_playback_without_process_metadata() {
+        let playing = [(String::new(), "Discord".into())];
+        assert!(has_playback("", "Discord", &playing));
+        assert!(has_playback("discord", "Discord", &playing));
+        assert!(!has_playback("", "Discord", &[]));
+        assert!(!has_playback("", "Discord", &[("music".into(), "Music".into())]));
+    }
+
+    #[test]
+    fn playback_matching_respects_known_owners_and_rejects_generic_names() {
+        let playing = [("123".into(), "Discord".into())];
+        assert!(has_playback("123", "WebRTC", &playing));
+        assert!(!has_playback("456", "Discord", &playing));
+        for name in ["", "WebRTC", "Chromium"] {
+            assert!(!has_playback("", name, &[(String::new(), name.into())]));
+        }
+    }
 
     #[test]
     fn steps_snap_to_the_grid() {
