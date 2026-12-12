@@ -335,6 +335,22 @@ pub async fn profile(name: String, save: bool) -> Result<(), String> {
     Ok(())
 }
 
+// The cached list serves when it has every light's device under a name OpenRGB can't mix up,
+// so following the accent scans nothing. Otherwise it's a fresh scan; at login a server that
+// just started may list some devices late, so it waits for them a little.
+async fn devices_for(guard: &std::fs::File, lights: &[Light], login: bool) -> Result<Vec<Device>, String> {
+    let has = |devices: &[Device], named: bool| lights.iter().all(|l| devices.iter().any(|d| d.id() == l.id && (d.by_name || !named)));
+    let devices = detect(guard, true).await?;
+    if has(&devices, true) { return Ok(devices) }
+    let mut devices = detect(guard, false).await?;
+    for _ in 0..if login { 3 } else { 0 } {
+        if has(&devices, false) { break }
+        glib::timeout_future(Duration::from_secs(5)).await;
+        devices = detect(guard, false).await?;
+    }
+    Ok(devices)
+}
+
 pub async fn restore(login: bool) -> Result<(), String> {
     let guard = lock().await?;
     let scene = Scene::load();
@@ -347,7 +363,7 @@ pub async fn restore(login: bool) -> Result<(), String> {
     }
     let lights: Vec<_> = scene.lights.into_iter().filter(|l| login || l.accent).collect();
     if lights.is_empty() { return Ok(()) }
-    let args = arguments(&detect(&guard, false).await?, &lights, &accent(), false)?;
+    let args = arguments(&devices_for(&guard, &lights, login).await?, &lights, &accent(), false)?;
     if !args.is_empty() { run(&guard, &args).await?; }
     Ok(())
 }
@@ -499,8 +515,13 @@ mod integration {
                 apply(devices.clone(), vec![light.clone()]).await.unwrap();
                 assert_eq!(last(), "--device\nTest Mouse\n--mode\nDirect\n--color\n445566\n--brightness\n100\n");
                 crate::prefs::set("ui_accent", "#abcdef".into()).unwrap();
+                let scans = count();
                 restore(false).await.unwrap();
                 assert!(last().contains("ABCDEF"));
+                assert_eq!(count(), scans, "following the accent uses the listing already made");
+                invalidate();
+                restore(false).await.unwrap();
+                assert_eq!(count(), scans + 1);
                 let before = Scene::load();
                 std::fs::write(dir.join("fail"), "").unwrap();
                 assert!(apply(devices, vec![Light { brightness: 20, ..light }]).await.is_err());
