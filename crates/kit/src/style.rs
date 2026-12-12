@@ -446,6 +446,7 @@ button.pill.accent {{ background: {accent}; color: {on_accent}; }}
 button.pill.accent:hover {{ background: mix({accent}, #ffffff, 0.12); }}
 button.pill.danger {{ background: alpha({risk}, 0.16); color: {risk}; }}
 button.pill.danger:hover {{ background: alpha({risk}, 0.24); }}
+button.rgb-swatch {{ background: @d_field; border: none; border-radius: var(--r-ctl); padding: 5px; box-shadow: none; }}
 entry.search {{ background: @d_field; border-radius: calc(var(--r-ctl) + 2px); border: none; box-shadow: none; outline: none; padding: 6px 12px; min-height: 26px; color: {main}; }}
 switch {{ background: alpha({main}, 0.18); border: none; box-shadow: none; }}
 switch:checked {{ background: {accent}; }}

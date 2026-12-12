@@ -14,6 +14,7 @@ mod niri;
 mod overview;
 mod pk;
 mod prefs;
+mod rgb;
 mod rules;
 mod screentime;
 mod search;
@@ -31,10 +32,11 @@ use gtk::{gio, glib, prelude::*};
 use std::cell::RefCell;
 
 /// Sidebar pages: id, name, icon and the group they're listed under.
-pub(crate) const PAGES: [(&str, &str, &str, &str); 21] = [
+pub(crate) const PAGES: [(&str, &str, &str, &str); 22] = [
     ("wifi", "Wi-Fi", "wifi", "Connections"),
     ("bluetooth", "Bluetooth", "bluetooth", "Connections"),
     ("appearance", "Appearance", "palette", "Personalize"),
+    ("rgb", "RGB lighting", "colors", "Personalize"),
     ("dock", "Dock", "dock_to_bottom", "Personalize"),
     ("notch", "Notch and menu bar", "toolbar", "Personalize"),
     ("desktop", "Desktop", "wallpaper", "Personalize"),
@@ -79,6 +81,7 @@ thread_local! {
 
 fn build_page(name: &str) -> gtk::Widget {
     match name {
+        "rgb" => rgb::build(),
         "wifi" => wifi::build(),
         "bluetooth" => bluetooth::build(),
         "updates" => updates::build(),
@@ -123,8 +126,8 @@ pub(crate) fn show(name: &str) {
         let (stack, list, current) = s;
         let name = if PAGES.iter().any(|p| p.0 == name) { name } else { "overview" };
         *current.borrow_mut() = name.to_string();
-        // Optional recording tools may have been installed since the last visit.
-        if name == "recording" && let Some(old) = stack.child_by_name(name) {
+        // Optional tools may have been installed since the last visit.
+        if matches!(name, "recording" | "rgb") && let Some(old) = stack.child_by_name(name) {
             stack.remove(&old);
         }
         if stack.child_by_name(name).is_none() {
@@ -719,6 +722,14 @@ fn main() -> glib::ExitCode {
     kit::app::lean("DIGIT_SETTINGS_RENDERER");
     let app = gtk::Application::new(Some(APP_ID), gio::ApplicationFlags::HANDLES_COMMAND_LINE);
     app.connect_startup(|_| gtk::Window::set_default_icon_name(APP_ID));
+    // An RGB update can keep the app alive after its last window closes.
+    // Reopening Settings must build a fresh window in that case.
+    app.connect_window_removed(|_, window| {
+        if main_window().as_ref().is_some_and(|w| w.upcast_ref::<gtk::Window>() == window) {
+            SHELL.with(|s| s.take());
+            LAYER.with(|l| l.take());
+        }
+    });
     app.connect_shutdown(|_| displays::revert_pending());
     app.connect_command_line(|app, cmd| {
         let args = cmd.arguments();

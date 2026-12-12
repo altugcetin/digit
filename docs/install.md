@@ -148,6 +148,19 @@ without a display, for headless setups.
 The log is saved without colors in `$XDG_CACHE_HOME/digit/install.log`, with the
 previous run in `install.log.1`.
 
+## Optional RGB lighting
+
+Install the native `openrgb` package (tested with OpenRGB 1.1) and open
+**Settings → Personalize → RGB lighting**. Digit runs the CLI as your user.
+It does not start an SDK server. If a device is missing, check whether
+`openrgb --list-detailed` sees it with your normal account, then select **Refresh**.
+
+Choose a device or **All devices**, select an effect and press **Apply**.
+Shared effects, brightness and speed depend on hardware support. **Match desktop
+accent** follows subsequent accent changes. **Apply on login** restores the
+last applied settings or loaded profile when the shell starts. Both are opt-in.
+Saving a profile captures the state OpenRGB can read, which can vary by device.
+
 ## Optional USB headset battery support
 
 Digit reads device batteries from UPower and connected Bluetooth devices from BlueZ.

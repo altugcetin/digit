@@ -336,6 +336,21 @@ fn settings_controls_and_dialogs() {
     assert_eq!(color.selected(), previous, "an unsuccessful theme process must restore the choice");
 
     let (window, layer) = host();
+    let count = gtk::Window::toplevels().n_items();
+    let picked = Rc::new(Cell::new(None));
+    let result = picked.clone();
+    ui::choose_color(Some(window.clone()), &gtk::gdk::RGBA::RED, move |v| result.set(Some(v)));
+    assert_eq!(gtk::Window::toplevels().n_items(), count);
+    let sheet = layer.last_child().unwrap();
+    assert!(sheet.has_css_class("settings-dialog"));
+    let select = widgets(&sheet).into_iter().filter_map(|w| w.downcast::<gtk::Button>().ok())
+        .find(|b| b.label().as_deref() == Some("Select")).unwrap();
+    assert!(picked.get().is_none());
+    select.emit_clicked();
+    assert_eq!(picked.get(), Some(gtk::gdk::RGBA::RED));
+    window.close();
+
+    let (window, layer) = host();
     let top_levels = gtk::Window::toplevels().n_items();
     let answers = Rc::new(RefCell::new(Vec::new()));
     let result = answers.clone();
@@ -374,6 +389,7 @@ fn settings_controls_and_dialogs() {
     go.emit_clicked();
     assert_eq!(accepted.get(), 1);
     window.destroy();
+    crate::rgb::check_background_update();
     // Drain queued GTK cleanup without waiting for delayed writes.
     let context = glib::MainContext::default();
     while context.pending() { context.iteration(false); }

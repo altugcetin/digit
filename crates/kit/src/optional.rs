@@ -6,6 +6,8 @@ pub struct Need {
     pub store_query: &'static str,
 }
 
+pub const OPENRGB: Need = Need { program: "openrgb", name: "OpenRGB", store_query: "openrgb" };
+
 pub const GPU_SCREEN_RECORDER: Need = Need {
     program: "gpu-screen-recorder",
     name: "GPU Screen Recorder",

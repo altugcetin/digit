@@ -30,6 +30,7 @@ fn page_words(page: &str) -> &'static str {
         "overview" => "about system hardware memory disk processor version",
         "keyboard" => "shortcuts keybinds hotkeys keys typing layout repeat caps",
         "mouse" => "pointer trackpad touchpad scroll natural tap click gesture swipe speed",
+        "rgb" => "openrgb lights led color effect sync brightness speed profiles keyboard mouse motherboard accent",
         "recording" => "record video screen capture replay stream gpu",
         "screentime" => "screen time usage hours apps focus tracking history digital wellbeing",
         "compositor" => "hyprland niri compositor gaps layout tiling",

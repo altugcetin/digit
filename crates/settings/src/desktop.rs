@@ -2474,7 +2474,7 @@ fn screenshots(body: &gtk::Box, t: &toml::Table) {
 }
 
 /// Adds an install notice before a page's sections, leaving its controls visible.
-fn needs(body: &gtk::Box, need: &kit::optional::Need, what_for: &str) -> bool {
+pub(crate) fn needs(body: &gtk::Box, need: &kit::optional::Need, what_for: &str) -> bool {
     if kit::optional::present(need) { return true; }
     let card = ui::card();
     let (row, end) = ui::row(Some("download"), &format!("{} isn't installed", need.name), &format!("{what_for} needs it. Get it from Digit Store."));

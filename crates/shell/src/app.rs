@@ -377,6 +377,7 @@ impl App {
     pub fn set_roles(&self, roles: Roles) {
         let frosted = self.blur.as_ref().is_some_and(|b| b.able()) && !kit::effects::reduced();
         self.roles.set(roles);
+        crate::rgb::accent_changed();
         let (surface, ui_accent, wide) = {
             let p = self.prefs.borrow();
             (p.surface.clone(), p.ui_accent.clone(), p.wide(&self.cfg))

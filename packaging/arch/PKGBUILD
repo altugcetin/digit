@@ -44,6 +44,7 @@ optdepends=(
   'gst-plugins-good: video and audio previews in Digit Files'
   'gst-libav: more video formats in Digit Files'
   'gpu-screen-recorder: screen recording'
+  'openrgb: device lighting in Settings'
   'cava: the audio visualizer'
   'squashfs-tools: opening AppImages in Digit Store'
   'fuse2: running AppImages'

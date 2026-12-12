@@ -475,6 +475,25 @@ pub fn open_uri(uri: &str) {
     let _ = gtk::gio::AppInfo::launch_default_for_uri(uri, gtk::gio::AppLaunchContext::NONE);
 }
 
+// The embeddable chooser keeps keyboard focus inside the Settings sheet.
+#[allow(deprecated)]
+pub fn choose_color(parent: Option<gtk::Window>, initial: &gtk::gdk::RGBA, accept: impl Fn(gtk::gdk::RGBA) + 'static) {
+    let content = dialog_content("Choose color", "");
+    let chooser = gtk::ColorChooserWidget::new();
+    chooser.set_use_alpha(false);
+    chooser.set_rgba(initial);
+    chooser.set_show_editor(true);
+    content.append(&chooser);
+    let (cancel, select) = dialog_buttons(&content, "Cancel", "Select", "accent");
+    let dialog = present_dialog(parent, &content, select.upcast_ref(), || {});
+    let close = dialog.clone();
+    cancel.connect_clicked(move |_| close.close());
+    select.connect_clicked(move |_| {
+        accept(chooser.rgba());
+        dialog.close();
+    });
+}
+
 /// A prompt reports one answer, including cancellation by Escape, the host closing or BlueZ.
 pub fn prompt(parent: Option<gtk::Window>, title: &str, detail: &str, field: Option<(&str, bool)>, action: &str, done: impl FnOnce(Option<String>) + 'static) -> Dialog {
     let content = dialog_content(title, detail);

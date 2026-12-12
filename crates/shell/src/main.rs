@@ -67,6 +67,7 @@ mod popmenu;
 mod power;
 mod powermode;
 mod privacy;
+mod rgb;
 mod prism;
 mod providers;
 mod quit;
@@ -190,6 +191,7 @@ fn run() {
     });
     load_palette(&app);
     watch_palette(&app);
+    rgb::start();
     intro::play(&app);
     let monitors = display.monitors();
     let weak = Rc::downgrade(&app);

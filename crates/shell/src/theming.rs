@@ -297,7 +297,13 @@ pub fn refresh(chosen: Option<&str>, fallback: &str, image: Option<String>, forc
     let scheme = scheme.as_str();
     let image = image.or_else(crate::wallpaper::current).or_else(crate::wallpaper::found).or_else(|| current.as_ref().map(|t| t.wallpaper.clone()))?;
     let fresh = match &current {
-        Some(t) if !force && t.wallpaper == image && t.scheme == scheme => t.clone(),
+        Some(t) if !force && t.wallpaper == image && t.scheme == scheme => {
+            let mut cached = t.clone();
+            if cached.lighting.is_empty() && let Some(new) = theme::generate(std::path::Path::new(&image), scheme) {
+                cached.lighting = new.lighting;
+            }
+            cached
+        }
         _ => theme::generate(std::path::Path::new(&image), scheme)?,
     };
     JOBS.publish(generation, || {

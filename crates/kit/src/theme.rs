@@ -57,6 +57,8 @@ pub struct Theme {
     pub wallpaper: String,
     pub scheme: String,
     pub source: String,
+    #[serde(default)]
+    pub lighting: String,
     pub roles: BTreeMap<String, String>,
 }
 
@@ -101,7 +103,7 @@ pub fn save(theme: &Theme) -> std::io::Result<()> {
     crate::atomic::write(&path(), serde_json::to_string_pretty(theme).unwrap_or_default())
 }
 
-fn source_color(image: &Path) -> Option<Argb> {
+fn source_colors(image: &Path) -> Option<(Argb, String)> {
     let pixbuf = Pixbuf::from_file_at_scale(image, 128, 128, true).ok()?;
     let n = pixbuf.n_channels() as usize;
     let stride = pixbuf.rowstride() as usize;
@@ -117,7 +119,38 @@ fn source_color(image: &Path) -> Option<Argb> {
             pixels.push(Argb::new(bytes[i], bytes[i + 1], bytes[i + 2]));
         }
     }
-    (!pixels.is_empty()).then(|| material_colors::image::extract_color(&pixels))
+    (!pixels.is_empty()).then(|| (material_colors::image::extract_color(&pixels), lighting_color(&pixels)))
+}
+
+// Use the existing thumbnail. Each pixel votes for a hue family, with less
+// weight for deep shadows and washed-out highlights. Only blend related hues.
+fn lighting_color(pixels: &[Argb]) -> String {
+    use crate::color::Color;
+    let mut bins = [[0.0; 4]; 36];
+    let mut total = 0.0;
+    for p in pixels {
+        let color = Color { r: p.red as f64 / 255.0, g: p.green as f64 / 255.0, b: p.blue as f64 / 255.0, a: 1.0 };
+        let (hue, saturation, value) = color.hsv();
+        total += (color.r + color.g + color.b) / 3.0;
+        let weight = (saturation * value - 0.045).max(0.0) * value.sqrt();
+        let i = (hue / 10.0).round() as usize;
+        // Smooth across bin boundaries, including reds around 0/360°.
+        for (offset, factor) in [(34, 0.25), (35, 0.75), (36, 1.0), (37, 0.75), (38, 0.25)] {
+            let bin = &mut bins[(i + offset) % 36];
+            let w = weight * factor;
+            bin[0] += w;
+            bin[1] += w * color.r;
+            bin[2] += w * color.g;
+            bin[3] += w * color.b;
+        }
+    }
+    let [weight, r, g, b] = bins.into_iter().max_by(|a, b| a[0].total_cmp(&b[0])).unwrap();
+    if weight <= pixels.len() as f64 * 0.008 {
+        // A tiny colored logo on a neutral image should not tint the room.
+        let gray = total / pixels.len().max(1) as f64;
+        return Color { r: gray, g: gray, b: gray, a: 1.0 }.hex();
+    }
+    Color { r: r / weight, g: g / weight, b: b / weight, a: 1.0 }.hex()
 }
 
 fn scheme(name: &str, source: Hct) -> DynamicScheme {
@@ -152,13 +185,26 @@ fn hex(c: Argb) -> String {
 }
 
 pub fn generate(image: &Path, name: &str) -> Option<Theme> {
-    let source = source_color(image)?;
+    let (source, lighting) = source_colors(image)?;
     let dynamic = scheme(name, Hct::new(source));
     let roles = ROLES.iter().map(|(k, role)| (k.to_string(), hex(dynamic.get_rgb(role())))).collect();
     Some(Theme {
         wallpaper: image.to_string_lossy().into_owned(),
         scheme: if SCHEMES.contains(&name) { name.into() } else { "content".into() },
         source: hex(source),
+        lighting,
         roles,
     })
+}
+
+#[test]
+fn lighting_favors_broad_visible_colors_and_wraps_red_hues() {
+    let mut pixels = vec![Argb::new(8, 28, 40); 700];
+    pixels.extend(vec![Argb::new(200, 230, 140); 300]);
+    assert_eq!(lighting_color(&pixels), "#c8e68c");
+    let mut pixels = vec![Argb::new(100, 100, 100); 1000];
+    pixels.push(Argb::new(0, 255, 0));
+    assert_eq!(lighting_color(&pixels), "#646464");
+    let reds = [Argb::new(255, 0, 40), Argb::new(255, 40, 0), Argb::new(0, 255, 0)];
+    assert_eq!(lighting_color(&reds), "#ff1414");
 }
