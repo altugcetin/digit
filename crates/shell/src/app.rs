@@ -513,7 +513,7 @@ impl App {
 
     /// The Roundness setting as a factor for panel corners (1.0 is the default look).
     pub fn round(&self) -> f64 {
-        self.prefs.borrow().ui_round.clamp(0.1, 1.8)
+        kit::style::roundness(self.prefs.borrow().ui_round)
     }
 
     /// The notch's corner factor: the app roundness, or its own value when overridden.
@@ -522,7 +522,7 @@ impl App {
             let p = self.prefs.borrow();
             (p.notch_round_follow, p.notch_round)
         };
-        if follow { self.round() } else { own.clamp(0.1, 1.8) }
+        if follow { self.round() } else { kit::style::roundness(own) }
     }
 
     /// Whether app `id` is kept out of the app grid and Spotlight (see `kit::hidden`).

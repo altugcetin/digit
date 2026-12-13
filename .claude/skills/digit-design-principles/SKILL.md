@@ -70,7 +70,7 @@ Text is ellipsized to its slot, never wrapped in shell rows. Numbers that change
 
 - **Edge-docked panels** (notch, Control Center, workspaces, calendar) attach to a screen edge with concave fillets: build them with `kit::shape::{docked_parts, cornered_parts, island_parts}` and fill with `draw::slab`. Typical `RADIUS` 26–28, `FILLET` 12–14.
 - **Floating elements** (Spotlight bar, bubbles, Dynamic Island) are pills/circles: radius = height / 2.
-- **Radii scale with Roundness:** shell code multiplies by `app.round()` (notch by `app.notch_round()`); CSS uses `--r-card` 20, `--r-row` 15, `--r-ctl` 12, `--r-pop` 18, `--r-dialog` 26, `--r-hero` 26 (all × `ui_round`). Corner presets: Square 0.15, Subtle 0.55, Rounded 1.0, Round 1.6.
+- **Radii scale with Roundness:** shell code multiplies by `app.round()` (notch by `app.notch_round()`); CSS uses `--r-card` 20, `--r-row` 15, `--r-ctl` 12, `--r-pop` 18, `--r-dialog` 26, `--r-hero` 26 (all × `ui_round`). Corner presets: Square 0.15, Subtle 0.55, Rounded 1.0, Round 1.3.
 - **Inner radius = outer radius − inset** for anything nested (Spotlight row highlight: `PANEL_R - INSET`).
 - Shell rhythm: 8 px insets, 10 px gaps, 14–16 px panel padding, row heights 44 (Spotlight) / 64 (Control Center), chips 24–28 high.
 - Settings rows: 11 px vertical padding (7 px when Density is Compact), 14 px horizontal.

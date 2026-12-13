@@ -23,7 +23,6 @@ use cards::{Hit, Rec};
 const CLEAR_MS: u64 = motion::PANEL_CLOSE_MS as u64 + 40;
 const HEAD: f64 = 46.0;
 const PAD: f64 = 16.0;
-const RADIUS: f64 = 26.0;
 const BAR_TOP: f64 = 16.0;
 const BAR_H: f64 = 52.0;
 const SLOT: f64 = 40.0;
@@ -1248,7 +1247,7 @@ impl State {
 
     fn draw_card(&self, s: &gtk::Snapshot, c: &Card, pal: &Palette, w: f64, h: f64, now: i64) {
         let cfg = &self.app.cfg;
-        let shape = draw::round(0.0, 0.0, w, h, RADIUS * self.app.round());
+        let shape = draw::round(0.0, 0.0, w, h, crate::metrics::CARD_RADIUS * self.app.round());
         // App card surface with a soft shadow to lift it off windows.
         if !kit::effects::reduced() {
             s.append_outset_shadow(&shape, &Rgb::new(0.0, 0.0, 0.0).alpha(0.24).rgba(), 0.0, 10.0, 0.0, 30.0);

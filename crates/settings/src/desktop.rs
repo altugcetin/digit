@@ -256,7 +256,7 @@ pub(crate) fn choice(card: &gtk::Box, icon: &str, title: &str, sub: &str, key: &
 }
 
 /// Preset corner radii, as multiples of the standard roundness.
-const CORNERS: [(f64, &str); 4] = [(0.15, "Square"), (0.55, "Subtle"), (1.0, "Rounded"), (1.6, "Round")];
+const CORNERS: [(f64, &str); 4] = [(0.15, "Square"), (0.55, "Subtle"), (1.0, "Rounded"), (kit::style::ROUND_PRESET, "Round")];
 
 /// A row followed by a strip of picture tiles, one per option; returns the whole block.
 pub(crate) fn tiles(card: &gtk::Box, icon: &str, title: &str, sub: &str, items: Vec<(&str, gtk::Widget)>, at: usize, pick: impl Fn(usize) -> bool + 'static) -> gtk::Box {

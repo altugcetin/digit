@@ -87,11 +87,19 @@ pub fn theme_accent(t: &crate::theme::Theme, custom: Option<&str>) -> (String, S
     (accent, on)
 }
 
+pub const ROUND_PRESET: f64 = 1.3;
+
+/// Older Settings stored Round as 1.6. Interpret that preset consistently
+/// without rewriting preferences or capping other custom values.
+pub fn roundness(value: f64) -> f64 {
+    if value == 1.6 { ROUND_PRESET } else { value.clamp(0.1, 1.8) }
+}
+
 pub fn look() -> Look {
     let t = crate::prefs::read();
     let accent = crate::prefs::text(&t, "ui_accent", "wallpaper");
     Look {
-        round: crate::prefs::number(&t, "ui_round", 1.0).clamp(0.1, 1.8),
+        round: roundness(crate::prefs::number(&t, "ui_round", 1.0)),
         surface: crate::prefs::text(&t, "ui_surface", "black"),
         accent: hex_ok(&accent).then(|| accent.to_lowercase()),
         dense: crate::prefs::text(&t, "ui_density", "comfortable") == "compact",
@@ -512,6 +520,14 @@ scrollbar slider:active {{ background: alpha({main}, 0.5); }}
 #[cfg(test)]
 mod glyph_tests {
     use super::*;
+
+    #[test]
+    fn old_round_preset_follows_the_new_radius_without_changing_other_choices() {
+        assert_eq!(roundness(1.6), ROUND_PRESET);
+        for factor in [0.15, 0.55, 1.0, 1.3, 1.5, 1.75] {
+            assert_eq!(roundness(factor), factor);
+        }
+    }
 
     #[test]
     fn glyph_backgrounds_keep_hues_or_override_them_all() {

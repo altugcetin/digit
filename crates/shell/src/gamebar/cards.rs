@@ -22,6 +22,7 @@ const ART: f64 = 84.0;
 const MEDIA_TEXT: f64 = PAD + ART + 16.0;
 const MAX_ROWS: usize = 6;
 const GRAPH_H: f64 = 96.0;
+const INNER_RADIUS: f64 = 12.0;
 /// The big value over the graph, and the average and peak beside it.
 const VALUE_H: f64 = 44.0;
 /// Seconds of the system's history the graph shows.
@@ -407,7 +408,7 @@ pub fn draw(st: &State, s: &gtk::Snapshot, kind: Kind, pal: &Palette, w: f64, h:
                         };
                         let tint = if r == Rec::Record { RED } else { pal.ink_main };
                         ink.pressed(it, if live { feel::PILL } else { 0.0 }, || {
-                            let shape = draw::round(it.x, it.y, it.w, it.h, 20.0 * st.app.round());
+                            let shape = draw::round(it.x, it.y, it.w, it.h, 14.0 * st.app.round());
                             feel::flood(s, &shape, pal.tile(0.07 + glow), RED.alpha(0.2 + glow), lit, cx, cy);
                             s.push_opacity(if live { 1.0 } else { 0.38 });
                             ink.face(it, glyph, 26.0, on, tint, cx, cy);
@@ -479,7 +480,7 @@ pub fn draw(st: &State, s: &gtk::Snapshot, kind: Kind, pal: &Palette, w: f64, h:
             // The graph, the whole width, taking whatever height the card was given.
             let (gx, gw, gy) = (PAD, w - 2.0 * PAD, top + VALUE_H);
             let gh = (h - gy - PAD).max(GRAPH_H);
-            let frame = draw::round(gx, gy, gw, gh, 14.0 * st.app.round());
+            let frame = draw::round(gx, gy, gw, gh, INNER_RADIUS * st.app.round());
             draw::fill(s, &frame, pal.ink_main.alpha(0.05));
             s.push_rounded_clip(&frame);
             // Room over the line at the top; the area under it runs down to the frame's edge.
@@ -575,7 +576,7 @@ pub fn draw(st: &State, s: &gtk::Snapshot, kind: Kind, pal: &Palette, w: f64, h:
                 ink.empty("music_off", "Nothing playing", w, HEAD, h - HEAD - PAD);
                 return;
             }
-            let art = draw::round(PAD, HEAD + 2.0, ART, ART, 16.0 * st.app.round());
+            let art = draw::round(PAD, HEAD + 2.0, ART, ART, INNER_RADIUS * st.app.round());
             match &m.art {
                 Some(tex) => {
                     s.push_rounded_clip(&art);
@@ -668,7 +669,7 @@ pub fn draw(st: &State, s: &gtk::Snapshot, kind: Kind, pal: &Palette, w: f64, h:
         }
         Kind::Notes => {
             let (fx, fy, fw, fh) = notes_field(w, h);
-            draw::fill(s, &draw::round(fx, fy, fw, fh, 16.0 * st.app.round()), pal.ink_main.alpha(0.05));
+            draw::fill(s, &draw::round(fx, fy, fw, fh, INNER_RADIUS * st.app.round()), pal.ink_main.alpha(0.05));
             let b = st.notes.buffer();
             if b.char_count() == 0 {
                 ink.text("Write something here…", 14.0, Face::Text(450), pal.ink_faint, fx + 12.0, fy + 18.0, fw - 24.0, left);

@@ -170,7 +170,7 @@ fn screen_radius(c: &Config) -> f64 {
     if !c.screen_round {
         return 0.0;
     }
-    let r = if c.screen_round_follow { SCREEN_CORNER * c.ui_round.clamp(0.1, 1.8) } else { c.screen_corners };
+    let r = if c.screen_round_follow { SCREEN_CORNER * kit::style::roundness(c.ui_round) } else { c.screen_corners };
     r.clamp(4.0, 40.0).round()
 }
 
@@ -729,7 +729,8 @@ mod persistence_tests {
         let radius = |text: &str| screen_radius(&toml::from_str::<Config>(text).unwrap());
         assert_eq!(radius(""), 0.0);
         assert_eq!(radius("screen_round = true"), 12.0);
-        assert_eq!(radius("screen_round = true\nui_round = 1.6"), 19.0);
+        assert_eq!(radius("screen_round = true\nui_round = 1.3"), 16.0);
+        assert_eq!(radius("screen_round = true\nui_round = 1.6"), 16.0);
         assert_eq!(radius("screen_round = true\nui_round = 0.15"), 4.0);
         assert_eq!(radius("screen_round = true\nscreen_round_follow = false"), 12.0);
         assert_eq!(radius("screen_round = true\nscreen_round_follow = false\nscreen_corners = 18.0"), 18.0);

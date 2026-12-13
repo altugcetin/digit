@@ -327,7 +327,7 @@ fn primary(prefs: &toml::Table) -> String {
 
 /// Corner radius for windows, following Settings > Desktop > Corners like the rest of digit.
 pub(crate) fn rounding() -> i64 {
-    let round = crate::prefs::number(&crate::prefs::read(), "ui_round", 1.0).clamp(0.1, 1.8);
+    let round = crate::style::roundness(crate::prefs::number(&crate::prefs::read(), "ui_round", 1.0));
     (14.0 * round).round() as i64
 }
 
