@@ -5,10 +5,7 @@
 use super::{Control, Hit, State};
 use crate::chart::{self, Colors, Look};
 use gtk::{glib, prelude::*};
-use kit::motion::{Curve, Tween};
-
-const OPEN: Curve = Curve::new(0.16, 1.0, 0.3, 1.0);
-const SHUT: Curve = Curve::new(0.4, 0.0, 0.9, 0.6);
+use kit::motion::{self, Tween};
 
 pub(super) struct Charge {
     /// The device whose history shows, by its id.
@@ -56,20 +53,20 @@ impl Control {
                 let mut s = self.0.borrow_mut();
                 let shown = s.charge.reveal.target() > 0.0;
                 if shown && s.charge.open.as_deref() == Some(g.id.as_str()) {
-                    s.charge.reveal.go(0.0, now, 240, SHUT);
-                    Some((240, SHUT))
+                    s.charge.reveal.go(0.0, now, motion::PANEL_CLOSE_MS, motion::LEAVE);
+                    Some((motion::PANEL_CLOSE_MS, motion::LEAVE))
                 } else {
                     s.charge.open = Some(g.id.clone());
                     // This computer and the phone charge every day or so; the rest last longer.
                     s.charge.week = crate::battchart::weekly(&g);
                     s.charge.drawn.set(0.0);
-                    s.charge.drawn.go(1.0, now, 620, OPEN);
+                    s.charge.drawn.go(1.0, now, 620, motion::SETTLE);
                     if !shown {
-                        s.charge.reveal.go(1.0, now, 420, OPEN);
-                        Some((420, OPEN))
+                        s.charge.reveal.go(1.0, now, motion::PANEL_OPEN_MS, motion::SETTLE);
+                        Some((motion::PANEL_OPEN_MS, motion::SETTLE))
                     } else {
                         // Another device may or may not have a line under its chart.
-                        Some((260, OPEN))
+                        Some((260, motion::SETTLE))
                     }
                 }
             }
@@ -80,7 +77,7 @@ impl Control {
                 }
                 s.charge.week = week;
                 s.charge.drawn.set(0.0);
-                s.charge.drawn.go(1.0, now, 620, OPEN);
+                s.charge.drawn.go(1.0, now, 620, motion::SETTLE);
                 None
             }
             _ => return,

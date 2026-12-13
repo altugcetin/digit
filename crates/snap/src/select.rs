@@ -644,7 +644,10 @@ impl Overlay {
         };
         self.close();
         let hex = format!("#{:02x}{:02x}{:02x}", rgb.0, rgb.1, rgb.2);
-        out::copy_text(&hex, &self.app);
+        if !out::copy_text(&hex, &self.app) {
+            out::notify("Couldn't copy the color", &hex, None);
+            return;
+        }
         let c = kit::color::Color { r: rgb.0 as f64 / 255.0, g: rgb.1 as f64 / 255.0, b: rgb.2 as f64 / 255.0, a: 1.0 };
         let body: Vec<String> = c.formats().into_iter().skip(1).take(3).map(|(_, v)| v).collect();
         let swatch = out::swatch(rgb);
@@ -690,21 +693,8 @@ impl Overlay {
                 _ => {
                     let Some(tex) = out::texture(&surface) else { return };
                     match a {
-                        Act::Copy => {
-                            out::copy(&tex, &app);
-                            let saved = prefs.save_on_copy.then(|| out::save(&tex, &prefs).ok()).flatten();
-                            if prefs.notify {
-                                out::notify("Screenshot copied", &saved.as_ref().and_then(|p| p.file_name()).map(|n| format!("Also saved as {}", n.to_string_lossy())).unwrap_or_default(), saved.as_deref());
-                            }
-                        }
-                        Act::Save => match out::save(&tex, &prefs) {
-                            Ok(p) => {
-                                if prefs.notify {
-                                    out::notify("Screenshot saved", &p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default(), Some(&p));
-                                }
-                            }
-                            Err(e) => out::notify("Couldn't save the screenshot", &e, None),
-                        },
+                        Act::Copy => { out::deliver(&tex, &app, &prefs, false); }
+                        Act::Save => { out::deliver(&tex, &app, &prefs, true); }
                         Act::Pin => out::pin(&app, tex, &name, origin.0 as i32, origin.1 as i32, surface.width(), surface.height()),
                         Act::Text => out::ocr(&tex, &app),
                         Act::Edit => {}

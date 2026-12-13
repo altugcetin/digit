@@ -585,13 +585,13 @@ fn new_column() -> Rc<Column> {
 
 /// Slides the split's divider from `from` to `to` (in px), then runs `done`.
 fn slide_split(split: &gtk::Paned, from: i32, to: i32, opening: bool, done: impl FnOnce() + 'static) {
-    use kit::motion::{Curve, Tween};
+    use kit::motion::Tween;
     let now = glib::monotonic_time();
     let mut t = Tween::still(from as f64);
     if opening {
-        t.go(to as f64, now, 340, Curve::new(0.16, 1.0, 0.3, 1.0));
+        t.go(to as f64, now, 340, kit::motion::SETTLE);
     } else {
-        t.go(to as f64, now, 220, Curve::new(0.4, 0.0, 0.9, 0.6));
+        t.go(to as f64, now, 220, kit::motion::LEAVE);
     }
     // Let the side that comes and goes shrink to nothing while it slides.
     split.set_shrink_end_child(true);

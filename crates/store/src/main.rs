@@ -371,8 +371,10 @@ impl Store {
             pulse.remove();
             me.tasks.borrow_mut().retain(|t| !Rc::ptr_eq(t, &task));
             me.pump();
-            *me.installed.borrow_mut() = flatpak::installed().await;
-            me.updates.borrow_mut().remove(&task.id);
+            if result.is_ok() {
+                *me.installed.borrow_mut() = flatpak::installed().await;
+                me.updates.borrow_mut().remove(&task.id);
+            }
             match result {
                 Ok(()) => me.note(&format!("{}: done", task.name), false),
                 Err(e) if e == flatpak::CANCELLED => me.note(&format!("{}: cancelled", task.name), false),

@@ -1,7 +1,7 @@
 use crate::moved::Moved;
 use crate::pane::{is_dir, kind, size_text, target_of};
 use gtk::{gdk, gio, glib, pango, prelude::*};
-use kit::motion::{Curve, Tween};
+use kit::motion::Tween;
 use std::cell::{Cell, RefCell};
 use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
@@ -81,9 +81,9 @@ fn grow(look: &Look, opening: bool, done: impl FnOnce() + 'static) {
     look.calm.set(now + 360_000);
     let mut t = Tween::still(if opening { 0.0 } else { 1.0 });
     if opening {
-        t.go(1.0, now, 360, Curve::new(0.16, 1.0, 0.3, 1.0));
+        t.go(1.0, now, 360, kit::motion::SETTLE);
     } else {
-        t.go(0.0, now, 240, Curve::new(0.4, 0.0, 0.9, 0.6));
+        t.go(0.0, now, 240, kit::motion::LEAVE);
     }
     let (zoom, done) = (look.zoom.downgrade(), Cell::new(Some(done)));
     let step = move |root: &gtk::Widget, now: i64| {

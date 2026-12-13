@@ -50,7 +50,7 @@ const ROLL: i64 = 260_000;
 /// Space between the workspace pill and the island's sides when the pill widens it.
 const PILL_MARGIN: f64 = 14.0;
 const MORPH_MS: i64 = 680;
-const MORPH: motion::Curve = motion::Curve::new(0.33, 0.0, 0.15, 1.0);
+const MORPH: motion::Curve = motion::GENTLE;
 const ORANGE: Rgb = Rgb::new(1.0, 0.62, 0.04);
 const PURPLE: Rgb = Rgb::new(0.75, 0.35, 0.95);
 const ACTION_BLUE: Rgb = Rgb::new(0.04, 0.52, 1.0);
@@ -1017,10 +1017,6 @@ impl Notch {
 
 }
 
-/// The notice surface comes in like a panel opening and leaves like one closing.
-const SETTLE: motion::Curve = motion::Curve::new(0.16, 1.0, 0.3, 1.0);
-const LEAVE: motion::Curve = motion::Curve::new(0.4, 0.0, 0.9, 0.6);
-
 const POINT: Face = Face::Text(560);
 const REST: Face = Face::Text(450);
 
@@ -1332,7 +1328,7 @@ impl View {
         } else if matches!(want, Head::Peek(_)) {
             (350, motion::FAST_SPATIAL)
         } else {
-            (450, motion::EMPHASIZED_DECEL)
+            (450, motion::RETURN_SPATIAL)
         };
         self.w.go(w, now, ms, curve);
         self.depth.go(depth, now, ms, curve);
@@ -1395,11 +1391,11 @@ impl View {
             let slides = self.over_slides();
             if matches!(&self.want, Head::Peek(p) if p.over_fullscreen()) {
                 if self.over_in.target() < 1.0 {
-                    let (ms, curve) = if slides { (320, SETTLE) } else { (160, motion::STANDARD) };
+                    let (ms, curve) = if slides { (320, motion::SETTLE) } else { (160, motion::STANDARD) };
                     self.over_in.go(1.0, now, ms, curve);
                 }
             } else if self.over_in.target() > 0.0 {
-                let (ms, curve) = if slides { (240, LEAVE) } else { (280, motion::STANDARD) };
+                let (ms, curve) = if slides { (motion::PANEL_CLOSE_MS, motion::LEAVE) } else { (280, motion::STANDARD) };
                 self.over_in.go(0.0, now, ms, curve);
             } else if self.over_in.settled(now) {
                 self.set_above(false);
@@ -1432,7 +1428,7 @@ impl View {
         if showing != self.pill.showing() && !self.open {
             // The pill folded away: the island goes back to the clock's width.
             let (w, _, _) = self.geometry(&self.want.clone(), now);
-            self.w.go(w, now, 450, motion::EMPHASIZED_DECEL);
+            self.w.go(w, now, 450, motion::RETURN_SPATIAL);
         }
         moving || rolling || pill || self.app.palette_moving(now)
     }

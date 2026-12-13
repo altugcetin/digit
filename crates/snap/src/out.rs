@@ -112,7 +112,7 @@ fn atomic_write_with(path: &Path, write: impl FnOnce(&mut std::fs::File) -> std:
     result
 }
 
-pub fn save_as(tex: gdk::Texture, parent: Option<&gtk::Window>, done: impl FnOnce(Option<PathBuf>) + 'static) {
+pub fn save_as(tex: gdk::Texture, parent: Option<&gtk::Window>, done: impl FnOnce(Result<Option<PathBuf>, String>) + 'static) {
     let p = prefs();
     let d = gtk::FileDialog::new();
     d.set_title("Save Screenshot");
@@ -120,29 +120,56 @@ pub fn save_as(tex: gdk::Texture, parent: Option<&gtk::Window>, done: impl FnOnc
     d.set_initial_folder(Some(&gio::File::for_path(&p.dir)));
     d.set_initial_name(Some(&filename(&p, if p.format == "jpg" { "jpg" } else { "png" }).file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()));
     d.save(parent, None::<&gio::Cancellable>, move |r| {
-        let Ok(file) = r else { return done(None) };
-        let Some(path) = file.path() else { return done(None) };
+        let file = match r {
+            Ok(file) => file,
+            Err(e) if e.matches(gtk::DialogError::Dismissed) || e.matches(gio::IOErrorEnum::Cancelled) => return done(Ok(None)),
+            Err(e) => return done(Err(e.to_string())),
+        };
+        let Some(path) = file.path() else { return done(Err("Choose a local folder".into())) };
         let fmt = if path.extension().is_some_and(|e| e.eq_ignore_ascii_case("jpg") || e.eq_ignore_ascii_case("jpeg")) { "jpg" } else { "png" };
         let (bytes, _) = encode(&tex, fmt);
-        done(atomic_write(&path, &bytes).ok().map(|_| path));
+        done(atomic_write(&path, &bytes).map(|_| Some(path)).map_err(|e| e.to_string()));
     });
 }
 
-pub fn copy(tex: &gdk::Texture, app: &gtk::Application) {
-    let png = tex.save_to_png_bytes();
-    if glib::find_program_in_path("wl-copy").is_some() {
-        if let Ok(mut child) = std::process::Command::new("wl-copy").args(["--type", "image/png"]).stdin(std::process::Stdio::piped()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()).spawn() {
-            if let Some(mut stdin) = child.stdin.take() {
-                let _ = stdin.write_all(&png);
-            }
-            let _ = child.wait();
-            return;
-        }
-    }
-    let Some(display) = gdk::Display::default() else { return };
+fn wl_copy(data: &[u8], args: &[&str]) -> bool {
+    use std::process::{Command, Stdio};
+    let Ok(mut child) = Command::new("wl-copy").args(args).stdin(Stdio::piped()).stdout(Stdio::null()).stderr(Stdio::null()).spawn() else { return false };
+    let written = child.stdin.take().is_some_and(|mut input| input.write_all(data).is_ok());
+    child.wait().is_ok_and(|status| status.success()) && written
+}
+
+pub fn copy(tex: &gdk::Texture, app: &gtk::Application) -> bool {
+    if wl_copy(&tex.save_to_png_bytes(), &["--type", "image/png"]) { return true; }
+    let Some(display) = gdk::Display::default() else { return false };
     let clip = display.clipboard();
     clip.set_texture(tex);
     keep_clipboard(&clip, app);
+    clip.is_local()
+}
+
+/// A failed secondary save matters even when copying succeeded. Editors stay open on failure.
+pub fn deliver(tex: &gdk::Texture, app: &gtk::Application, p: &Prefs, save_only: bool) -> bool {
+    let copied = !save_only && copy(tex, app);
+    let path = if save_only || p.save_on_copy {
+        match save(tex, p) {
+            Ok(path) => Some(path),
+            Err(e) => {
+                notify(if copied { "Copied, but couldn't save the screenshot" } else { "Couldn't save the screenshot" }, &e, None);
+                return false;
+            }
+        }
+    } else { None };
+    let name = path.as_ref().and_then(|f| f.file_name()).map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+    if !save_only && !copied {
+        notify("Couldn't copy the screenshot", &if path.is_some() { format!("Saved as {name}") } else { "Clipboard unavailable".into() }, path.as_deref());
+        return false;
+    }
+    if p.notify {
+        let detail = if copied && path.is_some() { format!("Also saved as {name}") } else { name };
+        notify(if copied { "Screenshot copied" } else { "Screenshot saved" }, &detail, path.as_deref());
+    }
+    true
 }
 
 /// Wayland clipboards live in the process that set them, so stay until something replaces it.
@@ -159,28 +186,22 @@ fn keep_clipboard(clip: &gdk::Clipboard, app: &gtk::Application) {
     });
 }
 
-pub fn copy_text(text: &str, app: &gtk::Application) {
-    if glib::find_program_in_path("wl-copy").is_some() {
-        if let Ok(mut child) = std::process::Command::new("wl-copy").stdin(std::process::Stdio::piped()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()).spawn() {
-            if let Some(mut stdin) = child.stdin.take() {
-                let _ = stdin.write_all(text.as_bytes());
-            }
-            let _ = child.wait();
-            return;
-        }
-    }
-    if let Some(d) = gdk::Display::default() {
-        let clip = d.clipboard();
-        clip.set_text(text);
-        keep_clipboard(&clip, app);
-    }
+pub fn copy_text(text: &str, app: &gtk::Application) -> bool {
+    if wl_copy(text.as_bytes(), &[]) { return true; }
+    let Some(d) = gdk::Display::default() else { return false };
+    let clip = d.clipboard();
+    clip.set_text(text);
+    keep_clipboard(&clip, app);
+    clip.is_local()
 }
 
 pub fn notify(summary: &str, body: &str, image: Option<&std::path::Path>) {
     let summary = summary.to_string();
     let body = body.to_string();
     let image = image.map(|p| p.to_string_lossy().into_owned());
+    let hold = gio::Application::default().map(|app| app.hold());
     glib::spawn_future_local(async move {
+        let _hold = hold;
         let Ok(conn) = gio::bus_get_future(gio::BusType::Session).await else { return };
         let hints = glib::VariantDict::new(None);
         hints.insert("desktop-entry", crate::APP_ID);
@@ -228,8 +249,11 @@ pub fn ocr(tex: &gdk::Texture, app: &gtk::Application) {
         match result {
             Ok(Ok(text)) if text.is_empty() => notify("No text found", "The selection has no readable text", None),
             Ok(Ok(text)) => {
-                copy_text(&text, &app);
-                notify("Text copied", &text.chars().take(120).collect::<String>(), None);
+                if copy_text(&text, &app) {
+                    notify("Text copied", &text.chars().take(120).collect::<String>(), None);
+                } else {
+                    notify("Couldn't copy text", "Clipboard unavailable", None);
+                }
             }
             _ => notify("Couldn't read text", "tesseract failed or timed out; check the installed languages", None),
         }
@@ -351,14 +375,17 @@ pub fn pin(app: &gtk::Application, tex: gdk::Texture, output: &str, x: i32, y: i
     let group = gio::SimpleActionGroup::new();
     let a = gio::SimpleAction::new("copy", None);
     let (t2, a2) = (tex.clone(), app.clone());
-    a.connect_activate(move |_, _| copy(&t2, &a2));
+    a.connect_activate(move |_, _| {
+        if !copy(&t2, &a2) { notify("Couldn't copy the screenshot", "Clipboard unavailable", None); }
+    });
     group.add_action(&a);
     let a = gio::SimpleAction::new("save", None);
     let t2 = tex.clone();
     a.connect_activate(move |_, _| {
         let p = prefs();
-        if let Ok(path) = save(&t2, &p) {
-            notify("Screenshot saved", &path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default(), Some(&path));
+        match save(&t2, &p) {
+            Ok(path) => notify("Screenshot saved", &path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default(), Some(&path)),
+            Err(e) => notify("Couldn't save the screenshot", &e, None),
         }
     });
     group.add_action(&a);
@@ -369,11 +396,10 @@ pub fn pin(app: &gtk::Application, tex: gdk::Texture, output: &str, x: i32, y: i
     win.insert_action_group("pin", Some(&group));
     let keys = gtk::EventControllerKey::new();
     let w2 = win.clone();
-    let (t2, a2) = (tex, app.clone());
     keys.connect_key_pressed(move |_, k, _, m| {
         match k {
             gdk::Key::Escape => w2.close(),
-            gdk::Key::c if m.contains(gdk::ModifierType::CONTROL_MASK) => copy(&t2, &a2),
+            gdk::Key::c if m.contains(gdk::ModifierType::CONTROL_MASK) => w2.activate_action("pin.copy", None).unwrap_or(()),
             _ => return glib::Propagation::Proceed,
         }
         glib::Propagation::Stop

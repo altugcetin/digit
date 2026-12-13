@@ -8,7 +8,7 @@ use crate::paint::Paint;
 use gtk::{cairo, gdk, gio, glib, graphene, pango, prelude::*};
 use gtk4_layer_shell::{Edge, KeyboardMode, Layer, LayerShell};
 use kit::bluez;
-use kit::motion::{Curve, Tween};
+use kit::motion::{self, Tween};
 use kit::palette::{Palette, RED, Rgb};
 use serde::{Deserialize, Serialize};
 use std::cell::RefCell;
@@ -19,12 +19,8 @@ mod cards;
 
 use cards::{Hit, Rec};
 
-const OPEN: Curve = Curve::new(0.16, 1.0, 0.3, 1.0);
-const CLOSE: Curve = Curve::new(0.4, 0.0, 0.9, 0.6);
-const IN_MS: i64 = 420;
-const OUT_MS: i64 = 240;
 /// Long enough for the close motion to finish, so the overlay is never in the first frames.
-const CLEAR_MS: u64 = 280;
+const CLEAR_MS: u64 = motion::PANEL_CLOSE_MS as u64 + 40;
 const HEAD: f64 = 46.0;
 const PAD: f64 = 16.0;
 const RADIUS: f64 = 26.0;
@@ -456,7 +452,7 @@ fn show(st: &Shared) {
         s.feel.retain(|_| false);
         s.hot = None;
         let now = glib::monotonic_time();
-        s.rise.go(1.0, now, IN_MS, OPEN);
+        s.rise.go(1.0, now, motion::PANEL_OPEN_MS, motion::SETTLE);
         s.window.set_keyboard_mode(KeyboardMode::OnDemand);
     }
     present(st);
@@ -474,7 +470,7 @@ fn close(st: &Shared) {
         s.open = false;
         s.drag = None;
         let now = glib::monotonic_time();
-        s.rise.go(0.0, now, OUT_MS, CLOSE);
+        s.rise.go(0.0, now, motion::PANEL_CLOSE_MS, motion::LEAVE);
         s.paint.set_cursor_from_name(None);
         gtk::prelude::GtkWindowExt::set_focus(&s.window, None::<&gtk::Widget>);
         s.save();
@@ -900,7 +896,7 @@ fn flip(st: &Shared, kind: Kind, open: bool) {
         if !open {
             c.pinned = false;
         }
-        c.vis.go(if open { 1.0 } else { 0.0 }, now, if open { IN_MS } else { OUT_MS }, if open { OPEN } else { CLOSE });
+        c.vis.go(if open { 1.0 } else { 0.0 }, now, if open { motion::PANEL_OPEN_MS } else { motion::PANEL_CLOSE_MS }, if open { motion::SETTLE } else { motion::LEAVE });
         s.save();
     }
     keyboard(st);

@@ -72,7 +72,7 @@ pub fn close() {
         let mut pp = p.borrow_mut();
         pp.open = false;
         let now = glib::monotonic_time();
-        pp.slide.go(0.0, now, 240, motion::Curve::new(0.4, 0.0, 0.9, 0.6));
+        pp.slide.go(0.0, now, motion::PANEL_CLOSE_MS, motion::LEAVE);
         pp.fade.go(0.0, now, 180, motion::STANDARD);
         pp.window.set_keyboard_mode(KeyboardMode::None);
         if let Some(surface) = pp.window.surface() {
@@ -391,7 +391,7 @@ pub fn show(app: &Rc<App>, monitor: Option<gdk::Monitor>, right: f64, y: f64) {
     let paint = Paint::new(1, 1);
     let now_us = glib::monotonic_time();
     let mut slide = Tween::still(0.0);
-    slide.go(1.0, now_us, 420, motion::Curve::new(0.16, 1.0, 0.3, 1.0));
+    slide.go(1.0, now_us, motion::PANEL_OPEN_MS, motion::SETTLE);
     let mut fade = Tween::still(0.0);
     fade.after(1.0, now_us, 60, 220, motion::STANDARD);
     let (mut sw, sh) = surface(agenda, floating);

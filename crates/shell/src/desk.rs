@@ -92,7 +92,7 @@ impl Roll {
             if on && !was.is_empty() {
                 self.from = Some(was);
                 self.t = kit::motion::Tween::still(0.0);
-                self.t.go(1.0, now, ROLL_MS, kit::motion::Curve::new(0.2, 0.0, 0.0, 1.0));
+                self.t.go(1.0, now, ROLL_MS, kit::motion::STANDARD);
             }
         }
         if !on || self.t.settled(now) {

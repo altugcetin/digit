@@ -12,7 +12,7 @@ use crate::paint::Paint;
 use gtk::{cairo, gdk, glib, pango, prelude::*};
 use gtk4_layer_shell::{Edge, KeyboardMode, Layer, LayerShell};
 use kit::palette::{RED, Rgb};
-use kit::motion::{Curve, Tween};
+use kit::motion::{self, Tween};
 use kit::deskwidget::{Ink, Tone};
 use std::cell::RefCell;
 use std::rc::{Rc, Weak};
@@ -234,9 +234,6 @@ impl Default for Usage {
         Self { ring: None, reveal: Tween::still(0.0), drawn: Tween::still(1.0), hour: false }
     }
 }
-
-const OPEN: Curve = Curve::new(0.16, 1.0, 0.3, 1.0);
-const SHUT: Curve = Curve::new(0.4, 0.0, 0.9, 0.6);
 
 /// A track as Now playing shows it.
 #[derive(Clone)]
@@ -679,20 +676,20 @@ fn system_input(app: &Rc<App>, paint: &Paint, live: &Rc<RefCell<Live>>, output: 
             let shown = u.reveal.target() > 0.0;
             match s {
                 Spot::Ring(i) if shown && u.ring == Some(i) => {
-                    u.reveal.go(0.0, now, 240, SHUT);
+                    u.reveal.go(0.0, now, motion::PANEL_CLOSE_MS, motion::LEAVE);
                     Some(false)
                 }
                 Spot::Ring(i) => {
                     u.ring = Some(i);
                     u.drawn.set(0.0);
-                    u.drawn.go(1.0, now, 620, OPEN);
-                    u.reveal.go(1.0, now, 420, OPEN);
+                    u.drawn.go(1.0, now, 620, motion::SETTLE);
+                    u.reveal.go(1.0, now, motion::PANEL_OPEN_MS, motion::SETTLE);
                     (!shown).then_some(true)
                 }
                 Spot::Span(hour) if u.hour != hour => {
                     u.hour = hour;
                     u.drawn.set(0.0);
-                    u.drawn.go(1.0, now, 620, OPEN);
+                    u.drawn.go(1.0, now, 620, motion::SETTLE);
                     None
                 }
                 Spot::Span(_) => None,

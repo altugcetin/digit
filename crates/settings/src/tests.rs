@@ -86,6 +86,10 @@ fn settings_controls_and_dialogs() {
     let card = gtk::Box::new(gtk::Orientation::Vertical, 0);
     let closed = Rc::new(Cell::new(false));
     kit::motion::apply(true);
+    let scroll = gtk::ScrolledWindow::new();
+    scroll.vadjustment().configure(0.0, 0.0, 1400.0, 1.0, 10.0, 200.0);
+    crate::search::glide(&scroll, 800.0);
+    assert_eq!(scroll.vadjustment().value(), 800.0, "reduced motion must reveal a search result immediately");
     let done = closed.clone();
     kit::ui::settle(&root, &card, 0, false, move || done.set(true));
     assert_eq!(root.opacity(), 0.0);

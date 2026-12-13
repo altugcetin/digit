@@ -633,7 +633,7 @@ impl Control {
             s.usage.reveal.set(0.0);
             s.stats = crate::sysmon::latest();
             let now = glib::monotonic_time();
-            s.rise.go(1.0, now, 420, motion::Curve::new(0.16, 1.0, 0.3, 1.0));
+            s.rise.go(1.0, now, motion::PANEL_OPEN_MS, motion::SETTLE);
             s.fade.after(1.0, now, 60, 220, motion::STANDARD);
             s.window.set_keyboard_mode(KeyboardMode::Exclusive);
             if s.scrim.is_none() {
@@ -725,7 +725,7 @@ impl Control {
             s.pass = None;
             s.watch_gen += 1;
             let now = glib::monotonic_time();
-            s.rise.go(0.0, now, 240, motion::Curve::new(0.4, 0.0, 0.9, 0.6));
+            s.rise.go(0.0, now, motion::PANEL_CLOSE_MS, motion::LEAVE);
             s.fade.go(0.0, now, 180, motion::STANDARD);
             s.window.set_keyboard_mode(KeyboardMode::None);
             if let Some(scrim) = s.scrim.take() {

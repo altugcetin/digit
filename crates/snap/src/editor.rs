@@ -67,6 +67,7 @@ struct Ed {
     fill_btn: RefCell<Option<gtk::ToggleButton>>,
     toast: gtk::Label,
     dirty: Cell<bool>,
+    revision: Cell<u64>,
     output: String,
     origin: Rect,
     prefs: out::Prefs,
@@ -176,6 +177,7 @@ fn open_base(app: &gtk::Application, base: draw::Base, output: String, origin: R
         fill_btn: RefCell::new(None),
         toast: toast.clone(),
         dirty: Cell::new(false),
+        revision: Cell::new(0),
         output,
         origin,
         prefs,
@@ -233,7 +235,7 @@ fn open_base(app: &gtk::Application, base: draw::Base, output: String, origin: R
     let k = ed.base.w as f64 / origin.2.max(1.0);
     let (iw, ih) = (ed.base.w as f64 / k.max(1.0), ed.base.h as f64 / k.max(1.0));
     if mode == EditorMode::Overlay {
-        col.set_size_request((iw + 96.0).clamp(1040.0, mw * 0.86) as i32, (ih + 200.0).clamp(600.0, mh * 0.86) as i32);
+        col.set_size_request((iw + 96.0).max(1040.0).min(mw * 0.86) as i32, (ih + 200.0).max(600.0).min(mh * 0.86) as i32);
     } else {
         let (w, h) = initial_window_size((iw, ih), (mw as i32, mh as i32));
         window.set_default_size(w, h);
@@ -460,8 +462,9 @@ fn footer(ed: &Rc<Ed>) -> gtk::Widget {
         let dot = gtk::DrawingArea::new();
         dot.set_content_width(20);
         dot.set_content_height(20);
-        dot.set_draw_func(move |_, cr, w, h| {
-            cr.set_source_rgba(1.0, 1.0, 1.0, 0.85);
+        dot.set_draw_func(move |area, cr, w, h| {
+            let ink = area.color();
+            cr.set_source_rgba(ink.red() as f64, ink.green() as f64, ink.blue() as f64, ink.alpha() as f64);
             cr.set_line_width(wv * 0.9 + 0.6);
             cr.set_line_cap(cairo::LineCap::Round);
             cr.move_to(4.0, h as f64 / 2.0);
@@ -785,6 +788,7 @@ impl Ed {
     }
 
     fn changed(&self) {
+        self.revision.set(self.revision.get().wrapping_add(1));
         self.dirty.set(true);
         self.area.queue_draw();
     }
@@ -1042,7 +1046,7 @@ impl Ed {
         entry.grab_focus();
     }
 
-    fn key(&self, k: gdk::Key, m: gdk::ModifierType) -> bool {
+    fn key(self: &Rc<Self>, k: gdk::Key, m: gdk::ModifierType) -> bool {
         let ctrl = m.contains(gdk::ModifierType::CONTROL_MASK);
         let shift = m.contains(gdk::ModifierType::SHIFT_MASK);
         if gtk::prelude::GtkWindowExt::focus(&self.window).is_some_and(|f| f.is::<gtk::Text>()) {
@@ -1139,11 +1143,14 @@ impl Ed {
         });
     }
 
-    fn action(&self, id: u8) {
+    fn action(self: &Rc<Self>, id: u8) {
         let Some(tex) = self.export() else { return };
         match id {
             0 => {
-                out::copy(&tex, &self.app);
+                if !out::copy(&tex, &self.app) {
+                    self.flash("Couldn't copy the screenshot");
+                    return;
+                }
                 self.dirty.set(false);
                 self.flash("Copied");
             }
@@ -1155,7 +1162,8 @@ impl Ed {
                 Err(e) => self.flash(&format!("Couldn't save: {e}")),
             },
             2 => {
-                let toast = self.toast.clone();
+                let weak = Rc::downgrade(self);
+                let revision = self.revision.get();
                 let w = self.window.clone();
                 // The file chooser is an ordinary window, so step below it until it closes.
                 let overlay = self.mode == EditorMode::Overlay;
@@ -1169,9 +1177,14 @@ impl Ed {
                         back.set_layer(Layer::Overlay);
                         back.set_keyboard_mode(KeyboardMode::Exclusive);
                     }
-                    if let Some(p) = p {
-                        toast.set_text(&format!("Saved to {}", p.display()));
-                        toast.set_visible(true);
+                    let Some(ed) = weak.upgrade() else { return };
+                    match p {
+                        Ok(Some(path)) => {
+                            if ed.revision.get() == revision { ed.dirty.set(false); }
+                            ed.flash(&format!("Saved to {}", path.display()));
+                        }
+                        Ok(None) => {}
+                        Err(e) => ed.flash(&format!("Couldn't save: {e}")),
                     }
                 });
             }
@@ -1185,11 +1198,7 @@ impl Ed {
                 out::ocr(&tex, &self.app);
             }
             _ => {
-                out::copy(&tex, &self.app);
-                let saved = self.prefs.save_on_copy.then(|| out::save(&tex, &self.prefs).ok()).flatten();
-                if self.prefs.notify {
-                    out::notify("Screenshot copied", &saved.as_ref().and_then(|p| p.file_name()).map(|n| format!("Also saved as {}", n.to_string_lossy())).unwrap_or_default(), saved.as_deref());
-                }
+                if !out::deliver(&tex, &self.app, &self.prefs, false) { return; }
                 self.dirty.set(false);
                 self.window.close();
             }

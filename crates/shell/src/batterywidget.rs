@@ -8,7 +8,7 @@ use crate::feel::{self, Feel};
 use crate::paint::Paint;
 use gtk::{cairo, gdk, glib, prelude::*};
 use gtk4_layer_shell::{Edge, KeyboardMode, Layer, LayerShell};
-use kit::motion::{Curve, Tween};
+use kit::motion::{self, Tween};
 use std::cell::RefCell;
 use std::rc::Rc;
 use std::time::Duration;
@@ -21,8 +21,6 @@ const INSET: f64 = 12.0;
 const AIR: f64 = 28.0;
 const SURFACE_W: f64 = SHOWN as f64 * CELL_W + 2.0 * INSET + 2.0 * AIR;
 const SURFACE_H: f64 = CARD_H + 2.0 * AIR;
-const OPEN: Curve = Curve::new(0.16, 1.0, 0.3, 1.0);
-const SHUT: Curve = Curve::new(0.4, 0.0, 0.9, 0.6);
 
 /// The room the surface keeps for a history to open into.
 fn reach() -> f64 {
@@ -415,21 +413,21 @@ fn input(app: &Rc<App>, paint: &Paint, open: &Rc<RefCell<Open>>, output: &str, k
                 Spot::Ring(i) => {
                     let Some(id) = open.ids.get(i).cloned() else { return };
                     if shown && open.id.as_deref() == Some(id.as_str()) {
-                        open.reveal.go(0.0, now, 240, SHUT);
+                        open.reveal.go(0.0, now, motion::PANEL_CLOSE_MS, motion::LEAVE);
                         Some(false)
                     } else {
                         open.week = crate::batteries::list(&app).iter().find(|g| g.id == id).is_some_and(crate::battchart::weekly);
                         open.id = Some(id);
                         open.drawn.set(0.0);
-                        open.drawn.go(1.0, now, 620, OPEN);
-                        open.reveal.go(1.0, now, 420, OPEN);
+                        open.drawn.go(1.0, now, 620, motion::SETTLE);
+                        open.reveal.go(1.0, now, motion::PANEL_OPEN_MS, motion::SETTLE);
                         (!shown).then_some(true)
                     }
                 }
                 Spot::Span(week) if open.week != week => {
                     open.week = week;
                     open.drawn.set(0.0);
-                    open.drawn.go(1.0, now, 620, OPEN);
+                    open.drawn.go(1.0, now, 620, motion::SETTLE);
                     None
                 }
                 Spot::Span(_) => None,

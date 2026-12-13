@@ -103,21 +103,36 @@ pub fn apply(reduce: bool) {
 }
 
 #[derive(Clone, Copy, Debug)]
-pub struct Curve(f64, f64, f64, f64);
+pub enum Curve {
+    Cubic(f64, f64, f64, f64),
+    /// Decay and damped angular frequency over one transition. Zero frequency is critical damping.
+    Spring { decay: f64, frequency: f64 },
+}
 
-pub const EMPHASIZED_DECEL: Curve = Curve(0.05, 0.7, 0.1, 1.0);
-pub const FAST_SPATIAL: Curve = Curve(0.42, 1.67, 0.21, 0.90);
-pub const DEFAULT_SPATIAL: Curve = Curve(0.38, 1.21, 0.22, 1.0);
-pub const FAST_EFFECTS: Curve = Curve(0.31, 0.94, 0.34, 1.0);
-pub const STANDARD: Curve = Curve(0.2, 0.0, 0.0, 1.0);
-pub const IN_OUT_CUBIC: Curve = Curve(0.65, 0.0, 0.35, 1.0);
+pub const SETTLE: Curve = Curve::new(0.16, 1.0, 0.3, 1.0);
+pub const LEAVE: Curve = Curve::new(0.4, 0.0, 0.9, 0.6);
+pub const PANEL_OPEN_MS: i64 = 420;
+pub const PANEL_CLOSE_MS: i64 = 240;
+pub const DIALOG_OPEN_MS: i64 = 260;
+pub const DIALOG_CLOSE_MS: i64 = 150;
+pub const HOVER_IN_MS: i64 = 160;
+pub const HOVER_OUT_MS: i64 = 280;
+
+pub const EMPHASIZED_DECEL: Curve = Curve::new(0.05, 0.7, 0.1, 1.0);
+// From rest these overshoot by 4% and 1.4% respectively. Returns need no bounce.
+pub const FAST_SPATIAL: Curve = Curve::Spring { decay: 7.5, frequency: 7.3 };
+pub const DEFAULT_SPATIAL: Curve = Curve::Spring { decay: 7.6, frequency: 5.6 };
+pub const RETURN_SPATIAL: Curve = Curve::Spring { decay: 9.0, frequency: 0.0 };
+pub const FAST_EFFECTS: Curve = Curve::new(0.31, 0.94, 0.34, 1.0);
+pub const STANDARD: Curve = Curve::new(0.2, 0.0, 0.0, 1.0);
+pub const IN_OUT_CUBIC: Curve = Curve::new(0.65, 0.0, 0.35, 1.0);
 /// Sets off gently and settles gently, for what crosses much of the screen.
-pub const GENTLE: Curve = Curve(0.33, 0.0, 0.15, 1.0);
-pub const REVEAL: Curve = Curve(0.45, 0.0, 0.15, 1.0);
+pub const GENTLE: Curve = Curve::new(0.33, 0.0, 0.15, 1.0);
+pub const REVEAL: Curve = Curve::new(0.45, 0.0, 0.15, 1.0);
 
 impl Curve {
     pub const fn new(x1: f64, y1: f64, x2: f64, y2: f64) -> Self {
-        Self(x1, y1, x2, y2)
+        Self::Cubic(x1, y1, x2, y2)
     }
 
     fn axis(a: f64, b: f64, t: f64) -> f64 {
@@ -131,28 +146,45 @@ impl Curve {
     }
 
     pub fn at(&self, x: f64) -> f64 {
-        if x <= 0.0 {
-            return 0.0;
-        }
-        if x >= 1.0 {
-            return 1.0;
-        }
+        self.sample(x, 0.0, 1.0, 0.0)
+    }
+
+    fn sample(&self, x: f64, from: f64, to: f64, velocity: f64) -> f64 {
+        if x <= 0.0 { return from; }
+        if x >= 1.0 { return to; }
+        let (x1, y1, x2, y2) = match *self {
+            Self::Cubic(x1, y1, x2, y2) => (x1, y1, x2, y2),
+            Self::Spring { decay, frequency } => {
+                // Closed form, independent of refresh rate. Velocity is in units per span.
+                let offset = from - to;
+                let slope = velocity + decay * offset;
+                let displacement = if frequency == 0.0 {
+                    offset + slope * x
+                } else {
+                    let (sin, cos) = (frequency * x).sin_cos();
+                    offset * cos + slope * sin / frequency
+                };
+                // Remove the last subpixel tail smoothly by the scheduled end.
+                let tail = ((1.0 - x) * 4.0).min(1.0);
+                return to + displacement * (-decay * x).exp() * tail * tail * (3.0 - 2.0 * tail);
+            }
+        };
         let mut t = x;
         for _ in 0..8 {
-            let d = Self::slope(self.0, self.2, t);
+            let d = Self::slope(x1, x2, t);
             if d.abs() < 1e-6 {
                 break;
             }
-            t -= (Self::axis(self.0, self.2, t) - x) / d;
+            t -= (Self::axis(x1, x2, t) - x) / d;
         }
-        if !(0.0..=1.0).contains(&t) || (Self::axis(self.0, self.2, t) - x).abs() > 1e-4 {
+        if !(0.0..=1.0).contains(&t) || (Self::axis(x1, x2, t) - x).abs() > 1e-4 {
             let (mut lo, mut hi) = (0.0, 1.0);
             for _ in 0..30 {
                 t = (lo + hi) / 2.0;
-                if Self::axis(self.0, self.2, t) < x { lo = t } else { hi = t }
+                if Self::axis(x1, x2, t) < x { lo = t } else { hi = t }
             }
         }
-        Self::axis(self.1, self.3, t)
+        from + (to - from) * Self::axis(y1, y2, t)
     }
 }
 
@@ -163,12 +195,13 @@ pub struct Tween {
     start: i64,
     span: i64,
     curve: Curve,
+    velocity: f64,
     generation: u64,
 }
 
 impl Tween {
     pub fn still(v: f64) -> Self {
-        Self { from: v, to: v, start: 0, span: 0, curve: STANDARD, generation: 0 }
+        Self { from: v, to: v, start: 0, span: 0, curve: STANDARD, velocity: 0.0, generation: 0 }
     }
 
     pub fn value(&self, now: i64) -> f64 {
@@ -176,7 +209,7 @@ impl Tween {
             return self.to;
         }
         let x = (now - self.start).max(0) as f64 / self.span as f64;
-        self.from + (self.to - self.from) * self.curve.at(x)
+        self.curve.sample(x, self.from, self.to, self.velocity)
     }
 
     pub fn target(&self) -> f64 {
@@ -199,7 +232,14 @@ impl Tween {
         if (to - self.to).abs() < 1e-6 {
             return;
         }
-        self.from = self.value(now);
+        let from = self.value(now);
+        // Sample only when retargeting, never per frame. Keep this short enough
+        // to carry momentum across very different outgoing and incoming durations.
+        self.velocity = if matches!(curve, Curve::Spring { .. }) && !self.settled(now) && now > self.start {
+            let dt = (now - self.start).min(100);
+            (from - self.value(now - dt)) * (ms * 1000) as f64 / dt as f64
+        } else { 0.0 };
+        self.from = from;
         self.to = to;
         self.start = now;
         self.span = ms * 1000;
@@ -214,6 +254,7 @@ impl Tween {
         }
         self.from = self.value(now);
         self.to = to;
+        self.velocity = 0.0;
         self.start = now + delay_ms * 1000;
         self.span = ms * 1000;
         self.curve = curve;
@@ -228,6 +269,24 @@ impl Tween {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn springs_settle_on_time_and_keep_velocity_on_reversal() {
+        apply(false);
+        for (curve, expected) in [(FAST_SPATIAL, 1.040), (DEFAULT_SPATIAL, 1.014), (RETURN_SPATIAL, 1.0)] {
+            let peak = (0..=1000).map(|i| curve.at(i as f64 / 1000.0)).fold(0.0, f64::max);
+            assert!((peak - expected).abs() < 0.001);
+            let mut t = Tween::still(0.0);
+            t.go(200.0, 0, 350, curve);
+            let at = t.value(60_000);
+            let before = at - t.value(59_900);
+            t.go(0.0, 60_000, 450, RETURN_SPATIAL);
+            assert_eq!(t.value(60_000), at);
+            assert!((t.value(60_100) - at - before).abs() < 0.002);
+            assert!(t.value(509_999).abs() < 1e-6);
+            assert_eq!(t.value(510_000), 0.0);
+        }
+    }
 
     #[test]
     fn parts_move_unless_they_are_turned_off_one_by_one() {

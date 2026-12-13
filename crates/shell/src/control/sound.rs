@@ -6,12 +6,10 @@ use crate::audio::{self, Channel, Device};
 use crate::draw::{self, Face};
 use crate::feel::{self, faint};
 use gtk::{glib, graphene, pango, prelude::*};
-use kit::motion::{Curve, Tween};
+use kit::motion::{self, Tween};
 use std::rc::Rc;
 use std::time::Duration;
 
-const OPEN: Curve = Curve::new(0.16, 1.0, 0.3, 1.0);
-const SHUT: Curve = Curve::new(0.4, 0.0, 0.9, 0.6);
 /// Space above the card, between it and the volume slider.
 const TOP: f64 = 4.0;
 const HEAD: f64 = 30.0;
@@ -177,18 +175,18 @@ impl Control {
             s.sound.open = opening;
             if opening {
                 s.feel.retain(|h| !matches!(h, Hit::Out(_) | Hit::In(_) | Hit::AppMute(_) | Hit::AppLevel(_)));
-                s.sound.reveal.go(1.0, now, 420, OPEN);
+                s.sound.reveal.go(1.0, now, motion::PANEL_OPEN_MS, motion::SETTLE);
             } else {
-                s.sound.reveal.go(0.0, now, 240, SHUT);
+                s.sound.reveal.go(0.0, now, motion::PANEL_CLOSE_MS, motion::LEAVE);
             }
             opening
         };
         if opening {
             self.refresh_sound();
             self.keep_sound_fresh();
-            self.resize_with(420, OPEN);
+            self.resize_with(motion::PANEL_OPEN_MS, motion::SETTLE);
         } else {
-            self.resize_with(240, SHUT);
+            self.resize_with(motion::PANEL_CLOSE_MS, motion::LEAVE);
         }
         // Run the frames that reveal (or fold) the card.
         self.kick();
@@ -228,7 +226,7 @@ impl Control {
             // Devices or apps came or went: the card's height changes with them.
             let me = Control(st);
             me.0.borrow_mut().warm_sound();
-            me.resize_with(260, OPEN);
+            me.resize_with(260, motion::SETTLE);
             me.kick();
         });
     }

@@ -552,7 +552,10 @@ pub const SETTLE_DROP: f64 = 18.0;
 /// Fades a dialog's backdrop and settles its card from slightly below, like the shell's panels;
 /// closing runs it back, quicker. `margin` is the card's resting top and bottom margin.
 pub fn settle(root: &gtk::Box, card: &gtk::Box, margin: i32, opening: bool, done: impl FnOnce() + 'static) {
-    use crate::motion::{Curve, Tween};
+    use crate::motion::{self, Tween};
+    // A close can arrive while opening. Only the latest direction owns the widget.
+    let generation = crate::tag::get::<u64>(root, "settle").unwrap_or_default().wrapping_add(1);
+    crate::tag::set(root, "settle", generation);
     if crate::motion::reduced() {
         root.set_opacity(if opening { 1.0 } else { 0.0 });
         card.set_margin_top(margin);
@@ -563,13 +566,14 @@ pub fn settle(root: &gtk::Box, card: &gtk::Box, margin: i32, opening: bool, done
     let now = gtk::glib::monotonic_time();
     let mut t = Tween::still(root.opacity());
     if opening {
-        t.go(1.0, now, 260, Curve::new(0.16, 1.0, 0.3, 1.0));
+        t.go(1.0, now, motion::DIALOG_OPEN_MS, motion::SETTLE);
     } else {
-        t.go(0.0, now, 150, Curve::new(0.4, 0.0, 0.9, 0.6));
+        t.go(0.0, now, motion::DIALOG_CLOSE_MS, motion::LEAVE);
     }
     let card = card.downgrade();
     let done = std::cell::Cell::new(Some(done));
     root.add_tick_callback(move |w, clock| {
+        if crate::tag::get::<u64>(w, "settle") != Some(generation) { return gtk::glib::ControlFlow::Break; }
         let Some(card) = card.upgrade() else { return gtk::glib::ControlFlow::Break };
         if crate::motion::reduced() {
             w.set_opacity(if opening { 1.0 } else { 0.0 });

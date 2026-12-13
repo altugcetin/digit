@@ -149,7 +149,7 @@ pub fn showcase(width: i32, height: i32) -> gtk::DrawingArea {
     area.set_content_height(height);
     // The scene shown now and when the move into it started (frame time, µs).
     let state = Rc::new(Cell::new((0usize, 0i64)));
-    let curve = crate::motion::Curve::new(0.16, 1.0, 0.3, 1.0);
+    let curve = crate::motion::SETTLE;
     let st = state.clone();
     area.set_draw_func(move |a, cr, w, h| {
         let (index, start) = st.get();

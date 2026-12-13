@@ -33,10 +33,8 @@ const SURFACE_H: f64 = PAD + BAR + GAP + MAX_PANEL + GAP + CLEAR + PAD;
 const PANEL_TOP: f64 = PAD + BAR + GAP;
 const FIELD_X: f64 = PAD + 54.0;
 const NARROW: f64 = WIDTH - MODES.len() as f64 * (BUBBLE + BUBBLE_GAP);
-const SETTLE: motion::Curve = motion::Curve::new(0.16, 1.0, 0.3, 1.0);
-const LEAVE: motion::Curve = motion::Curve::new(0.4, 0.0, 0.9, 0.6);
 /// How the drawn caret glides to its new spot, quick to start and soft to land.
-const CARET: motion::Curve = motion::Curve::new(0.2, 0.0, 0.0, 1.0);
+const CARET: motion::Curve = motion::STANDARD;
 
 #[derive(Clone, Copy, PartialEq)]
 enum Mode {
@@ -100,7 +98,7 @@ enum Package {
 }
 
 enum Act {
-    App { index: usize, package: Option<Package> },
+    App { id: String, package: Option<Package> },
     Window(u64),
     Copy(String),
     Emoji(String),
@@ -305,7 +303,30 @@ struct Copied {
     at: i64,
 }
 
+/// Hit testing uses the positions in the last snapshot, even during a reversal.
+#[derive(Default)]
+struct Layout {
+    height: f64,
+    top: f64,
+    bar: f64,
+    bubbles: [Option<f64>; MODES.len()],
+}
+
+impl Layout {
+    fn row(&self, lines: &[Line], x: f64, y: f64) -> Option<(usize, f64)> {
+        if !(PAD..PAD + WIDTH).contains(&x) || !(PANEL_TOP..PANEL_TOP + self.height).contains(&y) { return None; }
+        let mut top = self.top;
+        for (i, line) in lines.iter().enumerate() {
+            let h = line.height();
+            if (top..top + h).contains(&y) { return line.pickable().then_some((i, top)); }
+            top += h;
+        }
+        None
+    }
+}
+
 struct State {
+    layout: Layout,
     app: Rc<App>,
     window: gtk::Window,
     canvas: Canvas,
@@ -577,6 +598,7 @@ impl Launcher {
             caret_measure: None,
             tip_wait: 0,
             field_w: 0,
+            layout: Layout::default(),
             icons: HashMap::new(),
             region: (0, 0, 0, 0),
             ticking: false,
@@ -671,6 +693,8 @@ impl Launcher {
             });
         }
         let click = gtk::GestureClick::new();
+        let clear_pressed = Rc::new(Cell::new(false));
+        let pressed = clear_pressed.clone();
         let weak = Rc::downgrade(&self.0);
         click.connect_pressed(move |_, _, x, y| {
             let Some(s) = weak.upgrade() else { return };
@@ -682,6 +706,7 @@ impl Launcher {
             } else {
                 me.clear_hit(x, y).then_some(Part::Clear)
             };
+            pressed.set(matches!(part, Some(Part::Clear)));
             if let Some(part) = part {
                 me.0.borrow().feel.press(part, glib::monotonic_time());
                 me.kick();
@@ -704,6 +729,7 @@ impl Launcher {
             } else if let Some(hit) = me.card_hit(x, y) {
                 me.click_card(hit);
             } else if me.clear_hit(x, y) {
+                if !clear_pressed.get() { return; }
                 me.0.borrow_mut().lines.clear();
                 me.close();
                 crate::clip::clear();
@@ -734,9 +760,9 @@ impl Launcher {
                     // Same hover as the mode bubbles beside the search bar.
                     let now = glib::monotonic_time();
                     if clear {
-                        s.clear_glow.go(1.0, now, 160, motion::STANDARD);
+                        s.clear_glow.go(1.0, now, motion::HOVER_IN_MS, motion::STANDARD);
                     } else {
-                        s.clear_glow.go(0.0, now, 240, motion::STANDARD);
+                        s.clear_glow.go(0.0, now, motion::HOVER_OUT_MS, motion::STANDARD);
                     }
                 }
                 s.card_hot = card;
@@ -783,7 +809,7 @@ impl Launcher {
                     st.card_hot = None;
                     st.feel.hover(&[], glib::monotonic_time());
                     if st.clear_hot {
-                        st.clear_glow.go(0.0, glib::monotonic_time(), 240, motion::STANDARD);
+                        st.clear_glow.go(0.0, glib::monotonic_time(), motion::HOVER_OUT_MS, motion::STANDARD);
                     }
                     st.clear_hot = false;
                 }
@@ -852,7 +878,7 @@ impl Launcher {
             s.mode = Mode::All;
             let now = glib::monotonic_time();
             s.fade.go(1.0, now, 240, motion::STANDARD);
-            s.rise.go(1.0, now, 560, SETTLE);
+            s.rise.go(1.0, now, 560, motion::SETTLE);
             s.window.set_keyboard_mode(KeyboardMode::Exclusive);
         }
         self.style();
@@ -898,7 +924,7 @@ impl Launcher {
             s.open = false;
             let now = glib::monotonic_time();
             s.fade.go(0.0, now, 200, motion::STANDARD);
-            s.rise.go(0.0, now, 240, LEAVE);
+            s.rise.go(0.0, now, motion::PANEL_CLOSE_MS, motion::LEAVE);
             s.caret_shown = false;
             if let Some(id) = s.caret_blink.take() { id.remove(); }
             (s.window.clone(), s.caret_paint.clone(), s.scrim.take())
@@ -919,9 +945,9 @@ impl Launcher {
             s.hovered = at;
             for (i, glow) in s.glow.iter_mut().enumerate() {
                 if Some(i) == at {
-                    glow.go(1.0, now, 160, motion::STANDARD);
+                    glow.go(1.0, now, motion::HOVER_IN_MS, motion::STANDARD);
                 } else {
-                    glow.go(0.0, now, 240, motion::STANDARD);
+                    glow.go(0.0, now, motion::HOVER_OUT_MS, motion::STANDARD);
                 }
             }
             s.tip_wait += 1;
@@ -1077,38 +1103,22 @@ impl Launcher {
 
     fn bubble_at(&self, x: f64, y: f64) -> Option<Mode> {
         let s = self.0.borrow();
-        if !s.open || s.bubbles.target() < 0.5 || !(PAD..=PAD + BAR).contains(&y) {
+        if !s.open || !(PAD..=PAD + BAR).contains(&y) {
             return None;
         }
-        (0..MODES.len())
-            .find(|&i| {
-                let n = MODES.len();
-                let bx = PAD + WIDTH - (n - i) as f64 * BUBBLE - (n - 1 - i) as f64 * BUBBLE_GAP;
-                (bx..=bx + BUBBLE).contains(&x)
-            })
-            .map(|i| MODES[i].0)
+        s.layout.bubbles.iter().position(|bx| bx.is_some_and(|left| (left..=left + BUBBLE).contains(&x))).map(|i| MODES[i].0)
     }
 
     fn line_at(&self, x: f64, y: f64) -> Option<usize> {
         let s = self.0.borrow();
-        if !s.open || !(PAD..=PAD + WIDTH).contains(&x) || y < PANEL_TOP || y > PANEL_TOP + s.panel.target() {
-            return None;
-        }
-        let mut top = PANEL_TOP + INSET - s.scroll.target();
-        for (i, line) in s.lines.iter().enumerate() {
-            let h = line.height();
-            if y >= top && y < top + h {
-                return line.pickable().then_some(i);
-            }
-            top += h;
-        }
-        None
+        if !s.open { return None; }
+        s.layout.row(&s.lines, x, y).map(|(i, _)| i)
     }
 
     fn inside(&self, x: f64, y: f64) -> bool {
         let s = self.0.borrow();
-        let bar = (PAD..=PAD + s.bar.target()).contains(&x) && (PAD..=PAD + BAR).contains(&y);
-        let panel = (PAD..=PAD + WIDTH).contains(&x) && (PANEL_TOP..=PANEL_TOP + s.panel.target()).contains(&y);
+        let bar = (PAD..=PAD + s.layout.bar).contains(&x) && (PAD..=PAD + BAR).contains(&y);
+        let panel = (PAD..=PAD + WIDTH).contains(&x) && (PANEL_TOP..=PANEL_TOP + s.layout.height).contains(&y);
         bar || panel
     }
 
@@ -1213,7 +1223,7 @@ impl Launcher {
                 for (i, hit) in hits {
                     let e = &apps[i];
                     let package = if e.flatpak_id.is_some() { Some(Package::Flatpak) } else if e.appimage { Some(Package::AppImage) } else { None };
-                    let act = Act::App { index: i, package };
+                    let act = Act::App { id: e.id.clone(), package };
                     items.push(Item { kind: Kind::App, act, title: e.name.clone(), detail: e.detail.clone(), look: look(e), score: hit });
                 }
             }
@@ -1368,6 +1378,7 @@ impl Launcher {
         }
         s.terms = query.split_whitespace().map(str::to_string).collect();
         s.shown = mode;
+        s.layout = Layout::default();
         s.items = items;
         s.lines = lines;
         s.colors = colors.into_iter().map(|(_, c)| c).collect();
@@ -1459,21 +1470,13 @@ impl Launcher {
     /// The color row under the pointer, and which part of it.
     fn card_hit(&self, x: f64, y: f64) -> Option<(usize, CardHit)> {
         let s = self.0.borrow();
-        if !s.open || y < PANEL_TOP || y > PANEL_TOP + s.panel.target() {
-            return None;
-        }
-        let mut top = PANEL_TOP + INSET - s.scroll.target();
-        for line in &s.lines {
-            if let Line::Palette(c) = line {
-                let g = CardGeometry::new(top);
-                if g.card.contains(x, y) {
-                    let part = g.formats.iter().position(|r| r.contains(x, y)).map_or(CardHit::Body, CardHit::Format);
-                    return Some((*c, part));
-                }
-            }
-            top += line.height();
-        }
-        None
+        if !s.open { return None; }
+        let (i, top) = s.layout.row(&s.lines, x, y)?;
+        let Line::Palette(c) = s.lines[i] else { return None };
+        let g = CardGeometry::new(top);
+        if !g.card.contains(x, y) { return None; }
+        let part = g.formats.iter().position(|r| r.contains(x, y)).map_or(CardHit::Body, CardHit::Format);
+        Some((c, part))
     }
 
     fn clear_center(panel: f64) -> (f64, f64) {
@@ -1482,8 +1485,8 @@ impl Launcher {
 
     fn clear_hit(&self, x: f64, y: f64) -> bool {
         let s = self.0.borrow();
-        let (cx, cy) = Self::clear_center(s.panel.target());
-        s.open && s.clear_on && (x - cx).hypot(y - cy) <= CLEAR / 2.0 + 2.0
+        let (cx, cy) = Self::clear_center(s.layout.height);
+        s.open && s.clear_on && s.layout.height > 1.0 && (x - cx).hypot(y - cy) <= CLEAR / 2.0 + 2.0
     }
 
     /// A click on a color row copies the color, or the format whose chip was hit.
@@ -1570,9 +1573,9 @@ impl Launcher {
                 let argv: Vec<&std::ffi::OsStr> = argv.iter().map(std::ffi::OsStr::new).collect();
                 let _ = gio::Subprocess::newv(&argv, gio::SubprocessFlags::STDOUT_SILENCE | gio::SubprocessFlags::STDERR_SILENCE);
             }
-            Act::App { index, .. } => {
+            Act::App { id, .. } => {
                 let list = app.apps.list();
-                if let Some(e) = list.get(index) {
+                if let Some(e) = list.iter().find(|entry| entry.id == id) {
                     app.apps.launch(e);
                 }
             }
@@ -1841,7 +1844,13 @@ impl State {
         let cfg = self.app.cfg.clone();
         let canvas = self.canvas.clone();
         s.push_opacity(fade);
-        let bar_w = self.bar.value(now);
+        self.layout = Layout {
+            height: self.panel.value(now),
+            top: PANEL_TOP + INSET - self.scroll.value(now).round(),
+            bar: self.bar.value(now),
+            bubbles: [None; MODES.len()],
+        };
+        let bar_w = self.layout.bar;
         let mid = PAD + BAR / 2.0;
         slab(s, &rounded(PAD, PAD, bar_w, BAR, BAR / 2.0), pal.body);
         match MODES.iter().find(|m| m.0 == self.shown) {
@@ -1860,6 +1869,7 @@ impl State {
                 s.push_opacity(enter);
                 let n = MODES.len();
                 let x = (PAD + WIDTH - (n - i) as f64 * BUBBLE - (n - 1 - i) as f64 * BUBBLE_GAP + (1.0 - shown) * 18.0 + (1.0 - enter) * 14.0).round();
+                if enter * shown >= 0.5 { self.layout.bubbles[i] = Some(x); }
                 let on = *mode == self.mode;
                 let glow = self.glow[i].value(now).clamp(0.0, 1.0);
                 let key = Part::Bubble(i);
@@ -1878,9 +1888,9 @@ impl State {
             }
             s.pop();
         }
-        let height = self.panel.value(now);
+        let height = self.layout.height;
         if height > 1.0 && !self.lines.is_empty() {
-            let panel = rounded(PAD, PANEL_TOP, WIDTH, height, PANEL_R);
+            let panel = rounded(PAD, PANEL_TOP, WIDTH, height, crate::metrics::scaled(PANEL_R, self.app.round(), height));
             slab(s, &panel, pal.body);
             s.push_rounded_clip(&panel);
             self.draw_lines(s, &pal, now, height);
@@ -1962,13 +1972,13 @@ impl State {
     fn draw_lines(&mut self, s: &gtk::Snapshot, pal: &Palette, now: i64, height: f64) {
         let cfg = self.app.cfg.clone();
         let canvas = self.canvas.clone();
-        let mut top = PANEL_TOP + INSET - self.scroll.value(now).round();
+        let mut top = self.layout.top;
         let bottom = PANEL_TOP + height;
         // One pill for the selection, under the rows, so it can slide between them.
         let picked = self.lines.get(self.selected).is_some_and(Line::pickable);
         let (pill_top, pill_h) = (top + self.pill_y.value(now).round(), self.pill_h.value(now).round());
         if picked {
-            let pill = rounded(PAD + INSET, pill_top, WIDTH - 2.0 * INSET, pill_h, PANEL_R - INSET);
+            let pill = rounded(PAD + INSET, pill_top, WIDTH - 2.0 * INSET, pill_h, crate::metrics::nested(crate::metrics::scaled(PANEL_R, self.app.round(), height), INSET).min(pill_h / 2.0));
             s.push_rounded_clip(&pill);
             s.append_color(&pal.accent.rgba(), pill.bounds());
             s.pop();
@@ -2141,6 +2151,16 @@ glib::wrapper! {
 #[cfg(test)]
 mod tests {
     use super::{Act, Setting, find_settings};
+
+    #[test]
+    fn rows_follow_the_painted_scroll_offset_and_clip() {
+        use super::{Layout, Line, PAD, PANEL_TOP, ROW};
+        let lines = [Line::Item(0), Line::Palette(0), Line::Item(1)];
+        let layout = Layout { top: PANEL_TOP - 10.0, height: ROW, ..Default::default() };
+        assert_eq!(layout.row(&lines, PAD + 20.0, PANEL_TOP + 10.0).unwrap().0, 0);
+        assert_eq!(layout.row(&lines, PAD + 20.0, PANEL_TOP + ROW - 5.0).unwrap().0, 1);
+        assert!(layout.row(&lines, PAD + 20.0, PANEL_TOP + ROW + 1.0).is_none());
+    }
 
     fn dock_settings() -> Vec<Setting> {
         serde_json::from_value(serde_json::json!([

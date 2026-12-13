@@ -298,6 +298,8 @@ pub fn reveal(page: &str, section: Option<&str>, title: &str) {
             None => rows.iter().filter(|(sec, _, _)| slug(sec) == want).map(|(_, _, r)| r.clone()).collect(),
         };
         let (Some(first), Some(child)) = (hits.first(), scroll.child()) else { return glib::ControlFlow::Break };
+        // Measure in content coordinates. The viewport itself is already scrolled.
+        let child = child.downcast_ref::<gtk::Viewport>().and_then(|v| v.child()).unwrap_or(child);
         // A Settings that is just starting isn't on screen yet; wait for it.
         let placed = first.is_mapped() && first.height() > 0;
         let Some(p) = first.compute_point(&child, &gtk::graphene::Point::new(0.0, 0.0)).filter(|_| placed) else {
@@ -306,7 +308,7 @@ pub fn reveal(page: &str, section: Option<&str>, title: &str) {
         let adj = scroll.vadjustment();
         // Rows near the end can't come up to the top; the page stops at its bottom.
         let room = (adj.upper() - adj.page_size()).max(adj.lower());
-        glide(&adj, (p.y() as f64 - 96.0).clamp(adj.lower(), room));
+        glide(&scroll, (p.y() as f64 - 96.0).clamp(adj.lower(), room));
         for row in hits {
             row.add_css_class("found");
             glib::timeout_add_local_once(Duration::from_millis(1400), move || row.remove_css_class("found"));
@@ -329,18 +331,31 @@ fn collect(w: &gtk::Widget, section: &mut String, out: &mut Vec<(String, String,
     }
 }
 
-/// Moves the page to `target` with the settle-in curve.
-fn glide(adj: &gtk::Adjustment, target: f64) {
-    let from = adj.value();
-    if (target - from).abs() < 1.0 {
+/// A newer search or manual scrolling owns the adjustment immediately.
+pub(crate) fn glide(scroll: &gtk::ScrolledWindow, target: f64) {
+    use kit::motion;
+    let adj = scroll.vadjustment();
+    let generation = kit::tag::get::<u64>(scroll, "search-glide").unwrap_or_default().wrapping_add(1);
+    kit::tag::set(scroll, "search-glide", generation);
+    if !kit::scroll::enabled() {
+        adj.set_value(target);
         return;
     }
-    let start = std::time::Instant::now();
-    let curve = kit::motion::Curve::new(0.16, 1.0, 0.3, 1.0);
-    let adj = adj.clone();
-    glib::timeout_add_local(Duration::from_millis(8), move || {
-        let t = (start.elapsed().as_secs_f64() / 0.42).min(1.0);
-        adj.set_value(from + (target - from) * curve.at(t));
-        if t >= 1.0 { glib::ControlFlow::Break } else { glib::ControlFlow::Continue }
+    let last = std::cell::Cell::new(adj.value());
+    if (target - last.get()).abs() < 1.0 { return; }
+    let mut tween = motion::Tween::still(last.get());
+    tween.go(target, glib::monotonic_time(), motion::PANEL_OPEN_MS, motion::SETTLE);
+    scroll.add_tick_callback(move |w, clock| {
+        if kit::tag::get::<u64>(w, "search-glide") != Some(generation) || (adj.value() - last.get()).abs() > 0.5 {
+            return glib::ControlFlow::Break;
+        }
+        let now = clock.frame_time();
+        if !kit::scroll::enabled() || tween.settled(now) {
+            adj.set_value(target);
+            return glib::ControlFlow::Break;
+        }
+        adj.set_value(tween.value(now));
+        last.set(adj.value());
+        glib::ControlFlow::Continue
     });
 }

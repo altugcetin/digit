@@ -487,7 +487,7 @@ fn show(st: &Shared, output: Option<String>) {
         s.leave += 1;
         s.hot = None;
         let now = glib::monotonic_time();
-        s.rise.go(1.0, now, 420, motion::Curve::new(0.16, 1.0, 0.3, 1.0));
+        s.rise.go(1.0, now, motion::PANEL_OPEN_MS, motion::SETTLE);
         s.fade.after(1.0, now, 60, 220, motion::STANDARD);
         // As with the menu bar's menus, keep the keyboard here: Hyprland's
         // focus-follows-mouse must not dismiss a panel opened by a shortcut.
@@ -524,7 +524,7 @@ fn close(st: &Shared) {
         }
         s.open = false;
         let now = glib::monotonic_time();
-        s.rise.go(0.0, now, 240, motion::Curve::new(0.4, 0.0, 0.9, 0.6));
+        s.rise.go(0.0, now, motion::PANEL_CLOSE_MS, motion::LEAVE);
         s.fade.go(0.0, now, 180, motion::STANDARD);
         s.window.set_keyboard_mode(KeyboardMode::None);
         if let Some(scrim) = s.scrim.take() {

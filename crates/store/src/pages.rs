@@ -284,23 +284,29 @@ fn banner_card(s: &Rc<Store>, app: &App, eyebrow: &str) -> gtk::Widget {
 }
 
 fn banners(s: &Rc<Store>, apps: Vec<App>, eyebrows: Vec<String>) -> gtk::Widget {
+    let cards = apps.iter().zip(eyebrows).map(|(app, label)| banner_card(s, app, &label));
+    carousel(cards)
+}
+
+fn carousel(cards: impl ExactSizeIterator<Item = gtk::Widget>) -> gtk::Widget {
     let wrap = gtk::Box::new(gtk::Orientation::Vertical, 10);
     let stack = gtk::Stack::new();
     stack.set_transition_type(gtk::StackTransitionType::SlideLeftRight);
     stack.set_transition_duration(420);
     let dots = gtk::Box::new(gtk::Orientation::Horizontal, 6);
     dots.set_halign(gtk::Align::Center);
-    let n = apps.len();
-    for (i, app) in apps.iter().enumerate() {
-        stack.add_named(&banner_card(s, app, &eyebrows[i]), Some(&format!("b{i}")));
+    let n = cards.len();
+    for (i, card) in cards.enumerate() {
+        stack.add_named(&card, Some(&format!("b{i}")));
         let dot = gtk::Button::new();
         dot.add_css_class("dot");
         if i == 0 {
             dot.add_css_class("on");
         }
-        let st = stack.clone();
-        let d = dots.clone();
-        dot.connect_clicked(move |_| show_banner(&st, &d, i));
+        let (st, d) = (stack.downgrade(), dots.downgrade());
+        dot.connect_clicked(move |_| {
+            if let (Some(st), Some(d)) = (st.upgrade(), d.upgrade()) { show_banner(&st, &d, i); }
+        });
         dots.append(&dot);
     }
     let frame = gtk::Overlay::new();
@@ -419,11 +425,10 @@ fn tabbed(s: &Rc<Store>, cat: &crate::catalog::Catalog) -> gtk::Widget {
             b.add_css_class("on");
             first = false;
         }
-        let st = stack.clone();
-        let t = tabs.clone();
-        let key = key.to_string();
+        let st = stack.downgrade();
         b.connect_clicked(move |me| {
-            st.set_visible_child_name(&key);
+            let (Some(st), Some(t)) = (st.upgrade(), me.parent()) else { return };
+            st.set_visible_child_name(key);
             let mut c = t.first_child();
             while let Some(w) = c {
                 w.remove_css_class("on");
@@ -1264,4 +1269,15 @@ fn yours(s: &Rc<Store>) -> gtk::Widget {
         }
     }
     scroll.upcast()
+}
+
+#[test]
+fn leaving_discover_releases_banner_cards_and_controls() {
+    if gtk::init().is_err() { return; }
+    let cards = (0..2).map(|_| gtk::Label::new(None).upcast());
+    let wrap = carousel(cards);
+    let dots = wrap.last_child().unwrap().downgrade();
+    let stack = wrap.first_child().and_downcast::<gtk::Overlay>().unwrap().child().unwrap().downgrade();
+    drop(wrap);
+    assert!(dots.upgrade().is_none() && stack.upgrade().is_none());
 }

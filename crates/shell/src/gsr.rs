@@ -269,19 +269,24 @@ fn monitors() -> Vec<String> {
 }
 
 /// What to record: `pick` overrides the Recorder setting ("region" or "monitor").
-async fn target(pick: Option<&str>) -> Option<(String, Option<String>)> {
+async fn target(pick: Option<&str>) -> Result<(String, Option<String>), String> {
     let want = pick.map_or_else(|| kit::prefs::text(&crate::config::table(), "rec_target", "monitor"), str::to_string);
-    let screens = monitors();
     match want.as_str() {
-        "region" => Some(("region".into(), Some(region().await?))),
-        "portal" => Some(("portal".into(), None)),
-        w if screens.iter().any(|s| s == w) => Some((w.to_string(), None)),
+        "region" => Ok(("region".into(), Some(region().await.ok_or_else(String::new)?))),
+        "portal" => Ok(("portal".into(), None)),
         _ => {
-            let focused = gio::spawn_blocking(kit::wm::focused_output).await.ok().flatten();
-            let screen = focused.filter(|f| screens.contains(f)).or_else(|| screens.first().cloned()).unwrap_or_else(|| "screen".into());
-            Some((screen, None))
+            let focused = if want == "monitor" { gio::spawn_blocking(kit::wm::focused_output).await.ok().flatten() } else { None };
+            screen_target(&want, &monitors(), focused).map(|screen| (screen, None))
         }
     }
+}
+
+fn screen_target(want: &str, screens: &[String], focused: Option<String>) -> Result<String, String> {
+    if want == "monitor" {
+        return focused.filter(|f| screens.contains(f)).or_else(|| (screens.len() == 1).then(|| screens[0].clone()))
+            .ok_or_else(|| "Couldn't identify the focused screen".into());
+    }
+    screens.iter().find(|s| *s == want).cloned().ok_or_else(|| format!("Screen {want} isn't connected. Choose another screen in Settings."))
 }
 
 fn argv(mode: Mode, target: &str, region: Option<&str>) -> Result<(Vec<String>, u32), String> {
@@ -369,10 +374,7 @@ fn start_on(app: &Rc<App>, mode: Mode, pick: Option<&'static str>) {
     }
     crate::gamebar::changed();
     glib::spawn_future_local(async move {
-        let built = match target(pick).await {
-            Some((target, region)) => argv(mode, &target, region.as_deref()),
-            None => Err(String::new()),
-        };
+        let built = target(pick).await.and_then(|(target, region)| argv(mode, &target, region.as_deref()));
         let spawned = built.and_then(|(a, replay)| {
             let launcher = gio::SubprocessLauncher::new(gio::SubprocessFlags::STDIN_PIPE | gio::SubprocessFlags::STDOUT_SILENCE);
             launcher.set_stderr_file_path(Some(log_file()));
@@ -563,6 +565,15 @@ pub fn describe() -> serde_json::Value {
 #[cfg(test)]
 mod identity_tests {
     use super::*;
+
+    #[test]
+    fn missing_recording_target_never_switches_to_another_screen() {
+        let screens = ["DP-1".into(), "DP-2".into()];
+        assert!(screen_target("DP-3", &screens, Some("DP-1".into())).is_err());
+        assert!(screen_target("monitor", &screens, None).is_err());
+        assert_eq!(screen_target("monitor", &screens, Some("DP-2".into())).unwrap(), "DP-2");
+        assert_eq!(screen_target("DP-1", &screens, None).unwrap(), "DP-1");
+    }
 
     #[test]
     fn stale_pause_and_stop_replies_leave_the_new_recording_untouched() {

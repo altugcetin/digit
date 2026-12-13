@@ -1931,9 +1931,9 @@ impl Pane {
         }
         // Grow or shrink the icons on screen smoothly, then rebind once at the new size so
         // thumbnails load at the right resolution.
-        use kit::motion::{Curve, Tween};
+        use kit::motion::Tween;
         let mut t = Tween::still(from);
-        t.go(SIZES[z] as f64, glib::monotonic_time(), 200, Curve::new(0.2, 0.0, 0.0, 1.0));
+        t.go(SIZES[z] as f64, glib::monotonic_time(), 200, kit::motion::STANDARD);
         let generation = self.zoom_gen.get() + 1;
         self.zoom_gen.set(generation);
         let me = self.weak();
@@ -2073,14 +2073,14 @@ impl Pane {
     /// Grows or shrinks icons from `from` to `to` px as the grid's do, `step` sizing them each
     /// frame, then `done` gives them artwork made for the new size. A newer resize takes over.
     fn glide_icons(self: &Rc<Self>, from: i32, to: i32, step: impl Fn(i32) + 'static, done: impl Fn(&Rc<Self>) + 'static) {
-        use kit::motion::{Curve, Tween};
+        use kit::motion::Tween;
         let generation = self.zoom_gen.get() + 1;
         self.zoom_gen.set(generation);
         if !self.root.is_mapped() {
             return done(self);
         }
         let mut t = Tween::still(from as f64);
-        t.go(to as f64, glib::monotonic_time(), 200, Curve::new(0.2, 0.0, 0.0, 1.0));
+        t.go(to as f64, glib::monotonic_time(), 200, kit::motion::STANDARD);
         let me = self.weak();
         self.root.add_tick_callback(move |_, clock| {
             let Some(p) = me.upgrade() else { return glib::ControlFlow::Break };

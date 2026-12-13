@@ -375,6 +375,11 @@ fn is_real_dir(f: &gio::File, cancel: &gio::Cancellable) -> bool {
     f.query_file_type(gio::FileQueryInfoFlags::NOFOLLOW_SYMLINKS, Some(cancel)) == gio::FileType::Directory
 }
 
+enum Transfer {
+    Done,
+    CopiedForMove,
+}
+
 struct Ctx<'a> {
     st: &'a State,
     cancel: &'a gio::Cancellable,
@@ -460,6 +465,16 @@ impl Ctx<'_> {
         }
         let before = self.made.len();
         let result = self.transfer(src, &dst, moving);
+        // Once the copy is complete, deleting the source may succeed only in part.
+        // Never roll back the destination after that point: it may be the only copy left.
+        if let Ok(Transfer::CopiedForMove) = result {
+            if let Err(e) = remove_tree(src, self.cancel) {
+                let backup = aside.as_ref().map(|f| format!(" Previous item kept as {}.", name(f))).unwrap_or_default();
+                return Err(format!("Copied “{}” but couldn't finish removing the original: {e}.{backup}", name(src)));
+            }
+            self.moved.push((src.clone(), dst.clone()));
+        }
+        let result = result.map(|_| ());
         let Some(aside) = aside else { return result };
         let cleanup = gio::Cancellable::new();
         if result.is_ok() {
@@ -476,9 +491,9 @@ impl Ctx<'_> {
         result
     }
 
-    fn transfer(&mut self, src: &gio::File, dst: &gio::File, moving: bool) -> Result<(), String> {
+    fn transfer(&mut self, src: &gio::File, dst: &gio::File, moving: bool) -> Result<Transfer, String> {
         if !moving {
-            return self.copy_tree(src, dst);
+            return self.copy_tree(src, dst).map(|()| Transfer::Done);
         }
         let flags = gio::FileCopyFlags::NOFOLLOW_SYMLINKS | gio::FileCopyFlags::ALL_METADATA | gio::FileCopyFlags::NO_FALLBACK_FOR_MOVE;
         match src.move_(dst, flags, Some(self.cancel), None) {
@@ -486,15 +501,13 @@ impl Ctx<'_> {
                 self.moved.push((src.clone(), dst.clone()));
                 self.base += measure(dst, self.cancel);
                 note(self.st, |s| s.done = self.base);
-                return Ok(());
+                return Ok(Transfer::Done);
             }
             Err(e) if e.matches(gio::IOErrorEnum::NotSupported) || e.matches(gio::IOErrorEnum::WouldRecurse) || e.matches(gio::IOErrorEnum::WouldMerge) => {}
             Err(e) => return Err(format!("{}: {}", name(src), e.message())),
         }
         self.copy_for_move(src, dst)?;
-        remove_tree(src, self.cancel).map_err(|e| format!("{}: {e}", name(src)))?;
-        self.moved.push((src.clone(), dst.clone()));
-        Ok(())
+        Ok(Transfer::CopiedForMove)
     }
 
     fn copy_for_move(&mut self, src: &gio::File, dst: &gio::File) -> Result<(), String> {
@@ -1855,6 +1868,27 @@ mod tests {
         std::os::unix::fs::symlink(&target, t.0.join("a/file")).unwrap();
         assert!(place(Answer::Replace, &t.0.join("a/file"), &target, false).is_err());
         assert_eq!(fs::read_to_string(target).unwrap(), "precious");
+    }
+
+    #[test]
+    fn partial_source_cleanup_keeps_the_complete_cross_device_copy() {
+        use std::os::unix::fs::{MetadataExt, PermissionsExt};
+        let t = Scratch::new("partial-source");
+        let parent = t.0.join("parent");
+        let src = t.write("parent/tree/a", "valuable");
+        let path = PathBuf::from("/dev/shm").join(format!("digit-ops-{}", glib::uuid_string_random()));
+        if fs::create_dir(&path).is_err() { return; }
+        let dst = Scratch(path);
+        if fs::metadata(&parent).unwrap().dev() == fs::metadata(&dst.0).unwrap().dev() { return; }
+        let old = dst.write("tree", "previous");
+        fs::set_permissions(&parent, fs::Permissions::from_mode(0o555)).unwrap();
+        let result = place(Answer::Replace, &parent.join("tree"), &old, true);
+        fs::set_permissions(&parent, fs::Permissions::from_mode(0o755)).unwrap();
+        assert!(!src.exists());
+        assert_eq!(fs::read_to_string(old.join("a")).unwrap(), "valuable");
+        if result.is_err() {
+            assert!(dst.names("").iter().any(|n| fs::read_to_string(dst.0.join(n)).is_ok_and(|v| v == "previous")));
+        }
     }
 
     #[test]

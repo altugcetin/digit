@@ -26,9 +26,8 @@ fn css() -> String {
         r#"{base}
 window.snap, window.snap.background {{ background: transparent; }}
 window.snap-window, window.snap-window.background {{ background: @d_base; border-radius: var(--r-card); }}
-window.snap-window .stage {{ border-radius: var(--r-row); }}
 window.pin, window.pin.background {{ background: transparent; }}
-.pinned {{ border-radius: 14px; box-shadow: 0 10px 34px rgba(0,0,0,0.55), 0 0 0 1px alpha(#ffffff, 0.10); margin: 18px; }}
+.pinned {{ border-radius: var(--r-row); box-shadow: 0 10px 34px rgba(0,0,0,0.55), 0 0 0 1px alpha({main}, 0.07); margin: 18px; }}
 .snapbar {{ background: alpha(@d_pop, 0.94); border-radius: 999px; padding: 5px 8px; box-shadow: 0 10px 30px rgba(0,0,0,0.5); }}
 .snapbar button.ctl {{ color: {main}; min-width: 36px; min-height: 36px; }}
 .snapbar, .snaphint {{ opacity: 0; transform: translateY(8px); }}
@@ -41,20 +40,19 @@ window.pin, window.pin.background {{ background: transparent; }}
 button.ctl.act {{ color: {main}; min-width: 36px; min-height: 36px; }}
 .editbar {{ padding: 8px 10px; }}
 .editfoot {{ padding: 10px 14px 12px 14px; }}
-.stage {{ background: mix(@d_base, @d_card, 0.35); border-radius: 16px; margin: 0 10px; }}
-button.toolbtn {{ background: transparent; border: none; box-shadow: none; border-radius: 10px; min-width: 34px; min-height: 34px; padding: 0; color: {meta}; }}
+.stage {{ background: mix(@d_base, @d_card, 0.35); border-radius: var(--r-row); margin: 0 10px; }}
+button.toolbtn {{ background: transparent; border: none; box-shadow: none; border-radius: var(--r-ctl); min-width: 34px; min-height: 34px; padding: 0; color: {meta}; }}
 button.toolbtn:hover {{ background: alpha({main}, 0.08); color: {main}; }}
-button.toolbtn:checked {{ background: alpha({accent}, 0.22); color: {main}; }}
+button.toolbtn:checked {{ background: {accent}; color: {on_accent}; }}
 button.toolbtn .sym {{ font-size: 20px; }}
-button.swatch, colorbutton.swatch > button {{ background: transparent; border: none; box-shadow: none; border-radius: 999px; min-width: 28px; min-height: 28px; padding: 2px; }}
-button.swatch.on {{ background: alpha({main}, 0.16); }}
-colorbutton.swatch > button {{ min-width: 26px; min-height: 26px; }}
-colorbutton.swatch colorswatch {{ min-width: 18px; min-height: 18px; border-radius: 999px; }}
-button.swatch:hover {{ background: alpha({main}, 0.10); }}
-.bar-sep {{ background: alpha({main}, 0.10); min-width: 1px; margin: 8px 6px; }}
-button.emoji {{ background: transparent; border: none; box-shadow: none; font-size: 24px; min-width: 44px; min-height: 44px; border-radius: 12px; }}
+button.swatch, menubutton.swatch > button {{ background: transparent; border: none; box-shadow: none; border-radius: 999px; min-width: 28px; min-height: 28px; padding: 2px; }}
+button.swatch.on, button.swatch.on:hover {{ background: {accent}; }}
+menubutton.swatch > button {{ color: {main}; }}
+button.swatch:hover, menubutton.swatch > button:hover {{ background: alpha({main}, 0.10); }}
+.bar-sep {{ background: transparent; min-width: 0; margin: 0 6px; }}
+button.emoji {{ background: transparent; border: none; box-shadow: none; font-size: 24px; min-width: 44px; min-height: 44px; border-radius: var(--r-ctl); }}
 button.emoji:hover {{ background: alpha({main}, 0.10); }}
-button.framebtn {{ background: transparent; border: none; box-shadow: none; border-radius: 12px; padding: 6px; }}
+button.framebtn {{ background: transparent; border: none; box-shadow: none; border-radius: var(--r-ctl); padding: 6px; }}
 button.framebtn:hover {{ background: alpha({main}, 0.08); }}
 menubutton.pillmenu > button {{ background: alpha({main}, 0.10); color: {main}; border-radius: 999px; padding: 6px 14px; border: none; box-shadow: none; }}
 .toast {{ background: @d_raised; color: {main}; border-radius: 999px; padding: 9px 18px; box-shadow: 0 8px 24px rgba(0,0,0,0.5); }}
@@ -106,8 +104,18 @@ fn shoot(app: &gtk::Application, mode: Mode) {
     let app = app.clone();
     glib::spawn_future_local(async move {
         let _hold = hold;
+        let window = (mode == Mode::Window).then(windows::focused).flatten();
+        if mode == Mode::Window && window.is_none() {
+            out::notify("Can't capture the focused window", "Select a region instead.", None);
+            return;
+        }
         let shots = match capture::grab(cursor) {
             Ok(s) => s,
+            // The portal image has no reliable mapping to a particular output.
+            Err(_) if window.is_some() => {
+                out::notify("Can't capture the focused window", "Select a region instead.", None);
+                return;
+            }
             Err(_) => match capture::portal().await {
                 Ok(s) => s,
                 Err(e) => {
@@ -119,23 +127,21 @@ fn shoot(app: &gtk::Application, mode: Mode) {
         match mode {
             Mode::Region => select::open(&app, shots, false),
             Mode::Pick => select::open(&app, shots, true),
-            Mode::Screen | Mode::Window => {
+            Mode::Window => {
+                if let Some((_, output, rect)) = window.filter(|w| windows::focused().as_ref() == Some(w))
+                    && let Some(shot) = shots.into_iter().find(|s| s.name == output)
+                    && rect.0 < shot.w as f64 && rect.1 < shot.h as f64 && rect.0 + rect.2 > 0.0 && rect.1 + rect.3 > 0.0
+                {
+                    finish(&app, shot, rect);
+                } else {
+                    out::notify("Can't capture the focused window", "The window moved or is no longer available.", None);
+                }
+            }
+            Mode::Screen => {
                 let focus = kit::wm::focused_output();
                 let idx = focus.and_then(|f| shots.iter().position(|s| s.name == f)).unwrap_or(0);
-                let rects = if mode == Mode::Window { windows::rects(&shots) } else { vec![Vec::new(); shots.len()] };
                 let Some(shot) = shots.into_iter().nth(idx) else { return };
-                let mut rect = (0.0, 0.0, shot.w as f64, shot.h as f64);
-                if mode == Mode::Window {
-                    let wins = rects.get(idx).cloned().unwrap_or_default();
-                    let focused = kit::niri::focused_window();
-                    let size = focused.as_ref().and_then(|f| {
-                        let a = f.get("layout")?.get("window_size")?.as_array()?;
-                        Some((a.first()?.as_f64()?, a.get(1)?.as_f64()?))
-                    });
-                    if let Some(r) = wins.iter().find(|r| size.is_some_and(|s| (r.2 - s.0).abs() < 2.0 && (r.3 - s.1).abs() < 2.0)).or(wins.first()) {
-                        rect = *r;
-                    }
-                }
+                let rect = (0.0, 0.0, shot.w as f64, shot.h as f64);
                 finish(&app, shot, rect);
             }
         }
@@ -156,13 +162,7 @@ fn finish(app: &gtk::Application, shot: capture::Shot, r: windows::Rect) {
         "edit" => editor::open(app, surface, shot.name, r),
         _ => {
             let Some(tex) = out::texture(&surface) else { return };
-            if prefs.after != "save" {
-                out::copy(&tex, app);
-            }
-            let saved = (prefs.after == "save" || prefs.save_on_copy).then(|| out::save(&tex, &prefs).ok()).flatten();
-            if prefs.notify {
-                out::notify(if prefs.after == "save" { "Screenshot saved" } else { "Screenshot copied" }, &saved.as_ref().and_then(|p| p.file_name()).map(|n| n.to_string_lossy().into_owned()).unwrap_or_default(), saved.as_deref());
-            }
+            out::deliver(&tex, app, &prefs, prefs.after == "save");
         }
     }
 }

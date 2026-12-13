@@ -60,7 +60,7 @@ impl<K: Copy + PartialEq> Feel<K> {
 
     /// The pointer is on `keys`: a button, and what it stands on.
     pub fn hover(&self, keys: &[K], now: i64) {
-        self.light(keys, 160, 280, now);
+        self.light(keys, motion::HOVER_IN_MS, motion::HOVER_OUT_MS, now);
     }
 
     /// `hover` for the rows of a menu, which the pointer runs over quickly.

@@ -56,6 +56,43 @@ fn pair(v: &Value, key: &str) -> Option<(f64, f64)> {
     Some((a.first()?.as_f64()?, a.get(1)?.as_f64()?))
 }
 
+/// Automatic capture needs a known window and output. Only interactive selection
+/// may use the approximate tile positions from fit().
+pub fn focused() -> Option<(u64, String, Rect)> {
+    let id = kit::wm::active_window_id()?;
+    let (output, rect) = match kit::wm::which() {
+        kit::wm::Wm::Niri => {
+            let w = kit::niri::windows().into_iter().find(|w| w.get("id").and_then(Value::as_u64) == Some(id))?;
+            let ws = w.get("workspace_id")?.as_u64()?;
+            let space = kit::niri::workspaces().into_iter().find(|s| s.get("id").and_then(Value::as_u64) == Some(ws) && s.get("is_active") == Some(&Value::Bool(true)))?;
+            (space.get("output")?.as_str()?.to_string(), niri_rect(&w)?)
+        }
+        kit::wm::Wm::Hyprland => {
+            let win = kit::wm::windows().into_iter().find(|w| w.id == id && !w.minimized)?;
+            let screen = kit::wm::outputs().into_iter().find(|m| m.name == win.output)?;
+            let (x, y, w, h) = win.rect?;
+            (win.output, (x - screen.x, y - screen.y, w, h))
+        }
+        kit::wm::Wm::Other => return None,
+    };
+    (!output.is_empty() && rect.2 > 1.0 && rect.3 > 1.0).then_some((id, output, rect))
+}
+
+fn niri_rect(w: &Value) -> Option<Rect> {
+    let (x, y) = pair(w, "tile_pos_in_workspace_view")?;
+    let (dx, dy) = pair(w, "window_offset_in_tile")?;
+    let (width, height) = pair(w, "window_size")?;
+    Some((x + dx, y + dy, width, height))
+}
+
+#[test]
+fn window_capture_needs_a_position_even_when_the_size_matches() {
+    let mut window = serde_json::json!({"layout":{"window_offset_in_tile":[3,4],"window_size":[800,600]}});
+    assert_eq!(niri_rect(&window), None);
+    window["layout"]["tile_pos_in_workspace_view"] = serde_json::json!([100,200]);
+    assert_eq!(niri_rect(&window), Some((103.0, 204.0, 800.0, 600.0)));
+}
+
 pub fn rects(shots: &[Shot]) -> Vec<Vec<Rect>> {
     if kit::wm::which() == kit::wm::Wm::Niri {
         return niri(shots);

@@ -204,7 +204,7 @@ fn apply_now(wm: Wm, outs: &[Out]) -> Result<(), String> {
         }
     }
     for o in outs.iter().filter(|o| !o.on) {
-        run(&["niri", "msg", "output", &o.name, "off"]);
+        run(&["niri", "msg", "output", &o.name, "off"]).ok_or_else(|| format!("niri couldn't turn off {}", o.name))?;
     }
     Ok(())
 }
@@ -283,28 +283,33 @@ fn hypr_write(outs: &[Out]) -> Result<Option<String>, String> {
         return Err("Log in to Hyprland with Digit to change these".into());
     }
     let monitors = monitors_path();
-    let old = std::fs::read_to_string(&monitors).ok();
+    let old = match std::fs::read_to_string(&monitors) {
+        Ok(text) => Some(text),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+        Err(e) => return Err(format!("Couldn't back up display settings: {e}")),
+    };
     save_atomic(&monitors, &hypr_lua(outs, old.as_deref().unwrap_or(""))).map_err(|e| e.to_string())?;
     hypr_reload_if_needed();
     Ok(old)
 }
 
-fn hypr_restore(old: Option<String>) {
-    if !kit::hyprconf::installed() { return; }
+fn hypr_restore(old: Option<String>) -> Result<(), String> {
+    if !kit::hyprconf::installed() { return Err("Digit session is unavailable".into()); }
     let path = monitors_path();
     match old {
-        Some(text) => {
-            let _ = save_atomic(&path, &text);
-        }
-        None => {
-            let _ = std::fs::remove_file(path);
-        }
-    }
-    run(&["hyprctl", "reload"]);
+        Some(text) => save_atomic(&path, &text),
+        None => std::fs::remove_file(path),
+    }.map_err(|e| e.to_string())?;
+    run(&["hyprctl", "reload"]).ok_or("Hyprland couldn't reload display settings")?;
+    hypr_check()
 }
 
-fn hypr_error() -> Option<String> {
-    run(&["hyprctl", "configerrors"])?.lines().map(str::trim).find(|l| ["monitors.lua", "workspaces.lua", "digit-monitors", "hl.monitor", "\"monitors\"", "\"workspaces\""].iter().any(|k| l.contains(k))).map(str::to_string)
+fn hypr_check() -> Result<(), String> {
+    let errors = run(&["hyprctl", "configerrors"]).ok_or("Couldn't verify the Hyprland configuration")?;
+    if let Some(error) = errors.lines().map(str::trim).find(|l| ["monitors.lua", "workspaces.lua", "digit-monitors", "hl.monitor", "\"monitors\"", "\"workspaces\""].iter().any(|k| l.contains(k))) {
+        return Err(error.to_string());
+    }
+    Ok(())
 }
 
 fn save_atomic(path: &std::path::Path, text: &str) -> std::io::Result<()> {
@@ -969,14 +974,17 @@ pub fn build() -> gtk::Widget {
                     Err(e) => ui::fail(&e),
                 }
             } else {
-                match (wm, undo) {
+                let restored = match (wm, undo) {
                     (Wm::Hypr, Some(old)) => hypr_restore(old),
-                    _ => {
-                        let _ = apply_now(wm, &saved);
+                    _ => apply_now(wm, &saved),
+                };
+                match restored {
+                    Ok(()) => {
+                        s2.borrow_mut().outs = saved;
+                        ui::done("Display settings restored");
                     }
+                    Err(e) => ui::fail(&format!("Couldn't restore display settings: {e}")),
                 }
-                s2.borrow_mut().outs = saved;
-                ui::done("Display settings restored");
             }
             a2.queue_draw();
             f2();
@@ -1013,14 +1021,16 @@ pub fn build() -> gtk::Widget {
                     if s3.borrow().undo.is_none() {
                         return;
                     }
-                    if let Some(e) = hypr_error() {
+                    if let Err(e) = hypr_check() {
                         finish(false);
                         ui::fail(&format!("Hyprland did not accept the new display settings: {e}"));
                     }
                 });
             } else if let Err(e) = apply_now(wm, &outs) {
-                let _ = apply_now(wm, &saved);
-                ui::fail(&e);
+                match apply_now(wm, &saved) {
+                    Ok(()) => ui::fail(&e),
+                    Err(err) => ui::fail(&format!("{e}. Couldn't restore display settings: {err}")),
+                }
                 return;
             }
             REVERT.with(|r| *r.borrow_mut() = Some(finish.clone()));

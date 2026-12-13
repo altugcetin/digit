@@ -6,11 +6,8 @@ use super::{Control, Hit, State};
 use crate::chart::{self, Colors, Look, View};
 use crate::syschart::SPANS;
 use gtk::{glib, prelude::*};
-use kit::motion::{Curve, Tween};
+use kit::motion::{self, Tween};
 use std::rc::Rc;
-
-const OPEN: Curve = Curve::new(0.16, 1.0, 0.3, 1.0);
-const SHUT: Curve = Curve::new(0.4, 0.0, 0.9, 0.6);
 
 pub(super) struct Usage {
     /// The ring whose history shows: 0 CPU, 1 memory, 2 GPU, 3 temperature.
@@ -60,24 +57,24 @@ impl Control {
                 Hit::Usage(i) => {
                     let shown = s.usage.reveal.target() > 0.0;
                     if shown && s.usage.open == Some(i) {
-                        s.usage.reveal.go(0.0, now, 240, SHUT);
-                        Some((240, SHUT))
+                        s.usage.reveal.go(0.0, now, motion::PANEL_CLOSE_MS, motion::LEAVE);
+                        Some((motion::PANEL_CLOSE_MS, motion::LEAVE))
                     } else {
                         s.usage.open = Some(i);
                         s.usage.drawn.set(0.0);
-                        s.usage.drawn.go(1.0, now, 620, OPEN);
+                        s.usage.drawn.go(1.0, now, 620, motion::SETTLE);
                         if shown {
-                            Some((260, OPEN))
+                            Some((260, motion::SETTLE))
                         } else {
-                            s.usage.reveal.go(1.0, now, 420, OPEN);
-                            Some((420, OPEN))
+                            s.usage.reveal.go(1.0, now, motion::PANEL_OPEN_MS, motion::SETTLE);
+                            Some((motion::PANEL_OPEN_MS, motion::SETTLE))
                         }
                     }
                 }
                 Hit::Range(hour) if s.usage.hour != hour => {
                     s.usage.hour = hour;
                     s.usage.drawn.set(0.0);
-                    s.usage.drawn.go(1.0, now, 620, OPEN);
+                    s.usage.drawn.go(1.0, now, 620, motion::SETTLE);
                     None
                 }
                 _ => return,

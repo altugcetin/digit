@@ -270,6 +270,15 @@ pub fn workspaces() -> Vec<Ws> {
     out
 }
 
+/// The actual focused client. A focus-history entry may remain after focus is lost.
+pub fn active_window_id() -> Option<u64> {
+    match which() {
+        Wm::Hyprland => hex(&hypr_json("activewindow")?),
+        Wm::Niri => crate::niri::focused_window()?.get("id")?.as_u64(),
+        Wm::Other => None,
+    }
+}
+
 pub fn focused_window() -> Option<Win> {
     windows().into_iter().find(|w| w.focused)
 }

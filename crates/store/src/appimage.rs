@@ -144,6 +144,18 @@ fn payload_offset(path: &Path) -> Option<u64> {
     (&magic == b"hsqs").then_some(offset)
 }
 
+/// Some builders put the release in the desktop filename. Only trim a
+/// version-shaped suffix, never a number inside an explicit application ID.
+fn desktop_stem(id: &str) -> &str {
+    for (at, _) in id.match_indices(['-', '_']) {
+        let suffix = &id[at + 1..];
+        if at > 0 && (suffix.contains('.') || suffix.starts_with(['v', 'V'])) && version(suffix).is_some() {
+            return &id[..at];
+        }
+    }
+    id
+}
+
 /// Never invoke a downloaded runtime to inspect it, even if squashfs-tools is missing.
 fn inspect(path: &Path, with_icons: bool) -> Result<Peek, String> {
     if !path.is_file() || path.to_string_lossy().contains(['\n', '\r']) {
@@ -170,7 +182,7 @@ fn inspect(path: &Path, with_icons: bool) -> Result<Peek, String> {
     let original = desktop.as_ref().and_then(|p| std::fs::read_to_string(p).ok()).unwrap_or_default();
     let value = |key| field(&original, key).filter(|v| !v.is_empty());
     let name = value("Name").unwrap_or_else(|| name_of(path));
-    let desktop_id = desktop.as_ref().and_then(|d| d.file_stem()?.to_str())
+    let desktop_id = desktop.as_ref().and_then(|d| d.file_stem()?.to_str()).map(desktop_stem)
         .filter(|id| !matches!(id.to_ascii_lowercase().as_str(), "app" | "default" | "appimage" | "electron" | "apprun"))
         .filter(|id| !id.contains(['\n', '\r']));
     let id = value("X-AppImage-Id").or_else(|| value("X-AppImage-ID"))
@@ -189,7 +201,8 @@ fn preview(path: &Path) -> Result<Peek, String> {
     let source = path.canonicalize().map_err(|e| e.to_string())?;
     for app in list().into_iter().filter(managed) {
         // Older Digit launchers omitted both identity and version. Read those from the installed image.
-        let legacy = app.id.is_empty().then(|| inspect(&app.file, false).ok()).flatten();
+        let legacy = (app.id.is_empty() || desktop_stem(&app.id) != app.id)
+            .then(|| inspect(&app.file, false).ok()).flatten();
         let id = legacy.as_ref().map_or(&app.id, |old| &old.id);
         let same = app.file.canonicalize().is_ok_and(|f| f == source);
         if !same && (id.is_empty() || !id.eq_ignore_ascii_case(&p.id)) {
@@ -557,8 +570,10 @@ mod tests {
         let bundle = |name: &str, id: &str, ver: &str| {
             let image = home.join(name);
             let payload = home.join("payload");
-            fs::write(root.join("foo.desktop"), format!("[Desktop Entry]\nName=Foo\nType=Application\nExec=foo\nIcon=foo\nX-AppImage-Id={id}\nX-AppImage-Version={ver}\n")).unwrap();
+            let desktop = if id.is_empty() { format!("editor-{ver}.desktop") } else { "foo.desktop".into() };
+            fs::write(root.join(&desktop), format!("[Desktop Entry]\nName=Foo\nType=Application\nExec=foo\nIcon=foo\nX-AppImage-Id={id}\nX-AppImage-Version={ver}\n")).unwrap();
             assert!(Command::new("mksquashfs").arg(&root).arg(&payload).args(["-noappend", "-quiet", "-no-progress", "-processors", "1"]).status().unwrap().success());
+            fs::remove_file(root.join(desktop)).unwrap();
             let mut bytes = vec![0; 64];
             bytes[..6].copy_from_slice(b"\x7fELF\x02\x01");
             bytes[8..11].copy_from_slice(b"AI\x02");
@@ -567,6 +582,16 @@ mod tests {
             fs::write(&image, bytes).unwrap();
             image
         };
+        let editor = bundle("Editor-1.0.AppImage", "", "1.0");
+        let installed = install_file(&preview(&editor).unwrap()).unwrap();
+        let update = bundle("Editor-2.0.AppImage", "", "2.0");
+        assert_eq!(preview(&update).unwrap().action(), "Update");
+        // A launcher written before versioned desktop filenames were normalized.
+        let text = std::fs::read_to_string(&installed.launcher).unwrap();
+        fs::write(&installed.launcher, text.replace(&format!("{ID}=editor"), &format!("{ID}=editor-1.0"))).unwrap();
+        let plan = preview(&update).unwrap();
+        assert_eq!(plan.action(), "Update");
+        remove(&install_file(&plan).unwrap()).unwrap();
         let source = bundle("Foo.AppImage", "foo", "1.9");
         let first = preview(&source).unwrap();
         assert_eq!(first.action(), "Install");

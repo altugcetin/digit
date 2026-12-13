@@ -148,6 +148,8 @@ struct State {
     drag: Option<Drag>,
     /// Where each item is drawn now, easing toward where it belongs.
     shown: HashMap<String, (f64, f64)>,
+    /// Centres in the last painted frame, including page travel, opening zoom and reorder.
+    cells: Vec<(usize, f64, f64)>,
     /// When items that came in with the search appeared, to grow them in.
     born: HashMap<String, i64>,
     /// Apps' names by id, read once per opening rather than every frame.
@@ -236,6 +238,13 @@ impl Grid {
         (self.x0 + c as f64 * self.cell_w + (self.cell_w - self.icon) / 2.0, self.y0 + r as f64 * self.cell_h)
     }
 
+    fn painted_cell(&self, cells: &[(usize, f64, f64)], x: f64, y: f64) -> Option<usize> {
+        cells.iter().rev().find_map(|&(index, cx, cy)| {
+            let top = cy - self.icon / 2.0;
+            ((cx - self.cell_w / 2.0..cx + self.cell_w / 2.0).contains(&x) && (top..top + self.cell_h).contains(&y)).then_some(index)
+        })
+    }
+
     /// The cell of the page under (x, y), counted on that page.
     fn cell_at(&self, x: f64, y: f64) -> Option<usize> {
         let (c, r) = ((x - self.x0) / self.cell_w, (y - self.y0) / self.cell_h);
@@ -276,6 +285,7 @@ fn show(app: &Rc<App>) {
         s.folder = None;
         s.drag = None;
         s.shown.clear();
+        s.cells.clear();
         s.page.set(0.0);
         s.open = true;
         s.backdrop = None;
@@ -366,6 +376,7 @@ fn build(app: &Rc<App>) -> Shared {
         folder: None,
         drag: None,
         shown: HashMap::new(),
+        cells: Vec::new(),
         born: HashMap::new(),
         names: HashMap::new(),
         art_pending: false,
@@ -410,6 +421,8 @@ fn build(app: &Rc<App>) -> Shared {
         let Some(st) = weak.upgrade() else { return };
         let Ok(mut s) = st.try_borrow_mut() else { return };
         s.query = t.text().to_string();
+        s.cells.clear();
+        s.press = None;
         s.selected = (!s.query.trim().is_empty()).then_some(0);
         // Apps that stay slide to their new places; the ones that leave go, new ones grow in.
         let keep: Vec<String> = visible(&s).iter().map(Slot::key).collect();
@@ -582,14 +595,7 @@ impl State {
                 return Hit::Dot(p);
             }
         }
-        let g = self.grid();
-        match g.cell_at(x, y) {
-            Some(n) => {
-                let i = self.current_page() * g.per_page() + n;
-                if i < visible(self).len() { Hit::Item(i) } else { Hit::Nothing }
-            }
-            None => Hit::Nothing,
-        }
+        self.grid().painted_cell(&self.cells, x, y).map_or(Hit::Nothing, Hit::Item)
     }
 
     fn icon_of(&self, s: &gtk::Snapshot, id: &str, x: f64, y: f64, size: f64) {
@@ -653,6 +659,7 @@ impl State {
         let now = self.paint.frame_clock().map_or_else(glib::monotonic_time, |c| c.frame_time());
         let t = self.fade.value(now).clamp(0.0, 1.0);
         let (w, h) = self.size;
+        self.cells.clear();
         if t < 0.003 {
             return;
         }
@@ -712,6 +719,7 @@ impl State {
             if x < -g.cell_w * 2.0 || x > w + g.cell_w || (dragged.as_ref() == Some(&key) && self.drag.as_ref().is_some_and(|d| d.from_folder.is_none())) {
                 continue;
             }
+            if born > 0.0 { self.cells.push((i, cx, cy)); }
             let lit = over == Some(i);
             if self.selected == Some(i) {
                 draw::fill(s, &draw::round(x - 10.0, y - 10.0, g.icon + 20.0, g.icon + 20.0, (g.icon + 20.0) * 0.24), white.alpha(0.16));
@@ -820,6 +828,14 @@ impl State {
     /// middle of another app instead, it opens to take this one (see `released`).
     fn drag_step(&mut self, now: i64) {
         if self.folder.is_some() {
+            return;
+        }
+        // Don't start a merge or reorder timer on a page still sliding into view.
+        if !self.page.settled(now) {
+            if let Some(d) = self.drag.as_mut() {
+                d.over = None;
+                d.pending = None;
+            }
             return;
         }
         let Some(d) = self.drag.as_ref() else { return };
@@ -1566,6 +1582,16 @@ mod tests {
         // Saved as JSON, read back the same.
         let text = serde_json::to_string(&out).unwrap();
         assert_eq!(serde_json::from_str::<Vec<Slot>>(&text).unwrap(), out);
+    }
+
+    #[test]
+    fn turning_pages_hit_the_visible_icons_on_both_pages() {
+        let g = grid(1920.0, 1080.0);
+        let next = g.per_page();
+        let cells = [(g.cols - 1, 600.0, 200.0), (next, 1320.0, 200.0)];
+        assert_eq!(g.painted_cell(&cells, 600.0, 200.0), Some(g.cols - 1));
+        assert_eq!(g.painted_cell(&cells, 1320.0, 200.0), Some(next));
+        assert_eq!(g.painted_cell(&cells, 960.0, 200.0), None);
     }
 
     #[test]

@@ -3,14 +3,12 @@ use crate::draw::{self, Face};
 use crate::feel::{self, faint};
 use futures_util::{FutureExt, StreamExt};
 use gtk::{gdk, glib, graphene, pango, prelude::*};
-use kit::motion::Curve;
+use kit::motion;
 use kit::palette::Palette;
 use kit::{bluez, nm};
 use std::rc::Rc;
 use std::time::Duration;
 
-const OPEN: Curve = Curve::new(0.16, 1.0, 0.3, 1.0);
-const SHUT: Curve = Curve::new(0.4, 0.0, 0.9, 0.6);
 const TOP: f64 = 10.0;
 use crate::metrics::INSET;
 const ROW: f64 = 48.0;
@@ -412,21 +410,21 @@ impl Control {
                 // The tiles' arrows stay; what unfolds starts as it is.
                 s.feel.retain(|h| !matches!(h, Hit::Detail(d) if !matches!(d, D::Expand(_))));
                 s.expand = Some(t);
-                s.reveal.go(1.0, now, 420, OPEN);
+                s.reveal.go(1.0, now, motion::PANEL_OPEN_MS, motion::SETTLE);
             } else {
-                s.reveal.go(0.0, now, 240, SHUT);
+                s.reveal.go(0.0, now, motion::PANEL_CLOSE_MS, motion::LEAVE);
             }
             opening
         };
         if opening {
-            self.resize_with(420, OPEN);
+            self.resize_with(motion::PANEL_OPEN_MS, motion::SETTLE);
             self.watch(t);
             match t {
                 Tile::Bluetooth => crate::bluetooth::agent(&self.0.borrow().app),
                 _ => self.wifi_scan(),
             }
         } else {
-            self.resize_with(240, SHUT);
+            self.resize_with(motion::PANEL_CLOSE_MS, motion::LEAVE);
             self.stop_scan();
         }
         self.kick();

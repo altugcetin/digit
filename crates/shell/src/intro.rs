@@ -10,7 +10,6 @@ use std::rc::Rc;
 const WORD: &str = "dıgıt";
 const PX: f64 = 76.0;
 const SPRING: Curve = Curve::new(0.34, 1.56, 0.64, 1.0);
-const SETTLE: Curve = Curve::new(0.16, 1.0, 0.3, 1.0);
 const GLIDE: Curve = Curve::new(0.65, 0.0, 0.35, 1.0);
 
 // Timeline, in milliseconds from the start.
@@ -136,7 +135,7 @@ fn frame(app: &App, paint: &Paint, s: &gtk::Snapshot, start: i64, greeting: &str
     let letters: Vec<pango::Layout> = WORD.chars().map(|c| draw::shaped(paint, cfg, &c.to_string(), PX, face)).collect();
     let advance: Vec<f64> = letters.iter().map(|l| l.extents().1.width() as f64 / pango::SCALE as f64).collect();
     let height = letters.first().map_or(PX, |l| l.extents().1.height() as f64 / pango::SCALE as f64);
-    let gather = ease(SETTLE, span(t, LETTERS, 900.0));
+    let gather = ease(motion::SETTLE, span(t, LETTERS, 900.0));
     let leave = ease(Curve::new(0.4, 0.0, 0.2, 1.0), span(t, OUT, OUT_MS));
     let track = 22.0 * (1.0 - gather) + 10.0 * leave;
     let total: f64 = advance.iter().sum::<f64>() + track * (advance.len() as f64 - 1.0);
@@ -158,7 +157,7 @@ fn frame(app: &App, paint: &Paint, s: &gtk::Snapshot, start: i64, greeting: &str
 
     for (i, l) in letters.iter().enumerate() {
         let p = span(t, LETTERS + i as f64 * STAGGER, 560.0);
-        let k = ease(SETTLE, p);
+        let k = ease(motion::SETTLE, p);
         if k <= 0.0 {
             continue;
         }
@@ -198,7 +197,7 @@ fn frame(app: &App, paint: &Paint, s: &gtk::Snapshot, start: i64, greeting: &str
         dot(s, x, y, size, pal.accent);
     }
 
-    let hello = ease(SETTLE, span(t, 1450.0, 500.0));
+    let hello = ease(motion::SETTLE, span(t, 1450.0, 500.0));
     if hello > 0.0 {
         draw::text(s, paint, cfg, greeting, 15.0, Face::Text(450), pal.ink_meta.alpha(hello), cx - 200.0, cy + height / 2.0 + 34.0 + 8.0 * (1.0 - hello), 400.0, pango::Alignment::Center);
     }
