@@ -45,6 +45,7 @@ fn appimages(s: &Rc<Store>, b: &gtk::Box) {
     let card = ui::card();
     for app in list {
         let sub = if app.comment.is_empty() { app.file.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default() } else { app.comment.clone() };
+        let sub = if app.version.is_empty() { sub } else { format!("{} · {sub}", app.version) };
         let (row, actions) = ui::row(None, &app.name, &sub);
         row.add_css_class("lockup");
         row.prepend(&file_icon(app.icon.as_deref(), "deployed_code"));

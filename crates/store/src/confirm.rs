@@ -7,6 +7,7 @@ use kit::ui;
 use std::cell::Cell;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
+use std::sync::Arc;
 
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum Kind {
@@ -64,7 +65,7 @@ struct Info {
     size: u64,
     /// Why it can't be installed here; no Install button then.
     problem: Option<String>,
-    installed: Option<appimage::Installed>,
+    preview: Option<Arc<appimage::Peek>>,
 }
 
 async fn output(argv: &[&std::ffi::OsStr]) -> Option<String> {
@@ -95,10 +96,12 @@ async fn inspect(path: &Path, kind: Kind) -> Info {
     let os = crate::sources::os_name();
     let file = path.as_os_str();
     match kind {
-        Kind::AppImage => match appimage::peek(path) {
+        Kind::AppImage => match appimage::peek(path).await {
             Ok(p) => {
-                info.name = p.name;
-                info.installed = p.installed;
+                info.name = p.name.clone();
+                info.version = p.version.clone();
+                info.summary = p.comment.clone();
+                info.preview = Some(Arc::new(p));
             }
             Err(e) => info.problem = Some(e),
         },
@@ -161,9 +164,9 @@ fn warning(kind: Kind) -> &'static str {
 }
 
 /// Installs `path`; the pulse keeps the bar moving while the tools give no percentage.
-async fn install(path: &Path, kind: Kind) -> Result<Option<appimage::Installed>, String> {
+async fn install(path: &Path, kind: Kind, preview: Option<Arc<appimage::Peek>>) -> Result<Option<appimage::Installed>, String> {
     match kind {
-        Kind::AppImage => appimage::install(path.to_path_buf()).await.map(Some),
+        Kind::AppImage => appimage::install(preview.ok_or("Open the file again.")?).await.map(Some),
         Kind::Bundle => crate::flatpak::install_bundle(path, |_| {}, &gio::Cancellable::new()).await.map(|_| None),
         Kind::Rpm | Kind::Deb => kit::pk::install_files(&[path.to_string_lossy().into_owned()], |_| {}).await.map(|_| None),
         Kind::Arch => {
@@ -197,6 +200,7 @@ pub fn show(app: &gtk::Application, path: PathBuf) {
     window.set_exclusive_zone(-1);
     window.set_keyboard_mode(KeyboardMode::Exclusive);
     window.add_css_class("digit");
+    window.add_css_class("digit-dialog");
     window.add_css_class("install-sheet");
     let root = gtk::Box::new(gtk::Orientation::Vertical, 0);
     root.add_css_class("sheet-backdrop");
@@ -306,9 +310,10 @@ pub fn show(app: &gtk::Application, path: PathBuf) {
     window.add_controller(keys);
 
     let installed: Rc<std::cell::RefCell<Option<appimage::Installed>>> = Rc::default();
+    let preview: Rc<std::cell::RefCell<Option<Arc<appimage::Peek>>>> = Rc::default();
     let shown_name: Rc<std::cell::RefCell<String>> = Rc::default();
     {
-        let (path, go, name, sub, summary, status, tile, picture, installed, shown_name, open) = (path.clone(), go.clone(), name.clone(), sub.clone(), summary.clone(), status.clone(), tile.clone(), picture.clone(), installed.clone(), shown_name.clone(), open.clone());
+        let (path, go, name, sub, summary, status, tile, picture, preview, shown_name) = (path.clone(), go.clone(), name.clone(), sub.clone(), summary.clone(), status.clone(), tile.clone(), picture.clone(), preview.clone(), shown_name.clone());
         glib::spawn_future_local(async move {
             let info = inspect(&path, kind).await;
             name.set_text(&info.name);
@@ -330,7 +335,7 @@ pub fn show(app: &gtk::Application, path: PathBuf) {
             }
             summary.set_text(&text);
             summary.set_visible(!text.is_empty());
-            if let Some(icon) = info.installed.as_ref().and_then(|i| i.icon.clone()) {
+            if let Some(icon) = info.preview.as_ref().and_then(|p| p.icon.as_ref()) {
                 let image = gtk::Image::from_file(icon);
                 image.set_pixel_size(52);
                 picture.remove(&tile);
@@ -341,13 +346,16 @@ pub fn show(app: &gtk::Application, path: PathBuf) {
                 status.add_css_class("warn");
                 status.set_visible(true);
                 go.set_visible(false);
-            } else if info.installed.is_some() {
-                status.set_text("Already installed");
-                status.set_visible(true);
-                go.set_visible(false);
-                open.set_visible(true);
-                *installed.borrow_mut() = info.installed;
             } else {
+                if let Some(p) = info.preview {
+                    go.set_label(p.action());
+                    if let Some(old) = p.replaces() {
+                        let version = &p.old_version;
+                        status.set_text(format!("Replaces {old} {version}").trim_end());
+                        status.set_visible(true);
+                    }
+                    *preview.borrow_mut() = Some(p);
+                }
                 go.set_sensitive(true);
                 go.grab_focus();
             }
@@ -356,6 +364,7 @@ pub fn show(app: &gtk::Application, path: PathBuf) {
     {
         let (path, bar, status, cancel, open, busy, installed, shown_name) = (path.clone(), bar.clone(), status.clone(), cancel.clone(), open.clone(), busy.clone(), installed.clone(), shown_name.clone());
         go.connect_clicked(move |go| {
+            let plan = preview.borrow().clone();
             busy.set(true);
             go.set_sensitive(false);
             cancel.set_sensitive(false);
@@ -373,7 +382,7 @@ pub fn show(app: &gtk::Application, path: PathBuf) {
             });
             let (path, bar, status, cancel, open, busy, installed, shown_name, go) = (path.clone(), bar.clone(), status.clone(), cancel.clone(), open.clone(), busy.clone(), installed.clone(), shown_name.clone(), go.clone());
             glib::spawn_future_local(async move {
-                let result = install(&path, kind).await;
+                let result = install(&path, kind, plan).await;
                 pulse.remove();
                 bar.set_visible(false);
                 busy.set(false);

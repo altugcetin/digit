@@ -4,6 +4,8 @@
 use gtk::{gio, glib, prelude::*};
 use std::path::{Path, PathBuf};
 
+const ID: &str = "X-Digit-AppImage-Id";
+const VERSION: &str = "X-Digit-AppImage-Version";
 const KEY: &str = "X-Digit-AppImage";
 
 /// Where installed AppImages live.
@@ -22,6 +24,8 @@ fn icons() -> PathBuf {
 /// An installed AppImage, as its launcher describes it.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Installed {
+    id: String,
+    pub version: String,
     pub name: String,
     pub comment: String,
     pub icon: Option<PathBuf>,
@@ -29,18 +33,85 @@ pub struct Installed {
     pub launcher: PathBuf,
 }
 
-/// What the file shows before it is installed.
+/// Keep the extracted icon alive until the sheet closes or the install finishes.
 pub struct Peek {
+    _work: tempfile::TempDir,
     pub name: String,
-    /// The file is installed already, at this launcher.
-    pub installed: Option<Installed>,
+    pub version: String,
+    pub comment: String,
+    pub icon: Option<PathBuf>,
+    id: String,
+    original: String,
+    source: PathBuf,
+    stamp: Stamp,
+    previous: Option<Installed>,
+    previous_stamp: Option<Stamp>,
+    pub old_version: String,
+}
+
+#[derive(PartialEq)]
+struct Stamp(u64, u64, u64, i64, i64);
+
+fn stamp(path: &Path) -> std::io::Result<Stamp> {
+    use std::os::unix::fs::MetadataExt;
+    let m = std::fs::metadata(path)?;
+    Ok(Stamp(m.dev(), m.ino(), m.len(), m.ctime(), m.ctime_nsec()))
+}
+
+fn version(s: &str) -> Option<semver::Version> {
+    let s = s.trim_start_matches(['v', 'V']);
+    let core = s.split(['-', '+']).next()?;
+    let pad = match core.matches('.').count() {
+        0 => ".0.0",
+        1 => ".0",
+        _ => "",
+    };
+    semver::Version::parse(&format!("{core}{pad}{}", &s[core.len()..])).ok()
+}
+
+fn file_version(path: &Path) -> Option<String> {
+    let stem = path.file_stem()?.to_str()?;
+    let parts: Vec<_> = stem.split(['_', '-']).collect();
+    for (i, part) in parts.iter().enumerate().skip(1) {
+        if (part.contains('.') || part.starts_with(['v', 'V'])) && version(part).is_some() {
+            if let Some(next) = parts.get(i + 1)
+                && ["alpha", "beta", "rc", "dev"].iter().any(|prefix| next.starts_with(prefix))
+            {
+                return Some(format!("{part}-{next}"));
+            }
+            return Some(part.to_string());
+        }
+    }
+    None
+}
+
+impl Peek {
+    pub fn action(&self) -> &'static str {
+        use std::cmp::Ordering;
+        if self.previous.is_none() {
+            return "Install";
+        }
+        match version(&self.version).zip(version(&self.old_version)).map(|(new, old)| new.cmp_precedence(&old)) {
+            Some(Ordering::Greater) => "Update",
+            Some(Ordering::Less) => "Downgrade",
+            _ => "Reinstall",
+        }
+    }
+
+    pub fn replaces(&self) -> Option<&str> {
+        self.previous.as_ref().map(|app| app.name.as_str())
+    }
 }
 
 /// A file name turned into an app name: "Foo-1.2.3-x86_64.AppImage" reads "Foo".
 fn name_of(path: &Path) -> String {
     let stem = path.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
     // The first "-1.2", "_v2" or "-x86_64" starts the part that isn't the name.
-    let cut = stem.char_indices().find(|&(i, c)| (c == '-' || c == '_') && stem[i + 1..].starts_with(|c: char| c.is_ascii_digit() || c == 'v' || c == 'x')).map_or(stem.len(), |(i, _)| i);
+    let cut = stem.match_indices(['-', '_']).find(|(i, _)| {
+        let rest = &stem[i + 1..];
+        ["x86_64", "aarch64", "arm64", "amd64"].iter().any(|arch| rest.starts_with(arch))
+            || rest.trim_start_matches(['v', 'V']).starts_with(|c: char| c.is_ascii_digit())
+    }).map_or(stem.len(), |(i, _)| i);
     let name = stem[..cut].replace(['_', '-'], " ").trim().to_string();
     if name.is_empty() { stem } else { name }
 }
@@ -73,46 +144,71 @@ fn payload_offset(path: &Path) -> Option<u64> {
     (&magic == b"hsqs").then_some(offset)
 }
 
-pub fn valid(path: &Path) -> bool {
-    payload_offset(path).is_some()
-}
-
-pub fn peek(path: &Path) -> Result<Peek, String> {
-    let meta = std::fs::metadata(path).map_err(|e| e.to_string())?;
-    if !meta.is_file() || !valid(path) {
-        return Err("This isn't an AppImage Digit can install. Only 64-bit AppImages of the current kind are supported.".into());
+/// Never invoke a downloaded runtime to inspect it, even if squashfs-tools is missing.
+fn inspect(path: &Path, with_icons: bool) -> Result<Peek, String> {
+    if !path.is_file() || path.to_string_lossy().contains(['\n', '\r']) {
+        return Err("Choose a local AppImage file.".into());
     }
-    let canonical = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
-    let installed = list().into_iter().find(|i| std::fs::canonicalize(&i.file).is_ok_and(|f| f == canonical) || i.file.file_name() == path.file_name());
-    Ok(Peek { name: installed.as_ref().map(|i| i.name.clone()).unwrap_or_else(|| name_of(path)), installed })
+    let stamp = stamp(path).map_err(|e| e.to_string())?;
+    let offset = payload_offset(path).ok_or("Only 64-bit type 2 AppImages are supported.")?;
+    let work = tempfile::tempdir().map_err(|e| e.to_string())?;
+    let root = work.path().join("root");
+    let mut cmd = std::process::Command::new("unsquashfs");
+    cmd.args(["-q", "-n", "-no-xattrs", "-o", &offset.to_string(), "-d"]).arg(&root).arg(path).arg("*.desktop");
+    if with_icons {
+        cmd.args(["*.png", "*.svg", ".DirIcon", "usr/share/icons/hicolor/*/apps/*.png",
+            "usr/share/icons/hicolor/*/apps/*.svg", "usr/share/pixmaps/*.png", "usr/share/pixmaps/*.svg"]);
+    }
+    let result = cmd.output().map_err(|e| {
+        if e.kind() == std::io::ErrorKind::NotFound { "Install squashfs-tools to read AppImages.".into() } else { e.to_string() }
+    })?;
+    if !result.status.success() {
+        return Err("Couldn't read the AppImage.".into());
+    }
+    let desktop = std::fs::read_dir(&root).into_iter().flatten().flatten().map(|e| e.path())
+        .filter(|p| p.extension().is_some_and(|e| e == "desktop") && inside(&root, p).is_some()).min();
+    let original = desktop.as_ref().and_then(|p| std::fs::read_to_string(p).ok()).unwrap_or_default();
+    let value = |key| field(&original, key).filter(|v| !v.is_empty());
+    let name = value("Name").unwrap_or_else(|| name_of(path));
+    let desktop_id = desktop.as_ref().and_then(|d| d.file_stem()?.to_str())
+        .filter(|id| !matches!(id.to_ascii_lowercase().as_str(), "app" | "default" | "appimage" | "electron" | "apprun"))
+        .filter(|id| !id.contains(['\n', '\r']));
+    let id = value("X-AppImage-Id").or_else(|| value("X-AppImage-ID"))
+        .or_else(|| desktop_id.map(str::to_owned))
+        .or_else(|| value("StartupWMClass").filter(|class| !class.eq_ignore_ascii_case("electron")))
+        .unwrap_or_else(|| format!("name:{name}"));
+    let version = value("X-AppImage-Version").or_else(|| file_version(path)).unwrap_or_default();
+    let comment = value("Comment").unwrap_or_default();
+    let icon = with_icons.then(|| pick_icon(&root, value("Icon").as_deref())).flatten();
+    Ok(Peek { _work: work, source: path.to_owned(), stamp, original, name, id, version, comment,
+        icon, previous: None, previous_stamp: None, old_version: String::new() })
 }
 
-async fn run(argv: &[&std::ffi::OsStr], cwd: &Path) -> Result<(), String> {
-    let launcher = gio::SubprocessLauncher::new(gio::SubprocessFlags::STDOUT_SILENCE | gio::SubprocessFlags::STDERR_PIPE);
-    launcher.set_cwd(cwd);
-    let p = launcher.spawn(argv).map_err(|e| e.to_string())?;
-    let (_, err) = p.communicate_utf8_future(None).await.map_err(|e| e.to_string())?;
-    if p.is_successful() { Ok(()) } else { Err(err.map(|s| s.trim().to_string()).filter(|s| !s.is_empty()).unwrap_or_else(|| "extracting failed".into())) }
-}
-
-/// Copies the launcher and the icons at the top of the AppImage into `into`. With unsquashfs the
-/// file is only read; without it, the AppImage's own runtime extracts them, which runs the file
-/// the user has just chosen to install.
-async fn extract(file: &Path, into: &Path) -> Result<PathBuf, String> {
-    let root = into.join("squashfs-root");
-    let patterns = ["*.desktop", "*.png", "*.svg", ".DirIcon"];
-    if glib::find_program_in_path("unsquashfs").is_some() {
-        let offset = payload_offset(file).ok_or("not an AppImage")?.to_string();
-        let mut argv: Vec<&std::ffi::OsStr> = vec!["unsquashfs".as_ref(), "-q".as_ref(), "-n".as_ref(), "-o".as_ref(), offset.as_ref(), "-d".as_ref(), root.as_os_str(), file.as_os_str()];
-        argv.extend(patterns.iter().map(std::ffi::OsStr::new));
-        run(&argv, into).await?;
-    } else {
-        for p in patterns {
-            let argv: [&std::ffi::OsStr; 3] = [file.as_os_str(), "--appimage-extract".as_ref(), p.as_ref()];
-            run(&argv, into).await?;
+fn preview(path: &Path) -> Result<Peek, String> {
+    let mut p = inspect(path, true)?;
+    let source = path.canonicalize().map_err(|e| e.to_string())?;
+    for app in list().into_iter().filter(managed) {
+        // Older Digit launchers omitted both identity and version. Read those from the installed image.
+        let legacy = app.id.is_empty().then(|| inspect(&app.file, false).ok()).flatten();
+        let id = legacy.as_ref().map_or(&app.id, |old| &old.id);
+        let same = app.file.canonicalize().is_ok_and(|f| f == source);
+        if !same && (id.is_empty() || !id.eq_ignore_ascii_case(&p.id)) {
+            continue;
         }
+        if p.previous.is_some() && !same {
+            return Err("More than one installed AppImage matches this app.".into());
+        }
+        p.old_version = legacy.map_or_else(|| app.version.clone(), |old| old.version);
+        p.previous_stamp = Some(stamp(&app.file).map_err(|e| e.to_string())?);
+        p.previous = Some(app);
+        if same { break; }
     }
-    Ok(root)
+    Ok(p)
+}
+
+pub async fn peek(path: &Path) -> Result<Peek, String> {
+    let path = path.to_owned();
+    gio::spawn_blocking(move || preview(&path)).await.map_err(|_| "Couldn't read the AppImage.")?
 }
 
 /// The value of `key` in the [Desktop Entry] group.
@@ -131,7 +227,7 @@ fn field(text: &str, key: &str) -> Option<String> {
 
 /// The AppImage's launcher, rewritten to start the installed file: `Exec` and `TryExec` point at
 /// it, D-Bus activation goes (the app isn't installed as a service), and the icon is a full path.
-fn launcher_text(original: &str, file: &Path, icon: Option<&Path>, fallback_name: &str) -> String {
+fn launcher_text(original: &str, file: &Path, icon: Option<&Path>, fallback_name: &str, id: &str, version: &str) -> String {
     let quoted = format!("\"{}\"", file.to_string_lossy().replace('\\', "\\\\").replace('"', "\\\""));
     let mut out = Vec::new();
     let mut main = false;
@@ -157,7 +253,7 @@ fn launcher_text(original: &str, file: &Path, icon: Option<&Path>, fallback_name
                     out.push(format!("Exec={quoted} {}", args.trim()).trim_end().to_string());
                     continue;
                 }
-                "TryExec" | "DBusActivatable" | "Icon" | KEY => continue,
+                "TryExec" | "DBusActivatable" | "Icon" | KEY | ID | VERSION => continue,
                 _ if key.starts_with("X-AppImage") => continue,
                 _ => {}
             }
@@ -174,6 +270,13 @@ fn launcher_text(original: &str, file: &Path, icon: Option<&Path>, fallback_name
     // TryExec and Icon go right under the group header, where readers look first.
     let at = out.iter().position(|l| l.trim() == "[Desktop Entry]").map_or(0, |i| i + 1);
     let mut extra = vec![format!("TryExec={}", file.to_string_lossy())];
+    if !id.is_empty() {
+        extra.push(format!("{ID}={id}"));
+        extra.push(format!("{VERSION}={version}"));
+    }
+    if field(original, "Exec").is_none() && seen_main {
+        extra.push(format!("Exec={quoted} %U"));
+    }
     if let Some(icon) = icon {
         extra.push(format!("Icon={}", icon.to_string_lossy()));
     }
@@ -183,72 +286,139 @@ fn launcher_text(original: &str, file: &Path, icon: Option<&Path>, fallback_name
     out.join("\n") + "\n"
 }
 
-/// The icon the launcher names, found at the top of the AppImage, else `.DirIcon`.
+fn inside(root: &Path, path: &Path) -> Option<PathBuf> {
+    let real = path.canonicalize().ok()?;
+    (real.starts_with(root) && real.is_file()).then_some(real)
+}
+
+/// Root icons are often links into the hicolor theme. Also handle bundles with no root link.
 fn pick_icon(root: &Path, icon: Option<&str>) -> Option<PathBuf> {
-    let named = icon.into_iter().flat_map(|n| ["png", "svg"].map(|e| root.join(format!("{n}.{e}"))));
-    named.chain([root.join(".DirIcon")]).find(|p| std::fs::canonicalize(p).is_ok_and(|c| c.starts_with(root) && c.is_file()))
+    let name = icon.and_then(|n| Path::new(n).file_name()?.to_str()).unwrap_or("");
+    let name = name.strip_suffix(".png").or_else(|| name.strip_suffix(".svg")).unwrap_or(name);
+    let named = |dir: &Path| ["png", "svg"].into_iter().find_map(|ext| inside(root, &dir.join(format!("{name}.{ext}"))));
+    named(root).or_else(|| inside(root, &root.join(".DirIcon"))).or_else(|| {
+        let theme = root.join("usr/share/icons/hicolor");
+        std::fs::read_dir(theme).ok()?.flatten().filter_map(|e| {
+            let size = e.file_name();
+            let size = size.to_str()?;
+            let px = if size == "scalable" { u32::MAX } else { size.split_once('x')?.0.parse().ok()? };
+            Some((px, named(&e.path().join("apps"))?))
+        }).max_by_key(|(px, _)| *px).map(|(_, path)| path)
+    }).or_else(|| named(&root.join("usr/share/pixmaps")))
 }
 
-/// Copies `source` into ~/Applications, makes it runnable and adds its launcher and icon.
-pub async fn install(source: PathBuf) -> Result<Installed, String> {
-    if !valid(&source) {
-        return Err("This isn't an AppImage Digit can install".into());
-    }
-    let dir = dir();
-    std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
-    let file_name = source.file_name().ok_or("no file name")?.to_owned();
-    let mut dest = dir.join(&file_name);
-    let same = std::fs::canonicalize(&source).ok() == std::fs::canonicalize(&dest).ok();
-    if !same {
-        let mut n = 2;
-        while dest.exists() {
-            let stem = Path::new(&file_name).file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
-            dest = dir.join(format!("{stem} ({n}).AppImage"));
-            n += 1;
+fn available(dir: &Path, stem: &str, ext: &str) -> PathBuf {
+    for n in 1u64.. {
+        let name = if n == 1 { format!("{stem}.{ext}") } else { format!("{stem} ({n}).{ext}") };
+        let path = dir.join(name);
+        if std::fs::symlink_metadata(&path).is_err() {
+            return path;
         }
-        let part = dest.with_extension("part");
-        gio::File::for_path(&source)
-            .copy_future(&gio::File::for_path(&part), gio::FileCopyFlags::OVERWRITE, glib::Priority::DEFAULT)
-            .0
-            .await
-            .map_err(|e| e.to_string())?;
-        std::fs::rename(&part, &dest).map_err(|e| e.to_string())?;
     }
-    use std::os::unix::fs::PermissionsExt;
-    std::fs::set_permissions(&dest, std::fs::Permissions::from_mode(0o755)).map_err(|e| e.to_string())?;
-    let work = glib::user_cache_dir().join(format!("digit-appimage-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&work);
-    std::fs::create_dir_all(&work).map_err(|e| e.to_string())?;
-    let done = finish(&dest, &work).await;
-    let _ = std::fs::remove_dir_all(&work);
-    if done.is_err() && !same {
-        let _ = std::fs::remove_file(&dest);
-    }
-    done
+    unreachable!()
 }
 
-async fn finish(dest: &Path, work: &Path) -> Result<Installed, String> {
-    let fallback = name_of(dest);
-    // A missing launcher or icon still installs: the file runs, under its own name.
-    let root = extract(dest, work).await.ok();
-    let desktop = root.as_ref().and_then(|r| std::fs::read_dir(r).ok()?.flatten().map(|e| e.path()).find(|p| p.extension().is_some_and(|e| e == "desktop") && p.is_file()));
-    let original = desktop.and_then(|p| std::fs::read_to_string(p).ok()).unwrap_or_default();
-    let name = field(&original, "Name").filter(|n| !n.is_empty()).unwrap_or(fallback);
-    let slug = slug(&name);
-    let icon_src = root.as_ref().and_then(|r| pick_icon(r, field(&original, "Icon").as_deref()));
-    let icon = icon_src.and_then(|src| {
-        let real = std::fs::canonicalize(&src).ok()?;
-        let ext = real.extension().map(|e| e.to_string_lossy().into_owned()).filter(|e| e == "svg").unwrap_or_else(|| "png".into());
-        let to = icons().join(format!("{slug}.{ext}"));
-        std::fs::create_dir_all(icons()).ok()?;
-        std::fs::copy(&real, &to).ok()?;
-        Some(to)
-    });
-    let text = launcher_text(&original, dest, icon.as_deref(), &name);
-    std::fs::create_dir_all(launchers()).map_err(|e| e.to_string())?;
-    let launcher = launchers().join(format!("appimage-{slug}.desktop"));
-    kit::atomic::write(&launcher, &text).map_err(|e| e.to_string())?;
-    Ok(Installed { name, comment: field(&text, "Comment").unwrap_or_default(), icon, file: dest.to_path_buf(), launcher })
+fn managed(app: &Installed) -> bool {
+    app.file.parent() == Some(dir().as_path())
+        && app.file.extension().is_some_and(|e| e.eq_ignore_ascii_case("AppImage"))
+        && app.launcher.parent() == Some(launchers().as_path())
+        && app.launcher.file_name().is_some_and(|n| n.to_string_lossy().starts_with("appimage-"))
+}
+
+fn lock() -> std::io::Result<std::fs::File> {
+    let lock = std::fs::File::open(dir())?;
+    lock.try_lock().map_err(|_| std::io::Error::other("Another AppImage installation is in progress."))?;
+    Ok(lock)
+}
+
+/// Publish new files under unused names. The launcher is the single commit point.
+/// If writing it fails, the old files and launcher are still in place.
+fn commit(p: &Peek, staged: Option<tempfile::NamedTempFile>) -> std::io::Result<Installed> {
+    use std::io::Error;
+    let _lock = lock()?;
+    let old = p.previous.as_ref();
+    let apps = list();
+    if old.is_some_and(|app| !managed(app) || !apps.contains(app) || stamp(&app.file).ok() != p.previous_stamp)
+        || apps.iter().any(|app| app.id.eq_ignore_ascii_case(&p.id) && Some(app) != old)
+    {
+        return Err(Error::other("The installed app changed. Open the file again."));
+    }
+    let slug = slug(&p.name);
+    std::fs::create_dir_all(launchers())?;
+    let launcher = old.map(|a| a.launcher.clone()).unwrap_or_else(|| available(&launchers(), &format!("appimage-{slug}"), "desktop"));
+    let mut file = p.source.clone();
+    let mut added = Vec::new();
+    let result = (|| {
+        if let Some(tmp) = staged {
+            let stem = p.source.file_stem().unwrap_or_default().to_string_lossy();
+            file = available(&dir(), &stem, "AppImage");
+            tmp.persist_noclobber(&file)?;
+            added.push(file.clone());
+        } else {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = file.metadata()?.permissions().mode();
+            if mode & 0o100 == 0 {
+                std::fs::set_permissions(&file, std::fs::Permissions::from_mode((mode & 0o777) | 0o100))?;
+            }
+        }
+        let icon = if let Some(src) = &p.icon {
+            std::fs::create_dir_all(icons())?;
+            let ext = if src.extension().is_some_and(|e| e == "svg") { "svg" } else { "png" };
+            let to = available(&icons(), &slug, ext);
+            let mut tmp = tempfile::NamedTempFile::new_in(icons())?;
+            std::io::copy(&mut std::fs::File::open(src)?, &mut tmp)?;
+            tmp.as_file().sync_all()?;
+            tmp.persist_noclobber(&to)?;
+            added.push(to.clone());
+            Some(to)
+        } else {
+            old.and_then(|a| a.icon.clone())
+        };
+        let text = launcher_text(&p.original, &file, icon.as_deref(), &p.name, &p.id, &p.version);
+        kit::atomic::write(&launcher, text)?;
+        Ok(Installed { name: p.name.clone(), comment: p.comment.clone(), id: p.id.clone(),
+            version: p.version.clone(), icon, file, launcher })
+    })();
+    let app = match result {
+        Ok(app) => app,
+        Err(e) => {
+            for path in added { let _ = std::fs::remove_file(path); }
+            return Err(e);
+        }
+    };
+    if let Some(old) = old {
+        if old.file != app.file && !apps.iter().any(|a| a != old && a.file == old.file) {
+            let _ = std::fs::remove_file(&old.file);
+        }
+        if let Some(icon) = &old.icon && icon.parent() == Some(icons().as_path()) && old.icon != app.icon
+            && !apps.iter().any(|a| a != old && a.icon == old.icon)
+        {
+            let _ = std::fs::remove_file(icon);
+        }
+    }
+    Ok(app)
+}
+
+fn install_file(p: &Peek) -> std::io::Result<Installed> {
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::create_dir_all(dir())?;
+    let staged = if p.source.parent() == Some(dir().as_path()) && !p.source.is_symlink() {
+        None
+    } else {
+        let mut tmp = tempfile::NamedTempFile::new_in(dir())?;
+        std::io::copy(&mut std::fs::File::open(&p.source)?, &mut tmp)?;
+        tmp.as_file().set_permissions(std::fs::Permissions::from_mode(0o755))?;
+        tmp.as_file().sync_all()?;
+        Some(tmp)
+    };
+    if stamp(&p.source)? != p.stamp {
+        return Err(std::io::Error::other("The file changed. Open it again."));
+    }
+    commit(p, staged)
+}
+
+pub async fn install(p: std::sync::Arc<Peek>) -> Result<Installed, String> {
+    gio::spawn_blocking(move || install_file(&p)).await.map_err(|_| "Couldn't install the AppImage.")?.map_err(|e| e.to_string())
 }
 
 /// AppImages Digit installed whose file is still there.
@@ -262,6 +432,8 @@ pub fn list() -> Vec<Installed> {
             let text = std::fs::read_to_string(&launcher).ok()?;
             let file = PathBuf::from(field(&text, KEY)?);
             file.is_file().then(|| Installed {
+                id: field(&text, ID).unwrap_or_default(),
+                version: field(&text, VERSION).unwrap_or_default(),
                 name: field(&text, "Name").unwrap_or_else(|| name_of(&file)),
                 comment: field(&text, "Comment").unwrap_or_default(),
                 icon: field(&text, "Icon").map(PathBuf::from).filter(|p| p.is_absolute() && p.is_file()),
@@ -276,12 +448,13 @@ pub fn list() -> Vec<Installed> {
 
 /// Removes the file, its launcher and its icon. Only paths Digit wrote are touched.
 pub fn remove(app: &Installed) -> Result<(), String> {
-    if !app.launcher.starts_with(launchers()) || !app.file.starts_with(dir()) {
+    let _lock = lock().map_err(|e| e.to_string())?;
+    if !managed(app) || !list().contains(app) {
         return Err("Refused: not an AppImage Digit installed".into());
     }
     std::fs::remove_file(&app.file).or_else(|e| if e.kind() == std::io::ErrorKind::NotFound { Ok(()) } else { Err(e) }).map_err(|e| e.to_string())?;
     let _ = std::fs::remove_file(&app.launcher);
-    if let Some(icon) = &app.icon && icon.starts_with(icons()) {
+    if let Some(icon) = &app.icon && icon.parent() == Some(icons().as_path()) {
         let _ = std::fs::remove_file(icon);
     }
     Ok(())
@@ -310,7 +483,9 @@ mod tests {
     #[test]
     fn launcher_points_at_the_installed_file_and_keeps_arguments() {
         let original = "[Desktop Entry]\nName=Foo\nExec=AppRun --flag %U\nTryExec=AppRun\nIcon=foo\nDBusActivatable=true\nX-AppImage-Version=1\n\n[Desktop Action New]\nName=New\nExec=AppRun --new\n";
-        let text = launcher_text(original, Path::new("/home/u/Applications/Foo.AppImage"), Some(Path::new("/i/foo.png")), "Foo");
+        let text = launcher_text(original, Path::new("/home/u/Applications/Foo.AppImage"), Some(Path::new("/i/foo.png")), "Foo", "org.foo", "1");
+        assert_eq!(field(&text, ID).as_deref(), Some("org.foo"));
+        assert_eq!(field(&text, VERSION).as_deref(), Some("1"));
         assert_eq!(field(&text, "Exec").as_deref(), Some("\"/home/u/Applications/Foo.AppImage\" --flag %U"));
         assert_eq!(field(&text, "TryExec").as_deref(), Some("/home/u/Applications/Foo.AppImage"));
         assert_eq!(field(&text, "Icon").as_deref(), Some("/i/foo.png"));
@@ -322,10 +497,129 @@ mod tests {
 
     #[test]
     fn a_missing_launcher_gets_a_plain_one() {
-        let text = launcher_text("", Path::new("/a/B.AppImage"), None, "B");
+        let text = launcher_text("", Path::new("/a/B.AppImage"), None, "B", "b", "");
         assert_eq!(field(&text, "Name").as_deref(), Some("B"));
         assert_eq!(field(&text, "Exec").as_deref(), Some("\"/a/B.AppImage\" %U"));
         assert_eq!(field(&text, "Type").as_deref(), Some("Application"));
+    }
+
+    #[test]
+    fn versions_ignore_architecture_and_order_prereleases() {
+        assert_eq!(file_version(Path::new("Foo-x86_64.AppImage")), None);
+        assert_eq!(file_version(Path::new("Foo-v1.10-rc.1-x86_64.AppImage")).as_deref(), Some("v1.10-rc.1"));
+        assert!(version("1.10") > version("1.9.9"));
+        assert!(version("v1.10-rc.1") < version("1.10"));
+        assert_eq!(version("stable"), None);
+    }
+
+    #[test]
+    fn icons_resolve_inside_the_bundle_only() {
+        use std::os::unix::fs::symlink;
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().join("root");
+        let theme = root.join("usr/share/icons/hicolor");
+        for size in [32, 512] {
+            let folder = theme.join(format!("{size}x{size}/apps"));
+            std::fs::create_dir_all(&folder).unwrap();
+            std::fs::write(folder.join("foo.png"), b"icon").unwrap();
+        }
+        let icon = theme.join("512x512/apps/foo.png");
+        assert_eq!(pick_icon(&root, Some("foo.png")), Some(icon.clone()));
+        symlink("usr/share/icons/hicolor/512x512/apps/foo.png", root.join(".DirIcon")).unwrap();
+        assert_eq!(pick_icon(&root, None), Some(icon));
+        std::fs::write(tmp.path().join("outside"), b"wrong").unwrap();
+        symlink("../outside", root.join("bad.png")).unwrap();
+        assert!(inside(&root, &root.join("bad.png")).is_none());
+    }
+
+    #[test]
+    fn appimage_install_and_replace() {
+        use std::{fs, process::Command};
+        // GLib caches HOME and XDG paths. Set them only on a fresh child process.
+        if std::env::var_os("DIGIT_TEST_APPIMAGE_HOME").is_none() {
+            if ["mksquashfs", "unsquashfs"].iter().any(|cmd| glib::find_program_in_path(cmd).is_none()) { return; }
+            let tmp = tempfile::tempdir().unwrap();
+            let status = Command::new(std::env::current_exe().unwrap())
+                .args(["--exact", "appimage::tests::appimage_install_and_replace"])
+                .env("DIGIT_TEST_APPIMAGE_HOME", tmp.path()).env("HOME", tmp.path())
+                .env("XDG_DATA_HOME", tmp.path().join("data")).status().unwrap();
+            assert!(status.success());
+            return;
+        }
+        let home = PathBuf::from(std::env::var_os("DIGIT_TEST_APPIMAGE_HOME").unwrap());
+        assert_eq!(dir(), home.join("Applications"));
+        assert_eq!(launchers(), home.join("data/applications"));
+        let root = home.join("root");
+        let target = "usr/share/icons/hicolor/512x512/apps/foo.png";
+        fs::create_dir_all(root.join(target).parent().unwrap()).unwrap();
+        fs::write(root.join(target), b"picture").unwrap();
+        std::os::unix::fs::symlink(target, root.join("foo.png")).unwrap();
+        let bundle = |name: &str, id: &str, ver: &str| {
+            let image = home.join(name);
+            let payload = home.join("payload");
+            fs::write(root.join("foo.desktop"), format!("[Desktop Entry]\nName=Foo\nType=Application\nExec=foo\nIcon=foo\nX-AppImage-Id={id}\nX-AppImage-Version={ver}\n")).unwrap();
+            assert!(Command::new("mksquashfs").arg(&root).arg(&payload).args(["-noappend", "-quiet", "-no-progress", "-processors", "1"]).status().unwrap().success());
+            let mut bytes = vec![0; 64];
+            bytes[..6].copy_from_slice(b"\x7fELF\x02\x01");
+            bytes[8..11].copy_from_slice(b"AI\x02");
+            bytes[40] = 64;
+            bytes.extend(fs::read(payload).unwrap());
+            fs::write(&image, bytes).unwrap();
+            image
+        };
+        let source = bundle("Foo.AppImage", "foo", "1.9");
+        let first = preview(&source).unwrap();
+        assert_eq!(first.action(), "Install");
+        assert_eq!(fs::read(first.icon.as_ref().unwrap()).unwrap(), b"picture");
+        let old = install_file(&first).unwrap();
+        assert_eq!(preview(&source).unwrap().action(), "Reinstall");
+        let same = preview(&old.file).unwrap();
+        assert_eq!(same.action(), "Reinstall");
+        assert_eq!(same.icon.as_ref().map(|i| fs::read(i).unwrap()), Some(b"picture".to_vec()));
+        // Simulate an older Digit launcher, which did not retain either key.
+        let original = launcher_text(&first.original, &old.file, old.icon.as_deref(), "Foo", "", "");
+        fs::write(&old.launcher, &original).unwrap();
+        let newer = bundle("Foo.AppImage", "foo", "1.10");
+        let mut update = preview(&newer).unwrap();
+        assert_eq!(update.action(), "Update");
+        assert_eq!(update.old_version, "1.9");
+        let icon = update.icon.take();
+        update.icon = Some(home.join("missing.png"));
+        assert!(install_file(&update).is_err());
+        assert_eq!(fs::read_to_string(&old.launcher).unwrap(), original);
+        assert_eq!(fs::read_dir(dir()).unwrap().count(), 1);
+        assert!(old.file.is_file() && old.icon.as_ref().unwrap().is_file());
+        update.icon = icon;
+        let new = install_file(&update).unwrap();
+        assert_eq!(new.launcher, old.launcher);
+        assert!(!old.file.exists() && !old.icon.as_ref().unwrap().exists());
+        assert_eq!(list(), vec![new.clone()]);
+        assert!(remove(&old).is_err());
+        assert!(new.launcher.exists());
+        let older = bundle("Foo-1.AppImage", "foo", "1.0");
+        let down = preview(&older).unwrap();
+        assert_eq!(down.action(), "Downgrade");
+        fs::write(&older, b"changed").unwrap();
+        assert!(install_file(&down).is_err());
+        assert_eq!(list(), vec![new.clone()]);
+        let older = bundle("Foo-1.AppImage", "foo", "1.0");
+        let downgraded = install_file(&preview(&older).unwrap()).unwrap();
+        assert_eq!(downgraded.version, "1.0");
+        assert!(!new.file.exists());
+        let new = install_file(&preview(&downgraded.file).unwrap()).unwrap();
+        assert_eq!(new.file, downgraded.file);
+        assert_eq!(list(), vec![new.clone()]);
+        let other = bundle("Foo.AppImage", "other", "2");
+        let second = preview(&other).unwrap();
+        assert_eq!(second.action(), "Install");
+        assert_ne!(install_file(&second).unwrap().launcher, new.launcher);
+        assert_eq!(list().len(), 2);
+        let unknown = bundle("Foo.AppImage", "foo", "nightly");
+        let reinstall = preview(&unknown).unwrap();
+        assert_eq!(reinstall.action(), "Reinstall");
+        fs::write(&new.file, b"replaced externally").unwrap();
+        assert!(install_file(&reinstall).is_err());
+        assert_eq!(fs::read(&new.file).unwrap(), b"replaced externally");
     }
 
     #[test]
@@ -334,7 +628,7 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         let p = dir.join("x.AppImage");
         std::fs::write(&p, b"#!/bin/sh\necho hi\n").unwrap();
-        assert!(!valid(&p));
+        assert!(payload_offset(&p).is_none());
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

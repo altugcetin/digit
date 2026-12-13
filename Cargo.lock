@@ -338,8 +338,10 @@ dependencies = [
  "gtk4-layer-shell",
  "kit",
  "libc",
+ "semver",
  "serde",
  "serde_json",
+ "tempfile",
  "toml",
 ]
 

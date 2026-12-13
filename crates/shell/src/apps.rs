@@ -14,6 +14,7 @@ pub struct Entry {
     pub detail: String,
     pub keys: Vec<(String, i32)>,
     pub flatpak_id: Option<String>,
+    pub appimage: bool,
     pub wm_class: String,
     pub exec: String,
     pub icon: Option<gio::Icon>,
@@ -185,6 +186,11 @@ fn adopt(id: &str, data: &glib::Variant) {
     });
 }
 
+fn is_appimage(desktop: Option<&DesktopAppInfo>, exec: &str) -> bool {
+    desktop.is_some_and(|d| d.string("X-Digit-AppImage").is_some_and(|path| !path.is_empty()))
+        || std::path::Path::new(exec).extension().is_some_and(|ext| ext.eq_ignore_ascii_case("AppImage"))
+}
+
 fn load() -> Vec<Entry> {
     let mut out = Vec::new();
     for info in gio::AppInfo::all() {
@@ -208,6 +214,7 @@ fn load() -> Vec<Entry> {
             detail: if generic.is_empty() { comment } else { generic },
             name,
             keys,
+            appimage: is_appimage(desktop, &exec),
             flatpak_id: desktop.and_then(|d| d.string("X-Flatpak")).filter(|id| !id.is_empty()).map(|id| id.to_string()),
             wm_class,
             exec: exec.to_ascii_lowercase(),
@@ -217,4 +224,20 @@ fn load() -> Vec<Entry> {
     }
     out.sort_by(|a, b| a.name.to_lowercase().cmp(&b.name.to_lowercase()));
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn appimages_use_the_digit_marker_or_direct_executable() {
+        let key = glib::KeyFile::new();
+        key.load_from_data("[Desktop Entry]\nType=Application\nName=Example\nExec=/bin/true\nX-Digit-AppImage=/home/user/Example (2).AppImage\n", glib::KeyFileFlags::NONE).unwrap();
+        let desktop = DesktopAppInfo::from_keyfile(&key).unwrap();
+        assert!(is_appimage(Some(&desktop), "true"));
+        assert!(is_appimage(None, "Example.APPIMAGE"));
+        assert!(!is_appimage(None, "appimagelauncher"));
+        assert!(!is_appimage(None, "Example.AppImage.sh"));
+    }
 }

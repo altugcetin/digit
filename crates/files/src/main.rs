@@ -1078,6 +1078,9 @@ pub fn menu(p: &Rc<Pane>, at: Option<(f64, f64)>, items: bool) {
             m.push(act("restore_from_trash", "Restore", "win.restore"));
             m.push(danger("delete_forever", "Delete Permanently", "win.delete"));
         } else {
+            if picked.len() == 1 && ops::installable(&picked[0]) {
+                m.push(act("install_desktop", "Install", "win.install"));
+            }
             m.push(act("open_in_new", "Open", "win.open"));
             if picked.iter().any(|i| !pane::is_dir(i)) {
                 m.push(act("apps", "Open With…", "win.open-with"));
@@ -1123,9 +1126,6 @@ pub fn menu(p: &Rc<Pane>, at: Option<(f64, f64)>, items: bool) {
             }
             if picked.iter().all(|i| tools::family(i) == tools::Family::Image) {
                 m.push(act("auto_fix_high", "Remove Background", "win.cutout"));
-            }
-            if picked.len() == 1 && ops::installable(&picked[0]) {
-                m.push(act("install_desktop", "Install", "win.install"));
             }
             if picked.iter().any(ops::archive) {
                 m.push(act("unarchive", "Extract Here", "win.extract"));

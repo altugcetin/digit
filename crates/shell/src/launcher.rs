@@ -93,8 +93,14 @@ impl Kind {
     }
 }
 
+#[derive(Clone, Copy)]
+enum Package {
+    Flatpak,
+    AppImage,
+}
+
 enum Act {
-    App { index: usize, flatpak: bool },
+    App { index: usize, package: Option<Package> },
     Window(u64),
     Copy(String),
     Emoji(String),
@@ -1206,7 +1212,8 @@ impl Launcher {
                 });
                 for (i, hit) in hits {
                     let e = &apps[i];
-                    let act = Act::App { index: i, flatpak: e.flatpak_id.is_some() };
+                    let package = if e.flatpak_id.is_some() { Some(Package::Flatpak) } else if e.appimage { Some(Package::AppImage) } else { None };
+                    let act = Act::App { index: i, package };
                     items.push(Item { kind: Kind::App, act, title: e.name.clone(), detail: e.detail.clone(), look: look(e), score: hit });
                 }
             }
@@ -1647,16 +1654,27 @@ impl Launcher {
     }
 }
 
-// Monochrome Flatpak cube, independent of the installed icon theme.
-fn flatpak_glyph(s: &gtk::Snapshot, right: f64, mid: f64, ink: Rgb) {
+// The Flatpak cube and AppImage arrow and gear share a 14 px slot, independent of the icon theme.
+fn package_glyph(s: &gtk::Snapshot, package: Package, right: f64, mid: f64, ink: Rgb) {
     thread_local! {
         static CUBE: gsk::Path = gsk::Path::parse(
             "M7 0 L13 4 V10 L7 14 L1 10 V4 Z M7 2 L2.5 5 L7 8 Z M7 8 V12 L11.5 9 V5 Z"
         ).unwrap();
+        static APPIMAGE: gsk::Path = gsk::Path::parse(concat!(
+            "M6 0 H8 V2 H10 L7 4.75 L4 2 H6 Z ",
+            "M6 5.8 H8 L8.7 6.1 L9.8 5 L11.3 6.5 L10.2 7.6 L10.7 8.5 H12 V10.5 H10.7 ",
+            "L10.2 11.3 L11.3 12.4 L9.8 13.8 L8.7 12.8 L8 13 V14 H6 V13 L5.3 12.8 ",
+            "L4.2 13.8 L2.7 12.4 L3.8 11.3 L3.3 10.5 H2 V8.5 H3.3 L3.8 7.6 L2.7 6.5 L4.2 5 L5.3 6.1 Z ",
+            "M5.2 9.5 A1.8 1.8 0 1 0 8.8 9.5 A1.8 1.8 0 1 0 5.2 9.5 Z"
+        )).unwrap();
     }
     s.save();
     s.translate(&graphene::Point::new((right - 14.0) as f32, (mid - 7.0) as f32));
-    CUBE.with(|path| s.append_fill(path, gsk::FillRule::EvenOdd, &ink.rgba()));
+    let glyph = match package {
+        Package::Flatpak => &CUBE,
+        Package::AppImage => &APPIMAGE,
+    };
+    glyph.with(|path| s.append_fill(path, gsk::FillRule::EvenOdd, &ink.rgba()));
     s.restore();
 }
 
@@ -2021,11 +2039,11 @@ impl State {
                     let detail_right = PAD + WIDTH - INSET - 16.0;
                     let detail_slot = 220.0;
                     let mut detail_w = detail_slot;
-                    if matches!(self.items[i].act, Act::App { flatpak: true, .. }) {
+                    if let Act::App { package: Some(package), .. } = self.items[i].act {
                         let gap = if detail.is_empty() { 0.0 } else { 6.0 };
                         detail_w -= 14.0 + gap;
                         let width = draw::width(&canvas, &cfg, &detail, 13.0, Face::Text(420)).min(detail_w);
-                        flatpak_glyph(s, detail_right - width - gap, mid, detail_ink);
+                        package_glyph(s, package, detail_right - width - gap, mid, detail_ink);
                     }
                     let x = PAD + INSET + 52.0;
                     draw::text(s, &canvas, &cfg, &title, 15.0, Face::Text(if on { 560 } else { 480 }), title_ink, x, mid, WIDTH - 2.0 * INSET - 52.0 - 20.0 - detail_slot, pango::Alignment::Left);
