@@ -1,3 +1,5 @@
+mod markdown;
+
 use crate::moved::Moved;
 use crate::pane::{is_dir, kind, size_text, target_of};
 use gtk::{gdk, gio, glib, pango, prelude::*};
@@ -22,6 +24,7 @@ struct Look {
     moves: std::rc::Rc<Cell<u64>>,
     /// When the card stops moving, for what's heavy to start (see `later`).
     calm: Cell<i64>,
+    tools: gtk::Box,
     title: gtk::Label,
     sub: gtk::Label,
     shown: RefCell<Option<String>>,
@@ -185,6 +188,9 @@ fn show() {
     col.append(&title);
     col.append(&sub);
     head.append(&col);
+    let tools = gtk::Box::new(gtk::Orientation::Horizontal, 0);
+    tools.set_visible(false);
+    head.append(&tools);
     let openb = kit::ui::button("Open", "accent");
     openb.connect_clicked(|_| {
         if let Some(p) = crate::active() {
@@ -221,7 +227,7 @@ fn show() {
     });
     root.add_controller(click);
     root.set_opacity(0.0);
-    let look = std::rc::Rc::new(Look { root: root.clone(), card: card.clone(), zoom, stage, shift, at: Cell::new(None), moves: std::rc::Rc::default(), calm: Cell::new(0), title, sub, shown: RefCell::new(None), busy: RefCell::new(None) });
+    let look = std::rc::Rc::new(Look { root: root.clone(), card: card.clone(), zoom, stage, shift, at: Cell::new(None), moves: std::rc::Rc::default(), calm: Cell::new(0), tools, title, sub, shown: RefCell::new(None), busy: RefCell::new(None) });
     LOOK.with(|l| *l.borrow_mut() = Some(look.clone()));
     crate::overlay_add(&root);
     match from {
@@ -275,6 +281,8 @@ pub fn update() {
         b.store(true, std::sync::atomic::Ordering::Relaxed);
     }
     kit::ui::clear(&look.stage);
+    kit::ui::clear(&look.tools);
+    look.tools.set_visible(false);
     look.title.set_text(&info.display_name());
     let size = if is_dir(&info) { String::new() } else { format!(" · {}", size_text(info.size().max(0) as u64)) };
     look.sub.set_text(&format!("{}{size}", kind(&info)));
@@ -405,11 +413,12 @@ pub fn update() {
         return;
     }
     let texty = ct.starts_with("text/") || ["application/json", "application/xml", "application/javascript", "application/x-shellscript", "application/toml", "application/x-yaml", "application/x-desktop", "application/sql", "application/x-php", "application/x-perl", "application/x-ruby", "application/x-python"].contains(&ct.as_str()) || ct.ends_with("+xml") || ct.ends_with("+json");
-    if texty {
+    let md = markdown::matches(&ct, &info.name());
+    if texty || md {
         let view = gtk::TextView::new();
         view.set_editable(false);
         view.set_cursor_visible(false);
-        view.set_monospace(true);
+        view.set_monospace(!md);
         view.add_css_class("look-text");
         // Room around the text, and a little between its lines.
         view.set_left_margin(16);
@@ -423,35 +432,38 @@ pub fn update() {
         tabs.set_tab(0, pango::TabAlign::Left, tab.max(1));
         view.set_tabs(&tabs);
         // Prose wraps at the edge; code keeps its lines and scrolls across.
-        let prose = prose(&ct);
+        let prose = md || prose(&ct);
         view.set_wrap_mode(if prose { gtk::WrapMode::WordChar } else { gtk::WrapMode::None });
         let sc = gtk::ScrolledWindow::new();
         sc.add_css_class("look-scroll");
         sc.set_overflow(gtk::Overflow::Hidden);
-        sc.set_hscrollbar_policy(if prose { gtk::PolicyType::Never } else { gtk::PolicyType::Automatic });
+        sc.set_hscrollbar_policy(if prose && !md { gtk::PolicyType::Never } else { gtk::PolicyType::Automatic });
         sc.set_size_request(maxw.min(900), maxh.min(620));
         sc.set_child(Some(&view));
         look.stage.append(&sc);
-        let (f, stage, calm) = (file.clone(), look.stage.clone(), look.calm.get());
+        let (f, stage, tools, calm) = (file.clone(), look.stage.clone(), look.tools.clone(), look.calm.get());
         glib::spawn_future_local(async move {
-            let text = gio::spawn_blocking(move || {
+            let loaded = gio::spawn_blocking(move || {
                 use std::io::Read;
                 let path = f.path()?;
                 let mut buf = Vec::new();
                 std::fs::File::open(path).ok()?.take(256 * 1024).read_to_end(&mut buf).ok()?;
-                Some(String::from_utf8_lossy(&buf).into_owned())
-            })
-            .await
-            .ok()
-            .flatten()
-            .unwrap_or_else(|| "Can't read this file".into());
+                let source = String::from_utf8_lossy(&buf).replace('\0', "�");
+                let preview = md.then(|| markdown::parse(&source)).flatten();
+                Some((source, preview))
+            }).await.ok().flatten();
             // In once the card stopped moving: laying a long text out holds everything up.
             let wait = (calm - glib::monotonic_time()).max(0) / 1000;
             glib::timeout_future(std::time::Duration::from_millis(wait as u64)).await;
-            if !showing(&stage, &uri) {
-                return;
+            if !showing(&stage, &uri) || !view.is_ancestor(&stage) { return; }
+            match loaded {
+                Some((source, Some(doc))) => markdown::show(&view, &tools, doc, source),
+                Some((source, None)) => {
+                    view.set_monospace(true);
+                    view.buffer().set_text(&source);
+                }
+                None => view.buffer().set_text("Can't read this file"),
             }
-            view.buffer().set_text(&text);
         });
         return;
     }

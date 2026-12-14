@@ -26,11 +26,44 @@ const GRID_W: f64 = 240.0;
 const GRID_H: f64 = 136.0;
 const GRID_GAP: f64 = 16.0;
 const BAND: f64 = 640.0;
-const KEEP: usize = 40;
+const BIG_NEIGHBORS: usize = 2;
+const SIDE_NEIGHBORS: usize = 7;
 const WORKERS: usize = 2;
 const BORN: i64 = 240_000;
 
-#[derive(Clone)]
+/// What may stay resident, in loading order. Check again when a worker
+/// returns: the same picture may still be visible but only at a smaller size.
+#[derive(Default)]
+struct Previews(Vec<(String, &'static str)>);
+
+impl Previews {
+    fn new(items: &[String], pointed: usize, grid_cols: Option<usize>) -> Self {
+        let mut wanted = Vec::new();
+        if let Some(cols) = grid_cols {
+            let first = (pointed / cols).saturating_sub(2) * cols;
+            let mut cells: Vec<_> = (first..(first + cols * 5).min(items.len())).collect();
+            cells.sort_by_key(|i| i.abs_diff(pointed));
+            wanted.extend(cells.into_iter().map(|i| (items[i].clone(), "grid")));
+        } else {
+            let first = pointed.saturating_sub(SIDE_NEIGHBORS);
+            let end = (pointed + SIDE_NEIGHBORS + 1).min(items.len());
+            let mut indices: Vec<_> = (first..end).collect();
+            indices.sort_by_key(|i| i.abs_diff(pointed));
+            for i in indices {
+                if i.abs_diff(pointed) <= BIG_NEIGHBORS {
+                    wanted.push((items[i].clone(), "big"));
+                }
+                wanted.push((items[i].clone(), "side"));
+            }
+        }
+        Self(wanted)
+    }
+
+    fn keeps(&self, path: &str, kind: &str) -> bool {
+        self.0.iter().any(|(p, k)| *k == kind && p == path)
+    }
+}
+
 struct Job {
     path: String,
     kinds: Vec<&'static str>,
@@ -59,7 +92,6 @@ enum Hit {
     Bar,
 }
 
-#[derive(Clone)]
 struct State {
     app: Rc<App>,
     window: gtk::Window,
@@ -82,7 +114,7 @@ struct State {
     side: HashMap<String, gdk::Texture>,
     ring: Option<gdk::Texture>,
     ghosts: Option<(gdk::Texture, gdk::Texture)>,
-    order: Vec<String>,
+    wanted: Previews,
     output: String,
     timer: bool,
     colors: Rc<HashMap<String, u8>>,
@@ -354,29 +386,20 @@ fn build(master: &gdk::gdk_pixbuf::Pixbuf, kind: &str, sf: f64) -> Option<gdk::T
 fn cards(path: &str, want: &[&'static str], sf: f64) -> Vec<(&'static str, gdk::Texture)> {
     let mut out = Vec::new();
     let mut make = Vec::new();
-    for kind in ["big", "side", "grid"] {
-        let tag = card_tag(kind, sf);
-        if want.contains(&kind) {
-            if let Some(t) = crate::stash::get(path, &tag) {
-                out.push((kind, t));
-                continue;
-            }
-        } else if crate::stash::has(path, &tag) {
-            continue;
+    for &kind in want {
+        if let Some(t) = crate::stash::get(path, &card_tag(kind, sf)) {
+            out.push((kind, t));
+        } else {
+            make.push(kind);
         }
-        make.push(kind);
     }
-    if !make.iter().any(|k| want.contains(k)) {
-        return out;
-    }
+    if make.is_empty() { return out; }
     let need: Vec<(i32, i32)> = make.iter().map(|k| { let (w, h, _) = card_box(k, sf); (w, h) }).collect();
     let Some(master) = crate::stash::master(path, &need) else { return out };
     for kind in make {
         if let Some(t) = build(&master, kind, sf) {
             crate::stash::put(path, &card_tag(kind, sf), t.clone());
-            if want.contains(&kind) {
-                out.push((kind, t));
-            }
+            out.push((kind, t));
         }
     }
     drop(master);
@@ -475,7 +498,7 @@ impl Picker {
             side: HashMap::new(),
             ring: None,
             ghosts: None,
-            order: Vec::new(),
+            wanted: Previews::default(),
             output: String::new(),
             timer: false,
             colors: Rc::default(),
@@ -778,7 +801,7 @@ impl Picker {
             s.big = HashMap::new();
             s.side = HashMap::new();
             s.born = HashMap::new();
-            s.order = Vec::new();
+            s.wanted = Previews::default();
             s.ring = None;
             s.ghosts = None;
             s.items = Rc::default();
@@ -940,71 +963,36 @@ impl Picker {
     fn request_thumbs(&self) {
         let canvas = self.0.borrow().canvas.clone();
         let sf = canvas.scale_factor().max(1) as f64;
-        let (need_ring, need_ghosts) = { let s = self.0.borrow(); (s.ring.is_none(), s.ghosts.is_none()) };
-        let ring = need_ring.then(|| outline(BIG_W, BIG_H, sf, false)).flatten();
-        let ghosts = need_ghosts.then(|| outline(SMALL_W, SMALL_H, sf, true).zip(outline(BIG_W, BIG_H, sf, true))).flatten();
-        {
-            let mut s = self.0.borrow_mut();
-            let n = s.items.len();
-            let p = s.pointed;
-            let mut wanted: Vec<(usize, &'static str)> = Vec::new();
-            if s.grid {
-                let cols = (((s.size.0 - 160.0) + GRID_GAP) / (GRID_W + GRID_GAP)).floor().clamp(2.0, 7.0) as usize;
-                let first = (p / cols).saturating_sub(2) * cols;
-                let mut idx: Vec<usize> = (first..(first + cols * 5).min(n)).collect();
-                idx.sort_by_key(|i| i.abs_diff(p));
-                wanted.extend(idx.into_iter().map(|i| (i, "grid")));
-            } else {
-                for d in 0..=7usize {
-                    let mut around = vec![p + d];
-                    if d > 0 && p >= d {
-                        around.push(p - d);
-                    }
-                    for i in around.into_iter().filter(|i| *i < n) {
-                        if d == 0 {
-                            wanted.push((i, "big"));
-                        }
-                        wanted.push((i, "side"));
-                        if d == 1 {
-                            wanted.push((i, "big"));
-                        }
-                    }
-                }
-            }
-            let paths: Vec<String> = wanted.iter().map(|(i, _)| s.items[*i].clone()).collect();
-            for path in paths.iter().rev() {
-                s.order.retain(|o| o != path);
-                s.order.push(path.clone());
-            }
-            while s.order.len() > KEEP {
-                let old = s.order.remove(0);
-                s.thumbs.remove(&old);
-                s.big.remove(&old);
-                s.side.remove(&old);
-            }
-            let mut jobs: Vec<Job> = Vec::new();
-            for ((_, kind), path) in wanted.into_iter().zip(paths) {
-                let have = match kind {
-                    "big" => s.big.contains_key(&path),
-                    "side" => s.side.contains_key(&path),
-                    _ => s.thumbs.contains_key(&path),
-                };
-                if have || s.pending.contains(&format!("{kind}:{path}")) {
-                    continue;
-                }
-                match jobs.iter_mut().find(|j| j.path == path) {
-                    Some(j) => j.kinds.push(kind),
-                    None => jobs.push(Job { path, kinds: vec![kind] }),
-                }
-            }
-            s.queue = jobs;
-            if s.ring.is_none() {
-                s.ring = ring;
-            }
-            if s.ghosts.is_none() {
-                s.ghosts = ghosts;
+        let grid = self.0.borrow().grid;
+        let cols = grid.then(|| self.columns());
+        let mut s = self.0.borrow_mut();
+        if grid {
+            s.ring = None;
+            s.ghosts = None;
+        } else {
+            if s.ring.is_none() { s.ring = outline(BIG_W, BIG_H, sf, false); }
+            if s.ghosts.is_none() { s.ghosts = outline(SMALL_W, SMALL_H, sf, true).zip(outline(BIG_W, BIG_H, sf, true)); }
+        }
+        let wanted = Previews::new(&s.items, s.pointed, cols);
+        s.big.retain(|path, _| wanted.keeps(path, "big"));
+        s.side.retain(|path, _| wanted.keeps(path, "side"));
+        s.thumbs.retain(|path, _| wanted.keeps(path, "grid"));
+        let mut jobs: Vec<Job> = Vec::new();
+        for (path, kind) in &wanted.0 {
+            let have = match *kind {
+                "big" => s.big.contains_key(path),
+                "side" => s.side.contains_key(path),
+                _ => s.thumbs.contains_key(path),
+            };
+            if have || s.pending.contains(&format!("{kind}:{path}")) { continue; }
+            match jobs.last_mut().filter(|j| j.path == *path) {
+                Some(j) => j.kinds.push(kind),
+                None => jobs.push(Job { path: path.clone(), kinds: vec![kind] }),
             }
         }
+        s.wanted = wanted;
+        s.queue = jobs;
+        drop(s);
         self.pump();
     }
 
@@ -1043,10 +1031,11 @@ impl Picker {
                     s.pending.retain(|p| *p != tag);
                 }
                 s.busy = s.busy.saturating_sub(1);
-                if s.open && s.order.contains(&path) {
+                if s.open {
                     let now = glib::monotonic_time();
                     let warm = s.fade.value(now) < 0.05;
                     for (kind, t) in made {
+                        if !s.wanted.keeps(&path, kind) { continue; }
                         match kind {
                             "big" => s.big.insert(path.clone(), t),
                             "side" => s.side.insert(path.clone(), t),
@@ -1144,7 +1133,7 @@ impl State {
             self.side.clear();
             self.born.clear();
             self.queue.clear();
-            self.order.clear();
+            self.wanted = Previews::default();
             self.items = Rc::default();
             self.all = Rc::default();
         }
@@ -1181,7 +1170,8 @@ impl State {
         }
         self.hits.clear();
         let pal = self.app.palette_at(now);
-        let cfg = self.app.cfg.clone();
+        let app = self.app.clone();
+        let cfg = &app.cfg;
         let canvas = self.canvas.clone();
         let (sw, sh) = self.size;
         let rise = self.rise.value(now).clamp(0.0, 1.2);
@@ -1194,7 +1184,7 @@ impl State {
             (Some(h), true) => HUES[*h].0.to_string(),
             (None, true) => SOURCES.iter().find(|t| t.0 == self.source).map(|t| t.1).unwrap_or("Yours").to_string(),
         };
-        let label_w = draw::width(&canvas, &cfg, &label, 13.0, Face::Text(560)) + 28.0;
+        let label_w = draw::width(&canvas, cfg, &label, 13.0, Face::Text(560)) + 28.0;
         let buttons = 3.0 * (CHIP + 6.0);
         let hues_w = HUES.len() as f64 * (CHIP + 6.0);
         let bar_w = 10.0 + label_w + 8.0 + buttons + 8.0 + hues_w + 6.0 + CHIP + 10.0;
@@ -1217,13 +1207,13 @@ impl State {
             });
             *r.bounds()
         };
-        let r = chip(s, Hit::Source, x, mid, label_w, false, &|ink| draw::text(s, &canvas, &cfg, &label, 13.0, Face::Text(560), ink, x, mid, label_w, pango::Alignment::Center));
+        let r = chip(s, Hit::Source, x, mid, label_w, false, &|ink| draw::text(s, &canvas, cfg, &label, 13.0, Face::Text(560), ink, x, mid, label_w, pango::Alignment::Center));
         self.hits.push((Hit::Source, r));
         x += label_w + 8.0;
         let timer = self.timer;
         for (hit, icon, on) in [(Hit::Grid, if self.grid { "view_carousel" } else { "grid_view" }, self.grid), (Hit::Timer, "timer", timer), (Hit::Shuffle, "shuffle", false)] {
             let cx = x + CHIP / 2.0;
-            let r = chip(s, hit, x, mid, CHIP, on, &|ink| feel::scaled(s, buttons.icon(hit, icon, now), cx, mid, || draw::icon(s, &canvas, &cfg, icon, 18.0, on, ink, cx, mid)));
+            let r = chip(s, hit, x, mid, CHIP, on, &|ink| feel::scaled(s, buttons.icon(hit, icon, now), cx, mid, || draw::icon(s, &canvas, cfg, icon, 18.0, on, ink, cx, mid)));
             self.hits.push((hit, r));
             x += CHIP + 6.0;
         }
@@ -1245,11 +1235,11 @@ impl State {
             self.hits.push((Hit::Hue(i), *r.bounds()));
             x += CHIP + 6.0;
         }
-        let r = chip(s, Hit::Search, x, mid, CHIP, !self.query.is_empty(), &|ink| draw::icon(s, &canvas, &cfg, "search", 18.0, false, ink, x + CHIP / 2.0, mid));
+        let r = chip(s, Hit::Search, x, mid, CHIP, !self.query.is_empty(), &|ink| draw::icon(s, &canvas, cfg, "search", 18.0, false, ink, x + CHIP / 2.0, mid));
         self.hits.push((Hit::Search, r));
         if self.items.is_empty() {
             let msg = if self.all.is_empty() { "No pictures here" } else { "Nothing matches" };
-            draw::text(s, &canvas, &cfg, msg, 16.0, Face::Text(480), ink, 0.0, cy, sw, pango::Alignment::Center);
+            draw::text(s, &canvas, cfg, msg, 16.0, Face::Text(480), ink, 0.0, cy, sw, pango::Alignment::Center);
         } else if self.grid {
             self.draw_grid(s, now, bar_y + BAR_H + 24.0, rise);
         } else {
@@ -1259,8 +1249,8 @@ impl State {
             let name = std::path::Path::new(path).file_stem().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
             let count = format!("{} / {}", self.pointed + 1, self.items.len());
             let y = if self.grid { sh - 34.0 } else { cy + BIG_H / 2.0 + 30.0 };
-            draw::text(s, &canvas, &cfg, &name, 14.0, Face::Text(520), ink, 0.0, y, sw, pango::Alignment::Center);
-            draw::text(s, &canvas, &cfg, &count, 12.0, Face::Text(420), pal.ink_meta, 0.0, y + 20.0, sw, pango::Alignment::Center);
+            draw::text(s, &canvas, cfg, &name, 14.0, Face::Text(520), ink, 0.0, y, sw, pango::Alignment::Center);
+            draw::text(s, &canvas, cfg, &count, 12.0, Face::Text(420), pal.ink_meta, 0.0, y + 20.0, sw, pango::Alignment::Center);
         }
         s.pop();
     }
@@ -1389,10 +1379,12 @@ mod imp {
     impl WidgetImpl for Canvas {
         fn snapshot(&self, snapshot: &gtk::Snapshot) {
             let Some(state) = self.state.borrow().upgrade() else { return };
-            let mut s = state.borrow().clone();
+            let Ok(mut s) = state.try_borrow_mut() else {
+                self.obj().queue_draw();
+                return;
+            };
             let now = self.obj().frame_clock().map(|c| c.frame_time()).unwrap_or_else(glib::monotonic_time);
             s.draw(snapshot, now);
-            state.borrow_mut().hits = s.hits;
         }
     }
 }
@@ -1406,6 +1398,21 @@ glib::wrapper! {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn previews_follow_focus_and_reject_late_large_images() {
+        let items: Vec<_> = (0..80).map(|i| i.to_string()).collect();
+        let first = Previews::new(&items, 40, None);
+        assert_eq!(first.0.iter().filter(|(_, k)| *k == "big").count(), 5);
+        assert_eq!(first.0.iter().filter(|(_, k)| *k == "side").count(), 15);
+        assert_eq!(first.0[0], ("40".into(), "big"));
+        let moved = Previews::new(&items, 43, None);
+        assert!(!moved.keeps("40", "big") && moved.keeps("40", "side"));
+        let grid = Previews::new(&items, 43, Some(7));
+        assert_eq!(grid.0.len(), 35);
+        assert!(grid.keeps("43", "grid") && !grid.keeps("43", "side"));
+        assert!(Previews::new(&[], 0, None).0.is_empty());
+    }
 
     #[test]
     fn wallpaper_paths_keep_history_and_directory_order_without_duplicates() {

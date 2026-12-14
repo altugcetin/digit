@@ -88,12 +88,12 @@ impl Notes {
     }
 
     /// The rows to draw, the leaving ones under the others.
-    pub(super) fn rows<'a>(&'a self, list: &'a [Notice], now: i64) -> Vec<Row<'a>> {
-        let gone = self.gone.iter().map(|g| Row { notice: &g.notice, index: None, at: g.at, shown: g.shown.value(now).clamp(0.0, 1.0) });
-        let here = list.iter().zip(&self.here).enumerate().map(|(i, (notice, h))| {
+    pub(super) fn rows<'a>(&'a self, list: &'a [Notice], now: i64) -> impl Iterator<Item = Row<'a>> {
+        let gone = self.gone.iter().map(move |g| Row { notice: &g.notice, index: None, at: g.at, shown: g.shown.value(now).clamp(0.0, 1.0) });
+        let here = list.iter().zip(&self.here).enumerate().map(move |(i, (notice, h))| {
             Row { notice, index: Some(i), at: (i as f64 * ROW + h.shift.value(now)).round(), shown: h.shown.value(now).clamp(0.0, 1.0) }
         });
-        gone.chain(here).filter(|r| r.shown > 0.01).collect()
+        gone.chain(here).filter(|r| r.shown > 0.01)
     }
 
     /// How much of the leaving rows is still there.
@@ -126,7 +126,7 @@ mod tests {
     }
 
     fn ids(n: &Notes, list: &[Notice], now: i64) -> Vec<(u32, Option<usize>)> {
-        n.rows(list, now).iter().map(|r| (r.notice.id, r.index)).collect()
+        n.rows(list, now).map(|r| (r.notice.id, r.index)).collect()
     }
 
     #[test]
@@ -140,11 +140,11 @@ mod tests {
         assert_eq!(n.held(), 0.0);
         if motion::on(Part::Notifications) {
             assert_eq!(ids(&n, &rest, 1_000), [(2, None), (1, Some(0)), (3, Some(1))]);
-            assert_eq!(n.rows(&rest, 1_000)[2].at, 2.0 * ROW, "it starts from where it was");
+            assert_eq!(n.rows(&rest, 1_000).nth(2).unwrap().at, 2.0 * ROW, "it starts from where it was");
         }
         n.step(10_000_000);
         assert_eq!(ids(&n, &rest, 10_000_000), [(1, Some(0)), (3, Some(1))]);
-        assert_eq!(n.rows(&rest, 10_000_000)[1].at, ROW);
+        assert_eq!(n.rows(&rest, 10_000_000).nth(1).unwrap().at, ROW);
         assert!(!n.busy(10_000_000));
     }
 

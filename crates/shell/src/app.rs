@@ -653,6 +653,9 @@ impl App {
         kit::app::trim_later(2500);
         crate::screens::set_chosen(&next.primary_monitor);
         let before = self.prefs.replace(next.clone());
+        if before.apps_hidden != next.apps_hidden || before.apps_shown != next.apps_shown {
+            crate::appgrid::refresh_search();
+        }
         kit::appearance::apply_gtk();
         kit::motion::refresh();
         let motion = kit::motion::reduced();

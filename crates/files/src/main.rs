@@ -1497,10 +1497,12 @@ button.zoom-step .sym {{ font-size: 16px; }}
 .look-backdrop {{ background: rgba(0,0,0,0.62); }}
 .look {{ background: @d_card; border-radius: 22px; padding: 8px; box-shadow: 0 24px 60px rgba(0,0,0,0.6); }}
 .look-head {{ margin: 4px 4px 0 10px; }}
+.look-head button.ctl:checked {{ background: {accent}; color: {on_accent}; }}
 .stage {{ border-radius: 14px; }}
 .stage > picture {{ border-radius: 14px; }}
 scrolledwindow.look-scroll {{ background: mix(@d_base, @d_card, 0.5); border-radius: 16px; }}
 textview.look-text, textview.look-text text {{ background: mix(@d_base, @d_card, 0.5); color: {main}; font-size: 13px; }}
+textview.look-text.markdown, textview.look-text.markdown text {{ font-size: 15px; }}
 notebook > header {{ background: transparent; border: none; box-shadow: none; padding: 0 8px; }}
 notebook > header > tabs > tab {{ background: transparent; border-radius: 12px; padding: 4px 10px; margin: 0 2px 6px 0; color: {meta}; border: none; box-shadow: none; outline: none; min-height: 24px; }}
 notebook > header > tabs > tab:checked {{ background: alpha({main}, 0.10); color: {main}; }}

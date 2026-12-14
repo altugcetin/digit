@@ -16,10 +16,31 @@ struct Key {
     align: u8,
 }
 
+const LAYOUT_LIMIT: usize = 768;
+
+struct CachedLayout {
+    owner: glib::WeakRef<gtk::Widget>,
+    layout: pango::Layout,
+}
+
+#[derive(Default)]
+struct Layouts {
+    clock: u64,
+    entries: HashMap<Key, (u64, CachedLayout)>,
+}
+
+// Free a batch so a stream of changing numbers doesn't scan the cache on every miss.
+// Every access has a distinct stamp, including hits from widgets that redraw constantly.
+fn evict_oldest<K, V>(entries: &mut HashMap<K, (u64, V)>) {
+    let mut ages: Vec<_> = entries.values().map(|(stamp, _)| *stamp).collect();
+    let cutoff = *ages.select_nth_unstable(LAYOUT_LIMIT / 8).1;
+    entries.retain(|_, (stamp, _)| *stamp >= cutoff);
+}
+
 thread_local! {
     /// Layouts by widget address, each with that widget held weakly: a new widget can land on
     /// a dead one's address, and must not get layouts made from the dead one's Pango context.
-    static LAYOUTS: RefCell<HashMap<Key, (glib::WeakRef<gtk::Widget>, pango::Layout)>> = RefCell::new(HashMap::new());
+    static LAYOUTS: RefCell<Layouts> = RefCell::new(Layouts::default());
     static RASTER: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     static ZOOM: std::cell::Cell<f64> = const { std::cell::Cell::new(1.0) };
     static GROWN: std::cell::Cell<f64> = const { std::cell::Cell::new(1.0) };
@@ -159,7 +180,15 @@ fn cached(widget: &impl IsA<gtk::Widget>, cfg: &Config, text: &str, px: f64, fac
         },
     };
     let widget = widget.as_ref();
-    let hit = LAYOUTS.with(|c| c.borrow().get(&key).filter(|(owner, _)| owner.upgrade().as_ref() == Some(widget)).map(|(_, l)| l.clone()));
+    let hit = LAYOUTS.with(|cache| {
+        let mut cache = cache.borrow_mut();
+        cache.clock += 1;
+        let now = cache.clock;
+        let (stamp, entry) = cache.entries.get_mut(&key)?;
+        if entry.owner.upgrade().as_ref() != Some(widget) { return None; }
+        *stamp = now;
+        Some(entry.layout.clone())
+    });
     if let Some(l) = hit {
         return l;
     }
@@ -170,19 +199,23 @@ fn cached(widget: &impl IsA<gtk::Widget>, cfg: &Config, text: &str, px: f64, fac
         l.set_single_paragraph_mode(true);
         l.set_alignment(align);
     }
-    LAYOUTS.with(|c| {
-        let mut c = c.borrow_mut();
-        if c.len() >= 768 {
-            c.clear();
+    LAYOUTS.with(|cache| {
+        let mut cache = cache.borrow_mut();
+        if cache.entries.len() >= LAYOUT_LIMIT {
+            cache.entries.retain(|_, (_, entry)| entry.owner.upgrade().is_some());
+            if cache.entries.len() >= LAYOUT_LIMIT {
+                evict_oldest(&mut cache.entries);
+            }
         }
-        c.insert(key, (widget.downgrade(), l.clone()));
+        let stamp = cache.clock;
+        cache.entries.insert(key, (stamp, CachedLayout { owner: widget.downgrade(), layout: l.clone() }));
     });
     l
 }
 
 /// Invalidate hand-drawn glyphs in every open panel, including idle canvases.
 pub fn glyphs_changed() {
-    LAYOUTS.with(|cache| cache.borrow_mut().clear());
+    LAYOUTS.with(|cache| cache.borrow_mut().entries.clear());
     fn redraw(widget: &gtk::Widget) {
         widget.queue_draw();
         let mut child = widget.first_child();
@@ -196,7 +229,7 @@ pub fn glyphs_changed() {
 
 pub fn forget(widget: &impl IsA<gtk::Widget>) {
     let id = widget.as_ref().as_ptr() as usize;
-    LAYOUTS.with(|c| c.borrow_mut().retain(|k, _| k.widget != id));
+    LAYOUTS.with(|c| c.borrow_mut().entries.retain(|k, _| k.widget != id));
 }
 
 pub fn shaped(widget: &impl IsA<gtk::Widget>, cfg: &Config, text: &str, px: f64, face: Face) -> pango::Layout {
@@ -360,6 +393,17 @@ pub fn monogram(s: &gtk::Snapshot, widget: &impl IsA<gtk::Widget>, cfg: &Config,
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn layout_eviction_keeps_recently_used_entries() {
+        let mut entries: HashMap<_, _> = (0..LAYOUT_LIMIT).map(|i| (i, (i as u64, ()))).collect();
+        entries.get_mut(&0).unwrap().0 = LAYOUT_LIMIT as u64;
+        evict_oldest(&mut entries);
+        assert_eq!(entries.len(), LAYOUT_LIMIT - LAYOUT_LIMIT / 8);
+        assert!(entries.contains_key(&0));
+        assert!(!entries.contains_key(&1));
+        assert!(entries.contains_key(&(LAYOUT_LIMIT - 1)));
+    }
 
     #[test]
     fn text_keeps_to_few_sizes_while_it_grows() {

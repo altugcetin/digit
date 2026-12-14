@@ -811,8 +811,8 @@ impl Control {
         let mut s = self.0.borrow_mut();
         let now = glib::monotonic_time();
         // First, as rows that are swept away keep their room for a while.
-        let history = s.app.history.borrow().clone();
-        s.notes.sync(&history, now);
+        let app = s.app.clone();
+        s.notes.sync(&app.history.borrow(), now);
         let target = s.content().min(s.max_h);
         if s.height.target() < 1.0 {
             s.height.set(target);
@@ -1150,6 +1150,7 @@ impl State {
             glib::idle_add_local_once(move || window.set_visible(false));
             self.region = (0, 0, 0, 0);
             self.hits.clear();
+            self.notes.reset();
             draw::forget(&self.canvas);
             App::trim();
         }
@@ -1220,9 +1221,10 @@ impl State {
             return;
         }
         let pal = self.app.palette_at(now);
-        let cfg = self.app.cfg.clone();
+        let app = self.app.clone();
+        let cfg = &app.cfg;
         let canvas = self.canvas.clone();
-        let history = self.app.history.borrow().clone();
+        let history = app.history.borrow();
         self.notes.sync(&history, now);
         let h = self.height.value(now).max(1.0);
         let placed = self.placement(now);
@@ -1263,14 +1265,14 @@ impl State {
         let weather = self.app.weather.borrow().clone();
         if let Some(wx) = weather {
             let mid = y + 22.0;
-            draw::icon(s, &canvas, &cfg, crate::weather::glyph(wx.code, wx.day), 30.0, true, pal.ink_main, x0 + 20.0, mid);
+            draw::icon(s, &canvas, cfg, crate::weather::glyph(wx.code, wx.day), 30.0, true, pal.ink_main, x0 + 20.0, mid);
             let temp = format!("{}°", wx.temp.round());
-            let tw = draw::width(&canvas, &cfg, &temp, 28.0, Face::Number(500)).ceil();
-            draw::text(s, &canvas, &cfg, &temp, 28.0, Face::Number(500), pal.ink_main, x0 + 44.0, mid, tw + 2.0, pango::Alignment::Left);
+            let tw = draw::width(&canvas, cfg, &temp, 28.0, Face::Number(500)).ceil();
+            draw::text(s, &canvas, cfg, &temp, 28.0, Face::Number(500), pal.ink_main, x0 + 44.0, mid, tw + 2.0, pango::Alignment::Left);
             let tx = x0 + 52.0 + tw;
-            draw::text(s, &canvas, &cfg, crate::weather::describe(wx.code), 14.0, Face::Text(560), pal.ink_main, tx, mid - 9.0, inner - (tx - x0), pango::Alignment::Left);
+            draw::text(s, &canvas, cfg, crate::weather::describe(wx.code), 14.0, Face::Text(560), pal.ink_main, tx, mid - 9.0, inner - (tx - x0), pango::Alignment::Left);
             let sub = format!("{}  ·  H {}°  L {}°", wx.place, wx.hi.round(), wx.lo.round());
-            draw::text(s, &canvas, &cfg, &sub, 12.5, Face::Text(420), pal.ink_meta, tx, mid + 10.0, inner - (tx - x0), pango::Alignment::Left);
+            draw::text(s, &canvas, cfg, &sub, 12.5, Face::Text(420), pal.ink_meta, tx, mid + 10.0, inner - (tx - x0), pango::Alignment::Left);
             y += 58.0;
         }
         let tiles = self.tiles();
@@ -1293,9 +1295,9 @@ impl State {
             feel::scaled(s, self.feel.scale(key, feel::TILE, now), tx + tile_w / 2.0, mid, || {
                 let shape = rounded(tx, ty, tile_w, TILE_H, (18.0 * self.app.round()).min(TILE_H / 2.0));
                 feel::flood(s, &shape, base, pal.accent, lit, ix, mid);
-                feel::scaled(s, self.feel.icon(key, icon, now), ix, mid, || draw::icon(s, &canvas, &cfg, icon, 22.0, on, ink, ix, mid));
-                draw::text(s, &canvas, &cfg, &title, 14.0, Face::Text(560), ink, tx + 54.0, ty + 24.0, text_w, pango::Alignment::Left);
-                draw::text(s, &canvas, &cfg, &state, 12.5, Face::Text(420), sub, tx + 54.0, ty + 42.0, text_w, pango::Alignment::Left);
+                feel::scaled(s, self.feel.icon(key, icon, now), ix, mid, || draw::icon(s, &canvas, cfg, icon, 22.0, on, ink, ix, mid));
+                draw::text(s, &canvas, cfg, &title, 14.0, Face::Text(560), ink, tx + 54.0, ty + 24.0, text_w, pango::Alignment::Left);
+                draw::text(s, &canvas, cfg, &state, 12.5, Face::Text(420), sub, tx + 54.0, ty + 42.0, text_w, pango::Alignment::Left);
                 if more {
                     let open = if self.expand == Some(*tile) { self.reveal.value(now).clamp(0.0, 1.0) } else { 0.0 };
                     self.chevron(s, Hit::Detail(detail::D::Expand(*tile)), open, pal.on_accent.alpha(0.18).mix(pal.ink_main.alpha(0.10), lit), sub, tx + tile_w - 20.0, mid, now);
@@ -1310,7 +1312,7 @@ impl State {
         let rows = tiles.len().div_ceil(2) as f64;
         y += rows * TILE_H + (rows - 1.0).max(0.0) * TILE_GAP + opened + 14.0;
         {
-            draw::text(s, &canvas, &cfg, "System", 14.0, Face::Text(600), pal.ink_main, x0, y + HEAD / 2.0, 220.0, pango::Alignment::Left);
+            draw::text(s, &canvas, cfg, "System", 14.0, Face::Text(600), pal.ink_main, x0, y + HEAD / 2.0, 220.0, pango::Alignment::Left);
             y += HEAD;
             let cw = inner / PER_ROW as f64;
             let st = self.stats.unwrap_or_default();
@@ -1331,9 +1333,9 @@ impl State {
                     fill(s, &rounded(cx - 26.0, cy - 26.0, 52.0, 52.0, 26.0), pal.tile(0.05));
                     fill(s, &rounded(cx - 26.0, cy - 26.0, 52.0, 52.0, 26.0), pal.ink_main.alpha(lit));
                     ring(s, cx, cy, 22.0, *frac, 3.5, pal.ink_main.alpha(0.12), *tint);
-                    draw::icon(s, &canvas, &cfg, glyph, 19.0, false, pal.ink_main, cx, cy);
-                    draw::text(s, &canvas, &cfg, value, 13.0, Face::Number(560), pal.ink_main, cx - cw / 2.0 + 3.0, cy + 39.0, cw - 6.0, pango::Alignment::Center);
-                    draw::text(s, &canvas, &cfg, name, 11.5, Face::Text(450), pal.ink_meta, cx - cw / 2.0 + 3.0, cy + 56.0, cw - 6.0, pango::Alignment::Center);
+                    draw::icon(s, &canvas, cfg, glyph, 19.0, false, pal.ink_main, cx, cy);
+                    draw::text(s, &canvas, cfg, value, 13.0, Face::Number(560), pal.ink_main, cx - cw / 2.0 + 3.0, cy + 39.0, cw - 6.0, pango::Alignment::Center);
+                    draw::text(s, &canvas, cfg, name, 11.5, Face::Text(450), pal.ink_meta, cx - cw / 2.0 + 3.0, cy + 56.0, cw - 6.0, pango::Alignment::Center);
                 });
                 hits.push((key, cx - cw / 2.0, y + shift, cw, CELL));
             }
@@ -1342,7 +1344,7 @@ impl State {
         }
         let gadgets = crate::batteries::list(&self.app);
         if !gadgets.is_empty() {
-            draw::text(s, &canvas, &cfg, "Batteries", 14.0, Face::Text(600), pal.ink_main, x0, y + HEAD / 2.0, 220.0, pango::Alignment::Left);
+            draw::text(s, &canvas, cfg, "Batteries", 14.0, Face::Text(600), pal.ink_main, x0, y + HEAD / 2.0, 220.0, pango::Alignment::Left);
             y += HEAD;
             let cw = inner / PER_ROW as f64;
             for (i, g) in gadgets.iter().enumerate() {
@@ -1354,7 +1356,7 @@ impl State {
                 let lit = 0.10 * self.feel.on(key, chosen, now) + 0.07 * self.feel.glow(key, now);
                 feel::scaled(s, self.feel.scale(key, feel::SMALL, now), cx, cy, || {
                     fill(s, &rounded(cx - 26.0, cy - 26.0, 52.0, 52.0, 26.0), pal.ink_main.alpha(lit));
-                    crate::batteries::cell(s, &canvas, &cfg, &pal, g, cx, cy, cw, true, true);
+                    crate::batteries::cell(s, &canvas, cfg, &pal, g, cx, cy, cw, true, true);
                 });
                 hits.push((key, cx - cw / 2.0, row + shift, cw, CELL));
             }
@@ -1369,7 +1371,7 @@ impl State {
         feel::scaled(s, self.feel.scale(Hit::Mute, feel::SMALL, now), mx, mid, || {
             fill(s, &rounded(x0, mid - 18.0, 36.0, 36.0, 18.0), pal.tile(0.06 + 0.06 * self.feel.glow(Hit::Mute, now)));
             feel::scaled(s, self.feel.icon(Hit::Mute, if muted { "muted" } else { "sound" }, now), mx, mid, || {
-                draw::icon(s, &canvas, &cfg, speaker, 20.0, true, pal.ink_meta.mix(pal.ink_main, quiet), mx, mid)
+                draw::icon(s, &canvas, cfg, speaker, 20.0, true, pal.ink_meta.mix(pal.ink_main, quiet), mx, mid)
             });
         });
         hits.push((Hit::Mute, x0, mid - 18.0 + shift, 36.0, 36.0));
@@ -1383,27 +1385,27 @@ impl State {
         bar_fill(s, sx, mid, sw * shown * (1.0 - quiet), fill_ink);
         let knob_r = 7.0 + 2.0 * self.feel.on(Hit::Slider, self.dragging || self.hover == Some(Hit::Slider), now);
         fill(s, &rounded(sx + sw * shown - knob_r, mid - knob_r, 2.0 * knob_r, 2.0 * knob_r, knob_r), fill_ink);
-        draw::text(s, &canvas, &cfg, &format!("{}%", (level * 100.0).round()), 13.0, Face::Number(500), pal.ink_meta, sx + sw + 8.0, mid, 40.0, pango::Alignment::Right);
+        draw::text(s, &canvas, cfg, &format!("{}%", (level * 100.0).round()), 13.0, Face::Number(500), pal.ink_meta, sx + sw + 8.0, mid, 40.0, pango::Alignment::Right);
         hits.push((Hit::Slider, sx - 10.0, mid - 14.0 + shift, sw + 20.0, 28.0));
         self.slider = (sx, sw);
         self.draw_sound_more(s, now, x0 + inner - 15.0, mid, shift, &mut hits);
         y += SOUND;
         y += self.draw_sound(s, now, x0, y, inner, shift, &mut hits);
         y += 16.0;
-        draw::text(s, &canvas, &cfg, "Notifications", 14.0, Face::Text(600), pal.ink_main, x0, y + HEAD / 2.0, 200.0, pango::Alignment::Left);
+        draw::text(s, &canvas, cfg, "Notifications", 14.0, Face::Text(600), pal.ink_main, x0, y + HEAD / 2.0, 200.0, pango::Alignment::Left);
         if !history.is_empty() {
-            let cw = draw::width(&canvas, &cfg, "Clear", 13.0, Face::Text(500)) + 20.0;
+            let cw = draw::width(&canvas, cfg, "Clear", 13.0, Face::Text(500)) + 20.0;
             let cx = x0 + inner - cw;
             feel::scaled(s, self.feel.scale(Hit::Clear, feel::PILL, now), cx + cw / 2.0, y + HEAD / 2.0, || {
                 fill(s, &rounded(cx, y + 4.0, cw, HEAD - 8.0, (HEAD - 8.0) / 2.0), faint(pal.tile(0.08), self.feel.glow(Hit::Clear, now)));
-                draw::text(s, &canvas, &cfg, "Clear", 13.0, Face::Text(500), pal.ink_meta, cx + 10.0, y + HEAD / 2.0, cw - 20.0, pango::Alignment::Left);
+                draw::text(s, &canvas, cfg, "Clear", 13.0, Face::Text(500), pal.ink_meta, cx + 10.0, y + HEAD / 2.0, cw - 20.0, pango::Alignment::Left);
             });
             hits.push((Hit::Clear, cx, y + 4.0 + shift, cw, HEAD - 8.0));
         }
         y += HEAD;
         let none = if history.is_empty() { 1.0 - self.notes.leaving(now) } else { 0.0 };
         if none > 0.01 {
-            draw::text(s, &canvas, &cfg, "No notifications", 13.5, Face::Text(420), faint(pal.ink_faint, none), x0, y + EMPTY / 2.0, inner, pango::Alignment::Center);
+            draw::text(s, &canvas, cfg, "No notifications", 13.5, Face::Text(420), faint(pal.ink_faint, none), x0, y + EMPTY / 2.0, inner, pango::Alignment::Center);
         }
         let aside = if self.corner.is_left() { -1.0 } else { 1.0 };
         for row in self.notes.rows(&history, now) {

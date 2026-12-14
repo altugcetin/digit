@@ -20,10 +20,6 @@ fn file(path: &str, tag: &str) -> Option<PathBuf> {
     Some(dir().join(format!("{name}.png")))
 }
 
-pub fn has(path: &str, tag: &str) -> bool {
-    file(path, tag).is_some_and(|f| f.is_file())
-}
-
 pub fn get(path: &str, tag: &str) -> Option<gdk::Texture> {
     let f = file(path, tag)?;
     if !f.is_file() {

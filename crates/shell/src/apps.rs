@@ -49,8 +49,8 @@ impl Apps {
         let apps = Rc::new(Self { entries: RefCell::new(Rc::new(Vec::new())), stale: Cell::new(true), used: RefCell::new(used), _monitor: monitor.clone() });
         let weak = Rc::downgrade(&apps);
         monitor.connect_changed(move |_| {
-            if let Some(apps) = weak.upgrade() {
-                apps.stale.set(true);
+            if let Some(apps) = weak.upgrade() && !apps.stale.replace(true) {
+                glib::idle_add_local_once(crate::appgrid::refresh_search);
             }
         });
         apps

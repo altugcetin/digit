@@ -12,6 +12,7 @@ use gtk4_layer_shell::{Edge, KeyboardMode, Layer, LayerShell};
 use kit::motion::{self, Tween};
 use kit::palette::Rgb;
 use serde::{Deserialize, Serialize};
+use std::borrow::Cow;
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::rc::Rc;
@@ -26,9 +27,13 @@ pub enum Slot {
 
 impl Slot {
     fn key(&self) -> String {
+        self.key_ref().into_owned()
+    }
+
+    fn key_ref(&self) -> Cow<'_, str> {
         match self {
-            Slot::App(id) => id.clone(),
-            Slot::Folder { apps, .. } => format!("folder:{}", apps.first().map_or("", String::as_str)),
+            Slot::App(id) => Cow::Borrowed(id),
+            Slot::Folder { apps, .. } => Cow::Owned(format!("folder:{}", apps.first().map_or("", String::as_str))),
         }
     }
 }
@@ -143,6 +148,7 @@ struct State {
     page: Tween,
     slots: Vec<Slot>,
     query: String,
+    results: Option<Vec<Slot>>,
     selected: Option<usize>,
     folder: Option<Folder>,
     drag: Option<Drag>,
@@ -281,6 +287,7 @@ fn show(app: &Rc<App>) {
         s.slots = slots;
         s.names = app.apps.list().iter().map(|e| (e.id.clone(), e.name.clone())).collect();
         s.query.clear();
+        s.results = None;
         s.selected = None;
         s.folder = None;
         s.drag = None;
@@ -291,6 +298,9 @@ fn show(app: &Rc<App>) {
         s.backdrop = None;
         let (key, art) = ICONS.with(|i| std::mem::take(&mut *i.borrow_mut()));
         s.art = art;
+        // Keep fast reopenings without pinning textures for uninstalled apps.
+        let state = &mut *s;
+        state.art.retain(|id, _| state.names.contains_key(id));
         s.art_key = key;
         s.search.set_text("");
         let now = glib::monotonic_time();
@@ -372,6 +382,7 @@ fn build(app: &Rc<App>) -> Shared {
         page: Tween::still(0.0),
         slots: Vec::new(),
         query: String::new(),
+        results: None,
         selected: None,
         folder: None,
         drag: None,
@@ -421,15 +432,7 @@ fn build(app: &Rc<App>) -> Shared {
         let Some(st) = weak.upgrade() else { return };
         let Ok(mut s) = st.try_borrow_mut() else { return };
         s.query = t.text().to_string();
-        s.cells.clear();
-        s.press = None;
-        s.selected = (!s.query.trim().is_empty()).then_some(0);
-        // Apps that stay slide to their new places; the ones that leave go, new ones grow in.
-        let keep: Vec<String> = visible(&s).iter().map(Slot::key).collect();
-        s.shown.retain(|k, _| keep.contains(k));
-        s.searched = glib::monotonic_time();
-        s.moving = true;
-        s.page.set(0.0);
+        s.update_search();
         drop(s);
         kick(&st);
     });
@@ -510,16 +513,34 @@ fn build(app: &Rc<App>) -> Shared {
     st
 }
 
-/// What's shown: the arrangement, or the apps matching the search, best first.
-fn visible(s: &State) -> std::borrow::Cow<'_, [Slot]> {
-    let q = s.query.trim().to_lowercase();
-    if q.is_empty() {
-        return std::borrow::Cow::Borrowed(&s.slots);
+/// Search changes with the entry, installed apps and visibility preferences, not the frame.
+pub fn refresh_search() {
+    let Some(st) = ONE.with(|one| one.borrow().clone()) else { return };
+    let mut s = st.borrow_mut();
+    if !s.open || s.results.is_none() { return; }
+    let selected = s.selected.and_then(|i| visible(&s).get(i)).cloned();
+    let page = s.current_page();
+    s.update_search();
+    if let Some(i) = selected.and_then(|old| visible(&s).iter().position(|v| *v == old)) {
+        s.selected = Some(i);
     }
-    let list = s.app.apps.list();
+    let page = page.min(s.pages() - 1);
+    s.page.set(page as f64);
+    drop(s);
+    kick(&st);
+}
+
+fn visible(s: &State) -> &[Slot] {
+    s.results.as_deref().unwrap_or(&s.slots)
+}
+
+fn search(app: &App, query: &str) -> Option<Vec<Slot>> {
+    let q = query.trim().to_lowercase();
+    if q.is_empty() { return None; }
+    let list = app.apps.list();
     let mut hits: Vec<(i32, String)> = list
         .iter()
-        .filter(|e| !s.app.hidden(&e.id))
+        .filter(|e| !app.hidden(&e.id))
         .filter_map(|e| {
             let name = e.name.to_lowercase();
             let score = if name.starts_with(&q) {
@@ -531,14 +552,27 @@ fn visible(s: &State) -> std::borrow::Cow<'_, [Slot]> {
             } else {
                 return None;
             };
-            Some((score * 1000 + s.app.apps.boost(&e.id).min(999), e.id.clone()))
+            Some((score * 1000 + app.apps.boost(&e.id).min(999), e.id.clone()))
         })
         .collect();
     hits.sort_by_key(|h| std::cmp::Reverse(h.0));
-    std::borrow::Cow::Owned(hits.into_iter().map(|(_, id)| Slot::App(id)).collect())
+    Some(hits.into_iter().map(|(_, id)| Slot::App(id)).collect())
 }
 
 impl State {
+    fn update_search(&mut self) {
+        self.results = search(&self.app, &self.query);
+        self.cells.clear();
+        self.press = None;
+        self.selected = self.results.as_ref().filter(|v| !v.is_empty()).map(|_| 0);
+        // Preserve positions for apps that stay, and grow new matches in.
+        let keep: std::collections::HashSet<_> = self.results.as_deref().unwrap_or(&self.slots).iter().map(Slot::key_ref).collect();
+        self.shown.retain(|k, _| keep.contains(k.as_str()));
+        self.searched = glib::monotonic_time();
+        self.moving = true;
+        self.page.set(0.0);
+    }
+
     fn grid(&self) -> Grid {
         grid(self.size.0, self.size.1 - self.dock_room)
     }
@@ -564,10 +598,10 @@ impl State {
         Some(((x, y, w, h), Grid { cols, rows, x0: x + 24.0, y0: y + 30.0, ..g }))
     }
 
-    fn folder_apps(&self) -> Vec<String> {
+    fn folder_apps(&self) -> &[String] {
         match self.folder.as_ref().and_then(|f| self.slots.get(f.index)) {
-            Some(Slot::Folder { apps, .. }) => apps.clone(),
-            _ => Vec::new(),
+            Some(Slot::Folder { apps, .. }) => apps,
+            _ => &[],
         }
     }
 
@@ -626,29 +660,37 @@ impl State {
     }
 
     /// Eases each drawn position toward its place; returns whether anything still moves.
-    fn ease(&mut self, targets: &[(String, (f64, f64))], now: i64) -> bool {
+    fn ease(&mut self, g: Grid, dragged: Option<&str>, now: i64) -> bool {
         let dt = ((now - self.last) as f64 / 1e6).clamp(0.0, 0.05);
-        let k = if motion::reduced() { 1.0 } else { 1.0 - (-dt * 16.0).exp() };
+        let reduced = motion::reduced();
+        let k = if reduced { 1.0 } else { 1.0 - (-dt * 16.0).exp() };
         let mut moving = false;
-        for (key, to) in targets {
-            if !self.shown.contains_key(key) && now - self.searched < 400_000 && !motion::reduced() {
-                self.born.insert(key.clone(), now);
-            }
-            // An app the search found in the dock flies out of it.
-            let from_dock = (!self.query.trim().is_empty()).then(|| self.dock_apps.get(key)).flatten().map(|c| {
-                let icon = grid(self.size.0, self.size.1 - self.dock_room).icon;
-                (c.0 - icon / 2.0, c.1 - icon / 2.0)
-            });
-            if from_dock.is_some() {
-                self.born.remove(key);
-            }
-            let at = self.shown.entry(key.clone()).or_insert(from_dock.unwrap_or(*to));
+        let list = self.results.as_deref().unwrap_or(&self.slots);
+        for (i, slot) in list.iter().enumerate() {
+            let key = slot.key_ref();
+            if Some(key.as_ref()) == dragged { continue; }
+            let (x, y) = g.spot(i);
+            let to = (x + (i / g.per_page()) as f64 * self.size.0, y);
+            let Some(at) = self.shown.get_mut(key.as_ref()) else {
+                // A newly found dock app flies out of the dock instead of growing in.
+                let dock = self.results.as_ref().and_then(|_| self.dock_apps.get(key.as_ref())).filter(|_| !reduced);
+                let from = if let Some(c) = dock {
+                    self.born.remove(key.as_ref());
+                    moving = true;
+                    (c.0 - g.icon / 2.0, c.1 - g.icon / 2.0)
+                } else {
+                    if now - self.searched < 400_000 && !reduced { self.born.insert(key.to_string(), now); }
+                    to
+                };
+                self.shown.insert(key.into_owned(), from);
+                continue;
+            };
             at.0 += (to.0 - at.0) * k;
             at.1 += (to.1 - at.1) * k;
             if (to.0 - at.0).abs() > 0.5 || (to.1 - at.1).abs() > 0.5 {
                 moving = true;
             } else {
-                *at = *to;
+                *at = to;
             }
         }
         self.born.retain(|_, b| now - *b < 220_000);
@@ -680,43 +722,36 @@ impl State {
         let (zx, zy) = (w / 2.0, h / 2.0);
         s.save();
         let grid_faded = fade(s, t);
-        let cfg = self.app.cfg.clone();
+        let app = self.app.clone();
+        let cfg = &app.cfg;
         let white = Rgb::new(1.0, 1.0, 1.0);
         // The search field.
         let sx = (w - SEARCH_W) / 2.0;
         let field = draw::round(sx, SEARCH_Y, SEARCH_W, SEARCH_H, SEARCH_H / 2.0);
         draw::fill(s, &field, white.alpha(0.16));
         s.append_border(&field, &[1.0; 4], &[white.alpha(0.18).rgba(); 4]);
-        draw::icon(s, &self.paint, &cfg, "search", 18.0, false, white.alpha(0.8), sx + 22.0, SEARCH_Y + SEARCH_H / 2.0);
+        draw::icon(s, &self.paint, cfg, "search", 18.0, false, white.alpha(0.8), sx + 22.0, SEARCH_Y + SEARCH_H / 2.0);
         let g = self.grid();
-        let list = visible(self).into_owned();
         let folder_t = self.folder.as_ref().map_or(0.0, |f| f.open.value(now).clamp(0.0, 1.0));
         // Each item's place: its cell on its page, the pages side by side.
         let page = self.page.value(now);
         let dragged = self.drag.as_ref().map(|d| d.slot.key());
-        let targets: Vec<(String, (f64, f64))> = list
-            .iter()
-            .enumerate()
-            .filter(|(_, slot)| Some(slot.key()) != dragged || self.drag.as_ref().is_some_and(|d| d.from_folder.is_some()))
-            .map(|(i, slot)| {
-                let (x, y) = g.spot(i);
-                (slot.key(), (x + (i / g.per_page()) as f64 * w, y))
-            })
-            .collect();
-        let moving = self.ease(&targets, now);
+        let lifted = dragged.as_deref().filter(|_| self.drag.as_ref().is_some_and(|d| d.from_folder.is_none()));
+        let moving = self.ease(g, lifted, now);
+        let list = self.results.as_deref().unwrap_or(&self.slots);
         let names = &self.names;
         let over = self.drag.as_ref().and_then(|d| d.over.filter(|(_, at)| now - at > 380_000).map(|(i, _)| i));
         let behind = fade(s, 1.0 - 0.75 * folder_t);
         for (i, slot) in list.iter().enumerate() {
-            let key = slot.key();
-            let Some(&(x, y)) = self.shown.get(&key) else { continue };
+            let key = slot.key_ref();
+            let Some(&(x, y)) = self.shown.get(key.as_ref()) else { continue };
             let x = x - page * w;
             // Grown out from the middle while it opens.
             let (cx, cy) = (zx + (x + g.icon / 2.0 - zx) * zoom, zy + (y + g.icon / 2.0 - zy) * zoom);
-            let born = self.born.get(&key).map_or(1.0, |b| ((now - b) as f64 / 220_000.0).clamp(0.0, 1.0));
+            let born = self.born.get(key.as_ref()).map_or(1.0, |b| ((now - b) as f64 / 220_000.0).clamp(0.0, 1.0));
             let size = g.icon * zoom * (0.7 + 0.3 * born);
             let (x, y) = (cx - size / 2.0, cy - size / 2.0);
-            if x < -g.cell_w * 2.0 || x > w + g.cell_w || (dragged.as_ref() == Some(&key) && self.drag.as_ref().is_some_and(|d| d.from_folder.is_none())) {
+            if x < -g.cell_w * 2.0 || x > w + g.cell_w || lifted == Some(key.as_ref()) {
                 continue;
             }
             if born > 0.0 { self.cells.push((i, cx, cy)); }
@@ -734,14 +769,14 @@ impl State {
             let name = match slot {
                 Slot::App(id) => {
                     self.icon_of(s, id, x - grow, y - grow, size + 2.0 * grow);
-                    names.get(id).cloned().unwrap_or_default()
+                    names.get(id).map_or("", String::as_str)
                 }
                 Slot::Folder { name, apps } => {
                     self.folder_face(s, apps, x - grow, y - grow, size + 2.0 * grow, over.max(0.4 * glow));
-                    name.clone()
+                    name.as_str()
                 }
             };
-            self.label(s, &name, cx, cy + size / 2.0 + 18.0, g.cell_w - 10.0, 1.0);
+            self.label(s, name, cx, cy + size / 2.0 + 18.0, g.cell_w - 10.0, 1.0);
             if young {
                 s.pop();
             }
@@ -750,7 +785,7 @@ impl State {
             s.pop();
         }
         // Page dots.
-        let pages = self.pages();
+        let pages = list.len().div_ceil(g.per_page()).max(1);
         if pages > 1 {
             let x0 = w / 2.0 - (pages - 1) as f64 * 9.0;
             for p in 0..pages {
@@ -777,7 +812,7 @@ impl State {
             };
             let title = if f.renaming { format!("{name}│") } else { name };
             s.push_shadow(&[gsk::Shadow::new(gdk::RGBA::new(0.0, 0.0, 0.0, 0.4), 0.0, 1.0, 6.0)]);
-            draw::grown(k, || draw::text(s, &self.paint, &cfg, &title, 26.0, Face::Text(600), white.alpha(0.96), 0.0, py - 24.0, w, pango::Alignment::Center));
+            draw::grown(k, || draw::text(s, &self.paint, cfg, &title, 26.0, Face::Text(600), white.alpha(0.96), 0.0, py - 24.0, w, pango::Alignment::Center));
             s.pop();
             for (n, id) in self.folder_apps().iter().enumerate() {
                 if dragged.as_deref() == Some(id.as_str()) {
@@ -939,7 +974,7 @@ fn fill_art(st: &Shared) {
             let g = s.grid();
             let page = s.page.target().max(0.0) as usize;
             let around = (page * g.per_page()).saturating_sub(g.per_page());
-            let mut ids: Vec<String> = s.folder_apps();
+            let mut ids = s.folder_apps().to_vec();
             for slot in visible(&s).iter().skip(around).take(g.per_page() * 3) {
                 match slot {
                     Slot::App(id) => ids.push(id.clone()),
@@ -1478,6 +1513,11 @@ fn keep_out(st: &Shared, id: &str) {
             other => Some(other),
         })
         .collect();
+    if let Some(results) = &mut s.results {
+        results.retain(|slot| !matches!(slot, Slot::App(app) if app == id));
+        s.cells.clear();
+        s.press = None;
+    }
     s.moving = true;
     drop(s);
     save(&st.borrow().slots);

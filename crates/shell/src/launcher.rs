@@ -10,6 +10,7 @@ use kit::calc;
 use kit::fuzzy::{fold, score};
 use kit::motion::{self, Tween};
 use kit::palette::{Palette, Rgb};
+use std::borrow::Cow;
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::rc::{Rc, Weak};
@@ -144,7 +145,7 @@ fn prism_key(name: &str) -> String {
 /// A PrismLauncher instance as a result that starts it.
 fn prism_item(ins: &crate::prism::Instance, score: i32) -> Option<Item> {
     let argv = crate::prism::launch(&ins.id)?;
-    let look = ins.icon.as_ref().map(|p| Look::Icon(gio::FileIcon::new(&gio::File::for_path(p)).upcast())).unwrap_or(Look::Symbol("deployed_code"));
+    let look = ins.icon.as_ref().map(|p| Look::Icon(gio::FileIcon::new(&gio::File::for_path(p)).upcast())).unwrap_or(Look::Symbol("deployed_code".into()));
     let detail = if ins.group.is_empty() { "Minecraft instance".to_string() } else { ins.group.clone() };
     Some(Item { kind: Kind::Prism, act: Act::Spawn(argv), title: ins.name.clone(), detail, look, score })
 }
@@ -160,40 +161,56 @@ struct Setting {
     /// A whole page, rather than a row on it.
     page: bool,
     #[serde(skip)]
-    symbol: &'static str,
+    keys: std::cell::OnceCell<(String, String)>,
 }
 
 impl Setting {
     fn item(&self, score: i32) -> Item {
-        Item { kind: Kind::Settings, act: Act::Spawn(vec!["digit-settings".into(), self.link.clone()]), title: self.title.clone(), detail: if self.page { "Settings".into() } else { self.place.clone() }, look: Look::Symbol(self.symbol), score }
+        Item { kind: Kind::Settings, act: Act::Spawn(vec!["digit-settings".into(), self.link.clone()]), title: self.title.clone(), detail: if self.page { "Settings".into() } else { self.place.clone() }, look: Look::Symbol(self.icon.clone().into()), score }
     }
 }
 
-/// The settings index, asking Settings to write it again when it is missing or older than
-/// the installed Settings. A fresh one shows up the next time Spotlight opens.
-fn settings_index() -> Vec<Setting> {
-    let path = gtk::glib::user_cache_dir().join("digit/settings-index.json");
-    let made = std::fs::metadata(&path).and_then(|m| m.modified()).ok();
-    let built = gtk::glib::find_program_in_path("digit-settings").and_then(|p| std::fs::metadata(p).and_then(|m| m.modified()).ok());
-    if made.is_none() || built.is_some_and(|b| made.is_some_and(|m| b > m)) {
+/// Settings atomically replaces its index. Remember the inode as well as
+/// the modification time so a rapid replacement of the same size is visible.
+#[derive(Default)]
+struct SettingsIndex {
+    stamp: Option<(u64, u64, std::time::SystemTime)>,
+    rows: Vec<Setting>,
+    rebuilding: Rc<Cell<bool>>,
+}
+
+impl SettingsIndex {
+    fn read(&mut self, path: &std::path::Path) -> bool {
+        use std::os::unix::fs::MetadataExt;
+        let stamp = std::fs::metadata(path).ok().and_then(|m| Some((m.ino(), m.len(), m.modified().ok()?)));
+        if self.stamp == stamp { return false; }
+        // A failed read must not mark a new index as loaded.
+        if stamp.is_some() {
+            let Some(rows) = std::fs::read(path).ok().and_then(|bytes| serde_json::from_slice(&bytes).ok()) else { return false };
+            self.rows = rows;
+        } else {
+            self.rows.clear();
+        }
+        self.stamp = stamp;
+        true
+    }
+
+    fn refresh(&mut self) {
+        let path = glib::user_cache_dir().join("digit/settings-index.json");
+        self.read(&path);
+        if self.rebuilding.get() { return; }
+        let built = glib::find_program_in_path("digit-settings").and_then(|p| std::fs::metadata(p).and_then(|m| m.modified()).ok());
+        if self.stamp.is_some_and(|(_, _, made)| built.is_none_or(|b| made >= b)) { return; }
         let argv: [&std::ffi::OsStr; 2] = ["digit-settings".as_ref(), "--index".as_ref()];
-        let _ = gio::Subprocess::newv(&argv, gio::SubprocessFlags::STDOUT_SILENCE | gio::SubprocessFlags::STDERR_SILENCE);
+        if let Ok(child) = gio::Subprocess::newv(&argv, gio::SubprocessFlags::STDOUT_SILENCE | gio::SubprocessFlags::STDERR_SILENCE) {
+            let rebuilding = self.rebuilding.clone();
+            rebuilding.set(true);
+            glib::spawn_future_local(async move {
+                let _ = child.wait_future().await;
+                rebuilding.set(false);
+            });
+        }
     }
-    let list: Vec<Setting> = std::fs::read_to_string(&path).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default();
-    list.into_iter()
-        .map(|mut s| {
-            s.symbol = symbol(&s.icon);
-            s
-        })
-        .collect()
-}
-
-/// Icon names live as long as the shell; each distinct one is kept once.
-fn symbol(name: &str) -> &'static str {
-    thread_local! {
-        static NAMES: RefCell<HashMap<String, &'static str>> = RefCell::new(HashMap::new());
-    }
-    NAMES.with(|n| *n.borrow_mut().entry(name.to_string()).or_insert_with(|| Box::leak(name.to_string().into_boxed_str())))
 }
 
 /// The best `limit` settings for a folded query: every word must start a word of the title,
@@ -206,16 +223,15 @@ fn find_settings<'a>(list: impl IntoIterator<Item = &'a Setting>, q: &str, limit
     let mut hits: Vec<(i32, &Setting)> = list
         .into_iter()
         .filter_map(|s| {
-            let title = fold(&s.title);
-            let rest = fold(&format!("{} {}", s.place, s.words));
+            let (title, rest) = s.keys.get_or_init(|| (fold(&s.title), fold(&format!("{} {}", s.place, s.words))));
             let starts = |text: &str, w: &str| text.split(|c: char| !c.is_alphanumeric()).any(|t| t.starts_with(w));
             let mut total = 0;
             for w in &words {
                 total += if title.starts_with(w) {
                     300
-                } else if starts(&title, w) {
+                } else if starts(title, w) {
                     220
-                } else if starts(&rest, w) {
+                } else if starts(rest, w) {
                     80
                 } else {
                     return None;
@@ -227,7 +243,7 @@ fn find_settings<'a>(list: impl IntoIterator<Item = &'a Setting>, q: &str, limit
         .collect();
     hits.sort_by(|a, b| b.0.cmp(&a.0));
     let mut seen = std::collections::HashSet::new();
-    hits.retain(|(_, s)| seen.insert((s.page, s.title.clone(), s.place.clone())));
+    hits.retain(|(_, s)| seen.insert((s.page, &s.title, &s.place)));
     hits.truncate(limit);
     hits
 }
@@ -244,7 +260,7 @@ const POWER: [(&str, &str, &str, &str); 6] = [
 enum Look {
     Glyph(String),
     Icon(gio::Icon),
-    Symbol(&'static str),
+    Symbol(Cow<'static, str>),
     Swatch(kit::color::Color),
     Picture(gdk::Texture),
 }
@@ -383,7 +399,7 @@ struct State {
     prism: Vec<crate::prism::Instance>,
     prism_on: bool,
     opening: u64,
-    settings: Vec<Setting>,
+    settings: SettingsIndex,
     found: Vec<providers::Found>,
     found_q: String,
     asking: u64,
@@ -474,7 +490,7 @@ fn clip_items(items: &mut Vec<Item>, colors: &mut Vec<(usize, Copied)>, query: &
                     continue;
                 }
                 let detail = if lines > 1 { format!("{lines} lines · {}", ago(c.at)) } else { format!("{} chars · {}", text.chars().count(), ago(c.at)) };
-                items.push(Item { kind: Kind::Clip, act: Act::Clip(c.clone()), title: line, detail, look: Look::Symbol("content_paste"), score });
+                items.push(Item { kind: Kind::Clip, act: Act::Clip(c.clone()), title: line, detail, look: Look::Symbol("content_paste".into()), score });
             }
             crate::clip::Data::Image(_) => {
                 if !q.is_empty() && !"image picture screenshot".contains(q.as_str()) {
@@ -489,7 +505,7 @@ fn clip_items(items: &mut Vec<Item>, colors: &mut Vec<(usize, Copied)>, query: &
         }
     }
     if all.is_empty() {
-        items.push(Item { kind: Kind::Clip, act: Act::Clear, title: "Nothing copied yet".into(), detail: "Copies appear here; kept only in memory".into(), look: Look::Symbol("content_paste_off"), score: 0 });
+        items.push(Item { kind: Kind::Clip, act: Act::Clear, title: "Nothing copied yet".into(), detail: "Copies appear here; kept only in memory".into(), look: Look::Symbol("content_paste_off".into()), score: 0 });
     }
 }
 
@@ -610,7 +626,7 @@ impl Launcher {
             prism: Vec::new(),
             prism_on: false,
             opening: 0,
-            settings: Vec::new(),
+            settings: SettingsIndex::default(),
             found: Vec::new(),
             found_q: String::new(),
             asking: 0,
@@ -853,12 +869,11 @@ impl Launcher {
         });
         let found_in = providers::discover(&app, &table);
         let scopes = providers::scopes(&app, &table);
-        let settings = settings_index();
         {
             let mut s = self.0.borrow_mut();
             s.providers = found_in;
             s.scopes = scopes;
-            s.settings = settings;
+            s.settings.refresh();
             s.found.clear();
             s.found_q.clear();
             s.opening = s.opening.wrapping_add(1);
@@ -922,6 +937,7 @@ impl Launcher {
             let mut s = self.0.borrow_mut();
             if !s.open { return; }
             s.open = false;
+            s.asking = s.asking.wrapping_add(1);
             let now = glib::monotonic_time();
             s.fade.go(0.0, now, 200, motion::STANDARD);
             s.rise.go(0.0, now, motion::PANEL_CLOSE_MS, motion::LEAVE);
@@ -1182,11 +1198,11 @@ impl Launcher {
             }
             if items.is_empty() {
                 let title = if s.prism.is_empty() { "No instances found".to_string() } else { format!("No instances match “{query}”") };
-                items.push(Item { kind: Kind::Prism, act: Act::Spawn(crate::prism::open().unwrap_or_default()), title, detail: "Open Prism Launcher".into(), look: Look::Symbol("deployed_code"), score: 0 });
+                items.push(Item { kind: Kind::Prism, act: Act::Spawn(crate::prism::open().unwrap_or_default()), title, detail: "Open Prism Launcher".into(), look: Look::Symbol("deployed_code".into()), score: 0 });
             }
         } else if run {
             if !query.is_empty() {
-                items.push(Item { kind: Kind::Run, act: Act::Run(query.clone()), title: query.clone(), detail: "Run".into(), look: Look::Symbol("terminal"), score: 2000 });
+                items.push(Item { kind: Kind::Run, act: Act::Run(query.clone()), title: query.clone(), detail: "Run".into(), look: Look::Symbol("terminal".into()), score: 2000 });
             }
         } else {
             if matches!(mode, Mode::All | Mode::Windows) && (!q.is_empty() || mode == Mode::Windows) {
@@ -1202,7 +1218,7 @@ impl Launcher {
                         act: Act::Window(w.id),
                         title,
                         detail,
-                        look: entry.and_then(|e| e.icon.clone()).map(Look::Icon).unwrap_or(Look::Symbol("select_window")),
+                        look: entry.and_then(|e| e.icon.clone()).map(Look::Icon).unwrap_or(Look::Symbol("select_window".into())),
                         score: hit + 60 - if w.focused { 40 } else { 0 },
                     });
                 }
@@ -1241,17 +1257,17 @@ impl Launcher {
             if mode == Mode::Calc || (mode == Mode::All && calc::looks_like_math(&query)) {
                 if let Some(v) = calc::eval(&query) {
                     let result = calc::format(v);
-                    items.push(Item { kind: Kind::Calc, act: Act::Copy(result.clone()), title: result, detail: "Copy".into(), look: Look::Symbol("calculate"), score: 2000 });
+                    items.push(Item { kind: Kind::Calc, act: Act::Copy(result.clone()), title: result, detail: "Copy".into(), look: Look::Symbol("calculate".into()), score: 2000 });
                 }
             }
             if mode == Mode::All && !query.is_empty() {
                 let keyed = query.split_once(' ').and_then(|(k, rest)| s.scopes.iter().position(|sc| sc.key.eq_ignore_ascii_case(k)).map(|i| (i, rest.trim().to_string())));
                 if let Some((i, rest)) = keyed.filter(|(_, r)| !r.is_empty()) {
                     let sc = &s.scopes[i];
-                    let look = sc.icon.clone().map(Look::Icon).unwrap_or(Look::Symbol(sc.symbol));
+                    let look = sc.icon.clone().map(Look::Icon).unwrap_or(Look::Symbol(sc.symbol.into()));
                     // "set …" lists matching categories and controls above the search in Settings.
                     if matches!(sc.reach, providers::Reach::Settings) {
-                        for (rank, (_, set)) in find_settings(&s.settings, &fold(&rest), 12).into_iter().enumerate() {
+                        for (rank, (_, set)) in find_settings(&s.settings.rows, &fold(&rest), 12).into_iter().enumerate() {
                             items.push(set.item(2700 - rank as i32));
                         }
                     }
@@ -1265,7 +1281,7 @@ impl Launcher {
                     });
                 } else if query.chars().count() >= 2 {
                     for (i, sc) in s.scopes.iter().enumerate().filter(|(_, sc)| sc.app || matches!(sc.reach, providers::Reach::Store)) {
-                        let look = sc.icon.clone().map(Look::Icon).unwrap_or(Look::Symbol(sc.symbol));
+                        let look = sc.icon.clone().map(Look::Icon).unwrap_or(Look::Symbol(sc.symbol.into()));
                         items.push(Item {
                             kind: Kind::Scope,
                             act: Act::Scope(i, query.clone()),
@@ -1279,26 +1295,26 @@ impl Launcher {
                 for (key, title, symbol, keys) in POWER {
                     let hit = keys.split_whitespace().filter_map(|k| score(&q, k)).max().or_else(|| score(&q, &fold(title)));
                     if let Some(hit) = hit.filter(|_| q.chars().count() >= 3) {
-                        items.push(Item { kind: Kind::Settings, act: Act::Spawn(vec!["digitctl".into(), "key".into(), key.into()]), title: title.into(), detail: "System".into(), look: Look::Symbol(symbol), score: hit - 180 });
+                        items.push(Item { kind: Kind::Settings, act: Act::Spawn(vec!["digitctl".into(), "key".into(), key.into()]), title: title.into(), detail: "System".into(), look: Look::Symbol(symbol.into()), score: hit - 180 });
                     }
                 }
                 // Single settings too, under the actions and apps they share words with.
                 if q.chars().count() >= 3 {
-                    for (hit, set) in find_settings(s.settings.iter().filter(|s| !s.page), &q, 3) {
+                    for (hit, set) in find_settings(s.settings.rows.iter().filter(|s| !s.page), &q, 3) {
                         items.push(set.item(hit - 350));
                     }
                 }
                 for (page, title, detail, symbol, keys) in PAGES {
                     let hit = keys.split_whitespace().filter_map(|k| score(&q, k)).max().or_else(|| score(&q, &fold(title)));
                     if let Some(hit) = hit.filter(|_| q.chars().count() >= 3) {
-                        items.push(Item { kind: Kind::Settings, act: Act::Spawn(vec!["digit-settings".into(), page.into()]), title: title.into(), detail: detail.into(), look: Look::Symbol(symbol), score: hit - 200 });
+                        items.push(Item { kind: Kind::Settings, act: Act::Spawn(vec!["digit-settings".into(), page.into()]), title: title.into(), detail: detail.into(), look: Look::Symbol(symbol.into()), score: hit - 200 });
                     }
                 }
                 if s.found_q == query {
                     for (rank, f) in s.found.iter().enumerate() {
                         let look = match &f.glyph {
                             Some(g) => Look::Glyph(g.clone()),
-                            None => f.icon.clone().map(Look::Icon).unwrap_or(Look::Symbol("search")),
+                            None => f.icon.clone().map(Look::Icon).unwrap_or(Look::Symbol("search".into())),
                         };
                         items.push(Item { kind: Kind::Found(f.provider as u16), act: Act::Found(f.provider, f.id.clone()), title: f.name.clone(), detail: f.detail.clone(), look, score: 300 - rank as i32 });
                     }
@@ -1310,14 +1326,14 @@ impl Launcher {
                     }
                     for p in seen {
                         let name = s.providers.get(p).map(|x| x.name.clone()).unwrap_or_default();
-                        items.push(Item { kind: Kind::Found(p as u16), act: Act::More(p), title: format!("More in {name}"), detail: String::new(), look: Look::Symbol("arrow_forward"), score: -5000 });
+                        items.push(Item { kind: Kind::Found(p as u16), act: Act::More(p), title: format!("More in {name}"), detail: String::new(), look: Look::Symbol("arrow_forward".into()), score: -5000 });
                     }
                 }
             }
             if matches!(mode, Mode::All | Mode::Web) && !query.is_empty() {
                 let url = s.app.cfg.search_url.replace("{}", &encode(&query));
                 let top = if mode == Mode::Web { 2000 } else { -1000 };
-                items.push(Item { kind: Kind::Web, act: Act::Open(url), title: query.clone(), detail: "Search the web".into(), look: Look::Symbol("travel_explore"), score: top });
+                items.push(Item { kind: Kind::Web, act: Act::Open(url), title: query.clone(), detail: "Search the web".into(), look: Look::Symbol("travel_explore".into()), score: top });
             }
         }
         if mode == Mode::Clip {
@@ -1682,7 +1698,7 @@ fn package_glyph(s: &gtk::Snapshot, package: Package, right: f64, mid: f64, ink:
 }
 
 fn look(e: &crate::apps::Entry) -> Look {
-    e.icon.clone().map(Look::Icon).unwrap_or(Look::Symbol("apps"))
+    e.icon.clone().map(Look::Icon).unwrap_or(Look::Symbol("apps".into()))
 }
 
 fn encode(text: &str) -> String {
@@ -1813,6 +1829,16 @@ impl State {
             self.lines.clear();
             self.items.clear();
             self.icons.clear();
+            // These are rebuilt at each opening. Don't retain the previous query's
+            // thumbnails, window titles and provider results while hidden.
+            self.colors.clear();
+            self.found.clear();
+            self.found_q.clear();
+            self.terms.clear();
+            self.windows.clear();
+            self.providers.clear();
+            self.scopes.clear();
+            self.prism.clear();
             self.region = (0, 0, 0, 0);
             draw::forget(&self.canvas);
             App::trim();
@@ -1841,7 +1867,8 @@ impl State {
             return;
         }
         let pal = self.app.palette_at(now);
-        let cfg = self.app.cfg.clone();
+        let app = self.app.clone();
+        let cfg = &app.cfg;
         let canvas = self.canvas.clone();
         s.push_opacity(fade);
         self.layout = Layout {
@@ -1854,8 +1881,8 @@ impl State {
         let mid = PAD + BAR / 2.0;
         slab(s, &rounded(PAD, PAD, bar_w, BAR, BAR / 2.0), pal.body);
         match MODES.iter().find(|m| m.0 == self.shown) {
-            Some(m) => draw::icon(s, &canvas, &cfg, m.1, 24.0, true, pal.accent, PAD + 30.0, mid),
-            None => draw::icon(s, &canvas, &cfg, "search", 24.0, false, pal.ink_meta, PAD + 30.0, mid),
+            Some(m) => draw::icon(s, &canvas, cfg, m.1, 24.0, true, pal.accent, PAD + 30.0, mid),
+            None => draw::icon(s, &canvas, cfg, "search", 24.0, false, pal.ink_meta, PAD + 30.0, mid),
         }
         let shown = self.bubbles.value(now).clamp(0.0, 1.0);
         if shown > 0.01 {
@@ -1883,7 +1910,7 @@ impl State {
                 feel::flood(s, &rounded(x - grow, PAD - grow, BUBBLE + 2.0 * grow, BUBBLE + 2.0 * grow, BUBBLE / 2.0 + grow), pal.tile(0.09 * glow), pal.accent, lit, cx, cy);
                 let ink = pal.on_accent.mix(pal.ink_main.mix(pal.ink_sec, glow), lit);
                 let size = self.feel.scale(key, feel::SMALL, now) * self.feel.icon(key, icon, now);
-                feel::scaled(s, size, cx, mid, || draw::icon(s, &canvas, &cfg, icon, 24.0, on, ink, cx, mid));
+                feel::scaled(s, size, cx, mid, || draw::icon(s, &canvas, cfg, icon, 24.0, on, ink, cx, mid));
                 s.pop();
             }
             s.pop();
@@ -1904,15 +1931,15 @@ impl State {
                 let (x, y) = (cx - BUBBLE / 2.0, cy - BUBBLE / 2.0);
                 shadow(s, &rounded(x, y, BUBBLE, BUBBLE, BUBBLE / 2.0));
                 face(s, &rounded(x - grow, y - grow, BUBBLE + 2.0 * grow, BUBBLE + 2.0 * grow, BUBBLE / 2.0 + grow), pal.tile(0.09 * glow));
-                feel::scaled(s, size, cx, cy, || draw::icon(s, &canvas, &cfg, "delete_sweep", 24.0, false, pal.ink_main.mix(pal.ink_sec, glow), cx, cy));
+                feel::scaled(s, size, cx, cy, || draw::icon(s, &canvas, cfg, "delete_sweep", 24.0, false, pal.ink_main.mix(pal.ink_sec, glow), cx, cy));
             }
         }
         let tip = self.tip.value(now).clamp(0.0, 1.0) * shown;
         if tip > 0.01 {
             let (_, _, _, label) = MODES[self.tip_at];
             let hint = format!("Ctrl {}", self.tip_at + 1);
-            let lw = draw::width(&canvas, &cfg, label, 13.0, Face::Text(520));
-            let hw = draw::width(&canvas, &cfg, &hint, 12.0, Face::Text(420));
+            let lw = draw::width(&canvas, cfg, label, 13.0, Face::Text(520));
+            let hw = draw::width(&canvas, cfg, &hint, 12.0, Face::Text(420));
             let w = lw + hw + 32.0;
             let n = MODES.len();
             let cx = PAD + WIDTH - (n - self.tip_at) as f64 * BUBBLE - (n - 1 - self.tip_at) as f64 * BUBBLE_GAP + BUBBLE / 2.0;
@@ -1920,17 +1947,18 @@ impl State {
             let y = (PAD + BAR + 10.0 - 4.0 * (1.0 - tip)).round();
             s.push_opacity(tip);
             slab(s, &rounded(x, y, w, 28.0, 14.0), pal.body.mix(pal.ink_main, 0.94));
-            draw::text(s, &canvas, &cfg, label, 13.0, Face::Text(520), pal.ink_main, x + 12.0, y + 14.0, lw + 2.0, pango::Alignment::Left);
-            draw::text(s, &canvas, &cfg, &hint, 12.0, Face::Text(420), pal.ink_meta, x + 20.0 + lw, y + 14.0, hw + 2.0, pango::Alignment::Left);
+            draw::text(s, &canvas, cfg, label, 13.0, Face::Text(520), pal.ink_main, x + 12.0, y + 14.0, lw + 2.0, pango::Alignment::Left);
+            draw::text(s, &canvas, cfg, &hint, 12.0, Face::Text(420), pal.ink_meta, x + 20.0 + lw, y + 14.0, hw + 2.0, pango::Alignment::Left);
             s.pop();
         }
         s.pop();
     }
 
     fn draw_card(&mut self, s: &gtk::Snapshot, pal: &Palette, top: f64, at: usize, covered: f64) {
-        let cfg = self.app.cfg.clone();
+        let app = self.app.clone();
+        let cfg = &app.cfg;
         let canvas = self.canvas.clone();
-        let Some(c) = self.colors.get(at).cloned() else { return };
+        let Some(c) = self.colors.get(at) else { return };
         let g = CardGeometry::new(top);
         let hot = self.card_hot.filter(|(i, _)| *i == at).map(|(_, h)| h);
         // Selected like any other row: the pill sits under it, with its own ink on top.
@@ -1947,14 +1975,14 @@ impl State {
         let mid = g.card.y + g.card.h / 2.0;
         let x = PAD + INSET + 52.0;
         let text_w = g.formats[0].x - x - 12.0;
-        draw::text(s, &canvas, &cfg, &c.color.hex(), 15.0, Face::Text(if on { 560 } else { 480 }), title_ink, x, mid - 9.0, text_w, pango::Alignment::Left);
+        draw::text(s, &canvas, cfg, &c.color.hex(), 15.0, Face::Text(if on { 560 } else { 480 }), title_ink, x, mid - 9.0, text_w, pango::Alignment::Left);
         // The second line shows what a chip would copy, else what was copied and when.
         let formats = c.color.formats();
         let line = match hot {
             Some(CardHit::Format(i)) => formats.get(i).map(|f| f.1.clone()).unwrap_or_default(),
             _ => format!("{} · {}", c.text, ago(c.at)),
         };
-        draw::text(s, &canvas, &cfg, &line, 12.5, Face::Text(420), detail_ink, x, mid + 10.0, text_w, pango::Alignment::Left);
+        draw::text(s, &canvas, cfg, &line, 12.5, Face::Text(420), detail_ink, x, mid + 10.0, text_w, pango::Alignment::Left);
         for (i, r) in g.formats.iter().enumerate() {
             let now = glib::monotonic_time();
             let key = Part::Chip(at, i);
@@ -1964,13 +1992,14 @@ impl State {
                 s.push_rounded_clip(&chip);
                 s.append_color(&chip_ink.alpha(0.08 + 0.12 * self.feel.glow(key, now)).rgba(), chip.bounds());
                 s.pop();
-                draw::text(s, &canvas, &cfg, label, 12.0, Face::Text(520), chip_ink, r.x, r.y + r.h / 2.0, r.w, pango::Alignment::Center);
+                draw::text(s, &canvas, cfg, label, 12.0, Face::Text(520), chip_ink, r.x, r.y + r.h / 2.0, r.w, pango::Alignment::Center);
             });
         }
     }
 
     fn draw_lines(&mut self, s: &gtk::Snapshot, pal: &Palette, now: i64, height: f64) {
-        let cfg = self.app.cfg.clone();
+        let app = self.app.clone();
+        let cfg = &app.cfg;
         let canvas = self.canvas.clone();
         let mut top = self.layout.top;
         let bottom = PANEL_TOP + height;
@@ -1994,8 +2023,7 @@ impl State {
             match self.lines[li] {
                 Line::Palette(c) => self.draw_card(s, pal, top, c, covered(top, h)),
                 Line::Head(ref title) => {
-                    let title = title.clone();
-                    draw::text(s, &canvas, &cfg, &title, 12.5, Face::Text(560), pal.ink_meta, PAD + INSET + 14.0, top + HEAD / 2.0 + 3.0, WIDTH - 60.0, pango::Alignment::Left);
+                    draw::text(s, &canvas, cfg, title, 12.5, Face::Text(560), pal.ink_meta, PAD + INSET + 14.0, top + HEAD / 2.0 + 3.0, WIDTH - 60.0, pango::Alignment::Left);
                 }
                 Line::Item(i) => {
                     let lit = covered(top, ROW);
@@ -2004,16 +2032,14 @@ impl State {
                     let title_ink = pal.on_accent.mix(pal.ink_main, lit);
                     let detail_ink = pal.on_accent.mix(pal.accent, 0.72).mix(pal.ink_meta, lit);
                     let symbol_ink = pal.on_accent.mix(pal.ink_sec, lit);
-                    let (title, detail) = (self.items[i].title.clone(), self.items[i].detail.clone());
                     let icon = match &self.items[i].look {
                         Look::Glyph(g) => {
-                            let g = g.clone();
-                            draw::text(s, &canvas, &cfg, &g, 22.0, Face::Text(400), title_ink, PAD + INSET + 8.0, mid, 36.0, pango::Alignment::Center);
+                            draw::text(s, &canvas, cfg, g, 22.0, Face::Text(400), title_ink, PAD + INSET + 8.0, mid, 36.0, pango::Alignment::Center);
                             None
                         }
                         Look::Icon(icon) => Some(icon.clone()),
                         Look::Symbol(name) => {
-                            draw::icon(s, &canvas, &cfg, name, 22.0, false, symbol_ink, PAD + INSET + 26.0, mid);
+                            draw::icon(s, &canvas, cfg, name, 22.0, false, symbol_ink, PAD + INSET + 26.0, mid);
                             None
                         }
                         Look::Swatch(c) => {
@@ -2046,18 +2072,19 @@ impl State {
                             s.restore();
                         }
                     }
+                    let (title, detail) = (&self.items[i].title, &self.items[i].detail);
                     let detail_right = PAD + WIDTH - INSET - 16.0;
                     let detail_slot = 220.0;
                     let mut detail_w = detail_slot;
                     if let Act::App { package: Some(package), .. } = self.items[i].act {
                         let gap = if detail.is_empty() { 0.0 } else { 6.0 };
                         detail_w -= 14.0 + gap;
-                        let width = draw::width(&canvas, &cfg, &detail, 13.0, Face::Text(420)).min(detail_w);
+                        let width = draw::width(&canvas, cfg, detail, 13.0, Face::Text(420)).min(detail_w);
                         package_glyph(s, package, detail_right - width - gap, mid, detail_ink);
                     }
                     let x = PAD + INSET + 52.0;
-                    draw::text(s, &canvas, &cfg, &title, 15.0, Face::Text(if on { 560 } else { 480 }), title_ink, x, mid, WIDTH - 2.0 * INSET - 52.0 - 20.0 - detail_slot, pango::Alignment::Left);
-                    draw::text(s, &canvas, &cfg, &detail, 13.0, Face::Text(420), detail_ink, detail_right - detail_w, mid, detail_w, pango::Alignment::Right);
+                    draw::text(s, &canvas, cfg, title, 15.0, Face::Text(if on { 560 } else { 480 }), title_ink, x, mid, WIDTH - 2.0 * INSET - 52.0 - 20.0 - detail_slot, pango::Alignment::Left);
+                    draw::text(s, &canvas, cfg, detail, 13.0, Face::Text(420), detail_ink, detail_right - detail_w, mid, detail_w, pango::Alignment::Right);
                 }
             }
             top += h;
@@ -2168,6 +2195,29 @@ mod tests {
             { "title": "Icon size", "place": "Dock", "words": "", "icon": "apps", "link": "dock/icon-size/dock", "page": false },
             { "title": "Dock", "place": "Dock", "words": "", "icon": "dock_to_bottom", "link": "dock", "page": true }
         ])).unwrap()
+    }
+
+    #[test]
+    fn settings_are_read_once_until_replaced_or_removed() {
+        let dir = std::env::temp_dir().join(format!("digit-index-{}", gtk::glib::uuid_string_random()));
+        let path = dir.join("settings-index.json");
+        let mut index = super::SettingsIndex::default();
+        assert!(!index.read(&path));
+        let data = r#"[{"title":"Dock","place":"Dock","words":"icons","icon":"apps","link":"dock","page":true}]"#;
+        kit::atomic::write(&path, data).unwrap();
+        assert!(index.read(&path));
+        assert_eq!(find_settings(&index.rows, "icon", 1).len(), 1);
+        assert!(!index.read(&path));
+        assert!(index.rows[0].keys.get().is_some());
+        kit::atomic::write(&path, "{").unwrap();
+        assert!(!index.read(&path));
+        assert_eq!(index.rows[0].title, "Dock");
+        kit::atomic::write(&path, data.replace("Dock", "Time")).unwrap();
+        assert!(index.read(&path));
+        assert_eq!(index.rows[0].title, "Time");
+        std::fs::remove_dir_all(dir).unwrap();
+        assert!(index.read(&path));
+        assert!(index.rows.is_empty());
     }
 
     #[test]
