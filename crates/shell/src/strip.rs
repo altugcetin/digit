@@ -515,10 +515,9 @@ impl Strip {
         s.push_rounded_clip(&body);
         s.push_opacity(show);
         let halo = if kit::effects::reduced() { 0.0 } else { clear * (1.0 - t) };
-        if halo > 0.02 {
-            let c = if dark > 0.5 { white.alpha(0.30 * halo) } else { kit::palette::Rgb::new(0.0, 0.0, 0.0).alpha(0.42 * halo) };
-            s.push_shadow(&[gtk::gsk::Shadow::new(c.rgba(), 0.0, 0.5, 5.0)]);
-        }
+        let bar = s;
+        let marks = gtk::Snapshot::new();
+        let s = &marks;
         let cfg = &app.cfg;
         let held = imp.held.get();
         // Every pill keeps the same space from the bar's edges, above, below and at the sides,
@@ -695,11 +694,15 @@ impl Strip {
                 zones.push((zone, (r, 0.0, 30.0, reach)));
             }
         }
-        if halo > 0.02 {
-            s.pop();
+        if let Some(marks) = marks.to_node() {
+            if halo > 0.02 {
+                let c = if dark > 0.5 { white.alpha(0.46 * halo) } else { kit::palette::Rgb::new(0.0, 0.0, 0.0).alpha(0.64 * halo) };
+                draw::halo(bar, &marks, c);
+            }
+            bar.append_node(&marks);
         }
-        s.pop();
-        s.pop();
+        bar.pop();
+        bar.pop();
         if show > 0.5 {
             *imp.zones.borrow_mut() = zones;
         } else {

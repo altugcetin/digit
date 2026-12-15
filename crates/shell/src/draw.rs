@@ -362,6 +362,14 @@ pub fn fill(s: &gtk::Snapshot, shape: &gsk::RoundedRect, color: Rgb) {
     s.pop();
 }
 
+pub fn halo(s: &gtk::Snapshot, node: &gsk::RenderNode, color: Rgb) {
+    let area = node.bounds().inset_r(-8.0, -8.0);
+    let aside = area.width();
+    let hidden = gsk::TransformNode::new(node, Some(&gsk::Transform::new().translate(&graphene::Point::new(-aside, 0.0))));
+    let shadow = gsk::ShadowNode::new(&hidden, &[gsk::Shadow::new(color.rgba(), aside, 0.5, 5.0)]);
+    shadow.draw(&s.append_cairo(&area));
+}
+
 pub fn app_icon(apps: &crate::apps::Apps, app_id: &str, px: i32, scale: i32) -> Option<gdk::Paintable> {
     let display = gdk::Display::default()?;
     let theme = gtk::IconTheme::for_display(&display);
