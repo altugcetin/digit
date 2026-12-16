@@ -23,6 +23,7 @@ const NETS: usize = 8;
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub(super) enum D {
     Expand(Tile),
+    Mode(usize, i64),
     Visible,
     Scan,
     WifiScan,
@@ -47,6 +48,7 @@ pub(super) struct Pass {
 
 #[derive(Clone, Copy)]
 enum Item {
+    Mode(usize),
     BtNote,
     Device(usize),
     Nearby,
@@ -63,7 +65,7 @@ enum Item {
 fn height(i: Item) -> f64 {
     match i {
         Item::BtNote | Item::WifiNote | Item::Searching | Item::Looking => NOTE,
-        Item::Device(_) | Item::Net(_) | Item::Current => ROW,
+        Item::Mode(_) | Item::Device(_) | Item::Net(_) | Item::Current => ROW,
         Item::Info(_) => INFO,
         Item::Nearby => SUB,
         Item::Field => FIELD,
@@ -87,7 +89,9 @@ impl State {
 
     fn items(&self, t: Tile) -> Vec<Item> {
         let mut v = Vec::new();
-        if t == Tile::Bluetooth {
+        if t == Tile::Modes {
+            v.extend((0..self.app.prefs.borrow().modes.profiles.len()).map(Item::Mode));
+        } else if t == Tile::Bluetooth {
             match self.bt.chosen() {
                 None => v.push(Item::BtNote),
                 Some(a) => {
@@ -200,6 +204,22 @@ impl State {
         let (canvas, cfg) = (&self.canvas, &self.app.cfg);
         let mid = y + h / 2.0;
         match item {
+            Item::Mode(i) => {
+                let modes = &self.app.prefs.borrow().modes;
+                let Some(mode) = modes.profiles.get(i) else { return };
+                let on = modes.current() == Some(mode);
+                let key = Hit::Detail(D::Mode(i, 0));
+                let lit = self.feel.on(key, on, now);
+                let bg = pal.tile(0.07 + self.feel.glow(key, now) * 0.07);
+                let ink = pal.on_accent.mix(pal.ink_main, lit);
+                fill(s, &rounded(x, y + 2.0, w - 98.0, h - 4.0, 14.0 * self.app.round()), pal.accent.mix(bg, lit));
+                let color = kit::palette::Rgb::hex(&mode.color).unwrap_or(pal.accent);
+                draw::icon(s, canvas, cfg, mode.glyph(), 20.0, on, pal.on_accent.mix(color, lit), x + 22.0, mid);
+                draw::text(s, canvas, cfg, &mode.name, 14.0, Face::Text(560), ink, x + 42.0, mid, w - 150.0, pango::Alignment::Left);
+                hits.push((D::Mode(i, 0), x, y, w - 98.0, h));
+                self.pill(s, pal, x + w - 48.0, mid, "1h", false, D::Mode(i, 3600), now, hits);
+                self.pill(s, pal, x + w, mid, "2h", false, D::Mode(i, 7200), now, hits);
+            }
             Item::BtNote => {
                 let text = match self.bt.chosen() {
                     None => "No Bluetooth adapter".to_string(),
@@ -388,6 +408,9 @@ impl State {
                         gx += step;
                         self.small(s, pal, gx, fm, "bluetooth_searching", a.discovering.then_some(pal.accent), D::Scan, now, hits);
                     }
+                } else if t == Tile::Modes {
+                    draw::text(s, canvas, cfg, "Mode settings", 13.0, Face::Text(500), pal.ink_main, gx + 24.0, fm, w - 50.0, pango::Alignment::Left);
+                    hits.push((D::More, x, y, w, h));
                 } else if self.wifi.enabled && self.wifi.device.is_some() {
                     gx += step;
                     self.small(s, pal, gx, fm, "sync", None, D::WifiScan, now, hits);
@@ -418,10 +441,11 @@ impl Control {
         };
         if opening {
             self.resize_with(motion::PANEL_OPEN_MS, motion::SETTLE);
-            self.watch(t);
+            if t != Tile::Modes { self.watch(t); }
             match t {
                 Tile::Bluetooth => crate::bluetooth::agent(&self.0.borrow().app),
-                _ => self.wifi_scan(),
+                Tile::Network => self.wifi_scan(),
+                _ => {},
             }
         } else {
             self.resize_with(motion::PANEL_CLOSE_MS, motion::LEAVE);
@@ -509,6 +533,18 @@ impl Control {
         let adapter = self.0.borrow().bt.chosen().cloned();
         match d {
             D::Expand(t) => self.expand(t),
+            D::Mode(i, seconds) => {
+                let app = self.0.borrow().app.clone();
+                let Some(mode) = app.prefs.borrow().modes.profiles.get(i).cloned() else { return };
+                let result = kit::modes::edit(|m| {
+                    if seconds == 0 {
+                        m.toggle(Some(&mode.name))
+                    } else {
+                        m.select(Some(&mode.name), Some(kit::modes::now() + seconds))
+                    }
+                });
+                if let Err(e) = result { self.note(e); }
+            }
             D::Visible => {
                 let Some(a) = adapter else { return };
                 self.run("Bluetooth", async move |c| bluez::set_adapter(&c, &a.path, "Discoverable", !a.discoverable).await);
@@ -617,7 +653,7 @@ impl Control {
                     let s = self.0.borrow();
                     (s.app.clone(), s.expand)
                 };
-                crate::config::settings(if t == Some(Tile::Bluetooth) { "bluetooth" } else { "wifi" }, &app.cfg);
+                crate::config::settings(match t { Some(Tile::Modes) => "modes", Some(Tile::Bluetooth) => "bluetooth", _ => "wifi" }, &app.cfg);
                 self.close();
             }
         }

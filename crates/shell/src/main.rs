@@ -52,6 +52,7 @@ mod lock;
 mod media;
 mod menus;
 mod metrics;
+mod modes;
 mod network;
 mod night;
 mod notch;
@@ -184,6 +185,8 @@ fn run() {
             app.wallpapers.set(path);
         }
     }
+    modes::apply(&app, None, &app.prefs.borrow().modes);
+    modes::watch(&app);
     place(&app);
     let (scheme, image) = (app.cfg.scheme.clone(), app.wallpapers.theme_image());
     glib::spawn_future_local(async move {
@@ -355,6 +358,7 @@ fn reshape(app: &Rc<App>, output: &str) {
 }
 
 fn place(app: &Rc<App>) {
+    modes::changed();
     let monitors = kit::screens::all();
     for m in &monitors {
         watch_monitor(app, m);

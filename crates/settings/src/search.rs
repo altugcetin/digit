@@ -21,6 +21,7 @@ thread_local! {
 /// Words for pages whose rows depend on hardware or the network, so they aren't indexed.
 fn page_words(page: &str) -> &'static str {
     match page {
+        "modes" => "focus timer pomodoro work personal gaming do not disturb dnd keep awake wallpaper accent profiles privacy automation schedule battery wifi workspace favorites",
         "wifi" => "wireless wlan network internet hotspot password ssid",
         "bluetooth" => "pair pairing headphones headset mouse controller",
         "displays" => "monitor screen resolution refresh rate hz scale rotation arrange",

@@ -194,7 +194,7 @@ fn pick(seen: &Seen) -> Link {
 }
 
 /// What the computer is connected through now; `None` when NetworkManager isn't running.
-pub async fn link(conn: &zbus::Connection) -> Option<Link> {
+pub async fn connection(conn: &zbus::Connection) -> Option<(Link, String)> {
     let root = proxy(conn, ROOT, NM).await.ok()?;
     let state = root.get_property::<u32>("State").await.ok()?;
     let mut seen = Seen { state, wifi_on: root.get_property::<bool>("WirelessEnabled").await.unwrap_or(false), devices: Vec::new(), primary: String::new() };
@@ -215,9 +215,7 @@ pub async fn link(conn: &zbus::Connection) -> Option<Link> {
         seen.primary = active.get_property::<String>("Type").await.unwrap_or_default();
     }
     let link = pick(&seen);
-    if link != Link::Wifi(0) {
-        return Some(link);
-    }
+    let mut ssid = String::new();
     let mut strength = 0;
     if let Some(dev) = wifi_device
         && let Ok(wl) = proxy(conn, &dev, "org.freedesktop.NetworkManager.Device.Wireless").await
@@ -226,8 +224,9 @@ pub async fn link(conn: &zbus::Connection) -> Option<Link> {
         && let Ok(p) = proxy(conn, ap.as_str(), "org.freedesktop.NetworkManager.AccessPoint").await
     {
         strength = p.get_property::<u8>("Strength").await.unwrap_or(0);
+        ssid = ssid_text(&p.get_property::<Vec<u8>>("Ssid").await.unwrap_or_default());
     }
-    Some(Link::Wifi(strength))
+    Some((if link == Link::Wifi(0) { Link::Wifi(strength) } else { link }, ssid))
 }
 
 async fn proxy(conn: &zbus::Connection, path: &str, iface: &'static str) -> Result<zbus::Proxy<'static>, String> {

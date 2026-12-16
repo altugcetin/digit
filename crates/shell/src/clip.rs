@@ -5,6 +5,7 @@ use std::collections::{HashMap, VecDeque};
 use std::io::Read;
 use std::os::fd::{AsFd, AsRawFd, OwnedFd};
 use std::rc::Rc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 use wayland_client::backend::ObjectId;
 use wayland_client::protocol::{wl_registry, wl_seat};
@@ -54,11 +55,30 @@ thread_local! {
     static NEXT: Cell<u64> = const { Cell::new(1) };
 }
 
+// The GTK thread changes the generation at each privacy transition. The Wayland
+// reader can skip private offers and GTK can reject reads still in flight.
+static GENERATION: AtomicUsize = AtomicUsize::new(0);
+
+fn capture_generation() -> Option<usize> {
+    let generation = GENERATION.load(Ordering::Relaxed);
+    generation.is_multiple_of(2).then_some(generation)
+}
+
+pub fn paused() -> bool { capture_generation().is_none() }
+
+pub fn privacy(hidden: bool) {
+    if hidden != paused() {
+        GENERATION.fetch_add(1, Ordering::Relaxed);
+    }
+}
+
 pub fn history() -> Vec<Rc<Clip>> {
+    if paused() { return Vec::new(); }
     HISTORY.with(|h| h.borrow().iter().cloned().collect())
 }
 
 pub fn clear() {
+    if paused() { return; }
     HISTORY.with(|h| h.borrow_mut().clear());
 }
 
@@ -116,7 +136,7 @@ fn push(data: Data) {
 }
 
 pub fn start(app: &Rc<App>) {
-    let (tx, rx) = async_channel::bounded::<Data>(16);
+    let (tx, rx) = async_channel::bounded(16);
     let spawned = std::thread::Builder::new().name("digit-clip".into()).spawn(move || {
         let mut delay = 2u64;
         loop {
@@ -137,7 +157,8 @@ pub fn start(app: &Rc<App>) {
     }
     let weak = Rc::downgrade(app);
     glib::spawn_future_local(async move {
-        while let Ok(data) = rx.recv().await {
+        while let Ok((generation, data)) = rx.recv().await {
+            if capture_generation() != Some(generation) { continue; }
             push(data);
             if let Some(app) = weak.upgrade() {
                 crate::launcher::clips_changed(&app);
@@ -208,7 +229,7 @@ impl Dispatch<offer::ExtDataControlOfferV1, ()> for Watch {
     }
 }
 
-fn watch(tx: &async_channel::Sender<Data>) -> Result<(), String> {
+fn watch(tx: &async_channel::Sender<(usize, Data)>) -> Result<(), String> {
     let conn = Connection::connect_to_env().map_err(|e| e.to_string())?;
     let mut queue = conn.new_event_queue();
     let qh = queue.handle();
@@ -225,11 +246,11 @@ fn watch(tx: &async_channel::Sender<Data>) -> Result<(), String> {
         }
         if let Some(o) = w.pending.take() {
             let mimes = w.mimes.remove(&o.id()).unwrap_or_default();
-            if let Some(data) = take(&conn, &o, &mimes) {
-                if tx.send_blocking(data).is_err() {
-                    o.destroy();
-                    return Ok(());
-                }
+            if let Some(generation) = capture_generation()
+                && let Some(data) = take(&conn, &o, &mimes)
+                && tx.send_blocking((generation, data)).is_err() {
+                o.destroy();
+                return Ok(());
             }
             o.destroy();
             let _ = conn.flush();
@@ -305,6 +326,21 @@ fn slurp(fd: OwnedFd, limit: usize) -> Option<Vec<u8>> {
 mod preview_tests {
     use super::*;
     use gtk::prelude::*;
+
+    #[test]
+    fn privacy_stops_clipboard_reads_and_invalidates_in_flight_offers() {
+        push(Data::Text("before".into()));
+        let before = capture_generation().unwrap();
+        privacy(true);
+        let blocked = std::thread::spawn(capture_generation).join().unwrap();
+        let hidden = history().is_empty();
+        clear();
+        privacy(false);
+        assert!(hidden && blocked.is_none());
+        assert_eq!(history().len(), 1);
+        clear();
+        assert_ne!(capture_generation().unwrap(), before);
+    }
 
     #[test]
     fn history_evicts_oldest_by_bytes() {

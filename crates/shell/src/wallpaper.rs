@@ -607,6 +607,7 @@ impl DecodeQueue {
 pub struct Wallpapers {
     screens: RefCell<Vec<Rc<Screen>>>,
     shown: RefCell<String>,
+    mode: RefCell<Option<String>>,
     prefs: RefCell<toml::Table>,
     previews: RefCell<HashMap<String, String>>,
     loading: Cell<u64>,
@@ -695,7 +696,22 @@ impl Wallpapers {
         self.monitors().iter().find(|m| m.output == output).map(Monitor::pixels)
     }
 
-    pub fn is_empty(&self) -> bool { self.shown.borrow().is_empty() }
+    pub fn is_empty(&self) -> bool { self.mode.borrow().is_none() && self.shown.borrow().is_empty() }
+
+    pub fn mode_image(self: &Rc<Self>, path: Option<String>) -> bool {
+        let path = path.filter(|p| std::path::Path::new(p).is_file());
+        if *self.mode.borrow() == path { return false; }
+        *self.mode.borrow_mut() = path;
+        self.previews.borrow_mut().clear();
+        self.load(Some(420));
+        if self.is_empty() {
+            for screen in self.screens() {
+                screen.canvas.imp().scene.replace(Scene::default());
+                screen.canvas.queue_draw();
+            }
+        }
+        true
+    }
 
     pub fn when_ready(&self, f: impl FnOnce() + 'static) { *self.ready.borrow_mut() = Some(Box::new(f)); }
 
@@ -740,6 +756,7 @@ impl Wallpapers {
     }
 
     pub fn theme_image(&self) -> Option<String> {
+        if let Some(path) = self.mode.borrow().clone() { return Some(path); }
         let global = self.shown();
         let prefs = self.prefs.borrow();
         let path = theme_source(Layout::read(&prefs), &prefs, &self.monitors(), &global).to_string();
@@ -841,7 +858,7 @@ impl Wallpapers {
         let mut requests = Vec::new();
         for (monitor, region) in monitors.iter().zip(regions) {
             let path = if layout == Layout::Span { previews.values().next() } else { previews.get(&monitor.output) };
-            let path = path.cloned().unwrap_or_else(|| image_for(layout, &prefs, &monitor.output, &global).to_string());
+            let path = path.cloned().or_else(|| self.mode.borrow().clone()).unwrap_or_else(|| image_for(layout, &prefs, &monitor.output, &global).to_string());
             let focus = kit::wallfocus::read(&prefs, if layout == Layout::Span { kit::wallfocus::SPAN } else { &monitor.output });
             requests.push(Render { output: monitor.output.clone(), path, size: if layout == Layout::Span { span_size } else { monitor.pixels() }, view: region, focus });
         }

@@ -12,6 +12,7 @@ pub enum Dock {
 #[derive(Deserialize, Serialize, Clone, Debug)]
 #[serde(default)]
 pub struct Config {
+    pub modes: kit::modes::Modes,
     pub dock: Dock,
     /// The compositor gaps Settings writes, read so the island keeps a minimum space above windows.
     pub hypr_gaps_in: f64,
@@ -177,6 +178,7 @@ fn screen_radius(c: &Config) -> f64 {
 impl Default for Config {
     fn default() -> Self {
         Self {
+            modes: Default::default(),
             dock: Dock::Screen,
             hypr_gaps_in: 4.0,
             hypr_gaps_out: 8.0,
@@ -323,6 +325,7 @@ pub struct DockPrefs {
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Prefs {
+    pub modes: kit::modes::Modes,
     pub dock: DockPrefs,
     pub surface: String,
     pub hover: bool,
@@ -451,7 +454,13 @@ impl From<&Config> for Prefs {
             icons: c.dock_icons.clone(),
             apps: c.dock_apps,
         };
+        let mut modes = c.modes.clone();
+        // Discard an expired activation even if its cleanup write failed or the shell was stopped.
+        if modes.current().is_none() { modes.clear(); }
+        let desktop_icons = c.desktop_icons && !modes.private();
+        let ui_accent = modes.accent(&c.ui_accent).to_owned();
         Self {
+            modes,
             dock,
             surface: c.surface.clone(),
             hover: c.hover,
@@ -486,7 +495,7 @@ impl From<&Config> for Prefs {
             weather_city: c.weather_city.clone(),
             weather_unit: c.weather_unit.clone(),
             desktop_widget: c.desktop_widget.clone(),
-            desktop_icons: c.desktop_icons,
+            desktop_icons,
             desktop_battery: c.desktop_battery.clone(),
             apps_hidden: c.apps_hidden.clone(),
             apps_shown: c.apps_shown.clone(),
@@ -534,7 +543,7 @@ impl From<&Config> for Prefs {
             smooth_caret: c.smooth_caret,
             ui_round: c.ui_round,
             ui_surface: c.ui_surface.clone(),
-            ui_accent: c.ui_accent.clone(),
+            ui_accent,
             notch_round_follow: c.notch_round_follow,
             notch_round: c.notch_round,
             notch_close: c.notch_close.clone(),
@@ -705,6 +714,19 @@ pub fn load() -> Config {
 #[cfg(test)]
 mod persistence_tests {
     use super::*;
+
+    #[test]
+    fn mode_overrides_expire_without_replacing_the_saved_accent() {
+        let mut config: Config = toml::from_str("ui_accent = '#ff6b6b'").unwrap();
+        config.modes.profiles[0].accent = Some("#4fb3ff".into());
+        config.modes.select(Some("work"), None).unwrap();
+        assert_eq!(Prefs::from(&config).ui_accent, "#4fb3ff");
+        config.modes.until = Some(kit::modes::now() - 1);
+        let restored = Prefs::from(&config);
+        assert_eq!(restored.ui_accent, "#ff6b6b");
+        assert!(restored.modes.current_raw().is_none());
+        assert_eq!(restored.modes.last.as_deref(), Some("Work"));
+    }
 
     #[test]
     fn dock_drag_to_open_is_off_until_turned_on() {

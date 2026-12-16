@@ -56,6 +56,10 @@ pub(crate) fn save_many(values: &[(&str, toml::Value)]) -> bool {
 
 pub(crate) fn accent(card: &gtk::Box, t: &toml::Table) {
     let current = prefs::get_str(t, "ui_accent", "wallpaper");
+    accent_tiles(card, &current, false, |value| save("ui_accent", toml::Value::String(value.into())));
+}
+
+pub(crate) fn accent_tiles(card: &gtk::Box, current: &str, inherit: bool, pick: impl Fn(&str) -> bool + 'static) {
     // "From the wallpaper" previews the color the wallpaper gives right now.
     let wall = kit::theme::load().map(|th| th.hex("primary")).filter(|h| h.starts_with('#')).unwrap_or_else(|| "#d0bcff".into());
     let block = gtk::Box::new(gtk::Orientation::Vertical, 0);
@@ -71,8 +75,13 @@ pub(crate) fn accent(card: &gtk::Box, t: &toml::Table) {
     flow.set_row_spacing(8);
     let mut buttons = Vec::new();
     let mut selected = None;
-    for (value, name) in kit::style::ACCENTS {
-        let hex = if value == "wallpaper" { wall.clone() } else { value.to_string() };
+    let mut entries = Vec::new();
+    if inherit { entries.push(("", "Default")); }
+    entries.extend(kit::style::ACCENTS);
+    let base = prefs::get_str(&prefs::read(), "ui_accent", "wallpaper");
+    for &(value, name) in &entries {
+        let color = if value.is_empty() { &base } else { value };
+        let hex = if color == "wallpaper" { wall.clone() } else { color.to_string() };
         let b = gtk::ToggleButton::new();
         b.add_css_class("corner");
         let col = gtk::Box::new(gtk::Orientation::Vertical, 6);
@@ -94,7 +103,7 @@ pub(crate) fn accent(card: &gtk::Box, t: &toml::Table) {
         flow.insert(&b, -1);
         buttons.push(b);
     }
-    ui::select_buttons(&buttons, selected, |i| save("ui_accent", toml::Value::String(kit::style::ACCENTS[i].0.into())));
+    ui::select_buttons(&buttons, selected, move |i| pick(entries[i].0));
     block.append(&flow);
     card.append(&block);
 }

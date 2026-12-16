@@ -40,6 +40,7 @@ enum Tile {
     Night,
     Keyboard,
     Power,
+    Modes,
 }
 
 pub(crate) fn ring(s: &gtk::Snapshot, cx: f64, cy: f64, r: f64, frac: f64, width: f32, track: Rgb, tint: Rgb) {
@@ -484,7 +485,7 @@ impl Control {
             let Some(s) = weak.upgrade() else { return };
             let me = Control(s);
             match me.hit(x, y) {
-                Some(Hit::Tile(t @ (Tile::Network | Tile::Bluetooth))) | Some(Hit::Detail(detail::D::Expand(t))) => me.expand(t),
+                Some(Hit::Tile(t @ (Tile::Network | Tile::Bluetooth | Tile::Modes))) | Some(Hit::Detail(detail::D::Expand(t))) => me.expand(t),
                 _ => {}
             }
         });
@@ -579,6 +580,11 @@ impl Control {
             s.feel.hover(&keys, glib::monotonic_time());
         }
         self.kick();
+    }
+
+    pub fn timer_changed(&self) {
+        let state = self.0.borrow();
+        if state.open { state.canvas.queue_draw(); }
     }
 
     pub fn changed(&self) {
@@ -812,7 +818,8 @@ impl Control {
         let now = glib::monotonic_time();
         // First, as rows that are swept away keep their room for a while.
         let app = s.app.clone();
-        s.notes.sync(&app.history.borrow(), now);
+        if app.prefs.borrow().modes.private() { s.notes.reset(); }
+        else { s.notes.sync(&app.history.borrow(), now); }
         let target = s.content().min(s.max_h);
         if s.height.target() < 1.0 {
             s.height.set(target);
@@ -847,6 +854,13 @@ impl Control {
     fn click(&self, x: f64, y: f64) {
         let app = self.0.borrow().app.clone();
         match self.hit(x, y) {
+            Some(Hit::Tile(Tile::Modes)) => {
+                if app.prefs.borrow().modes.last.is_none() && app.prefs.borrow().modes.active.is_none() {
+                    self.expand(Tile::Modes);
+                } else if let Err(text) = kit::modes::edit(|m| m.toggle(None)) {
+                    app.request(crate::app::Peek::Note { text });
+                }
+            }
             Some(Hit::Tile(Tile::Quiet)) => {
                 app.set_dnd(!app.dnd.get());
                 app.request(crate::app::Peek::Mode { icon: "bedtime", label: "Do not disturb", on: app.dnd.get() });
@@ -975,6 +989,22 @@ impl Control {
     }
 }
 
+fn tile_order(bluetooth: bool, awake: bool, keyboard: bool, power: bool) -> Vec<Tile> {
+    let mut tiles = vec![Tile::Network];
+    if bluetooth { tiles.push(Tile::Bluetooth); }
+    tiles.push(Tile::Quiet);
+    if awake { tiles.push(Tile::Awake); }
+    tiles.push(Tile::Night);
+    if keyboard { tiles.push(Tile::Keyboard); }
+    if power { tiles.push(Tile::Power); }
+    tiles.push(Tile::Modes);
+    tiles
+}
+
+fn detail_row(tiles: &[Tile], expanded: Option<Tile>) -> usize {
+    tiles.iter().position(|&tile| Some(tile) == expanded).unwrap_or(0) / 2
+}
+
 // Keep HEAD's height budget even for bottom corners, which have no top margin.
 fn max_height(screen_h: f64) -> f64 {
     (screen_h - 38.0 - 2.0 * FILLET - 12.0).min(820.0)
@@ -1076,28 +1106,13 @@ impl State {
     }
 
     fn tiles(&self) -> Vec<Tile> {
-        let mut t = vec![Tile::Network];
-        if !self.bt.adapters.is_empty() {
-            t.push(Tile::Bluetooth);
-        }
-        t.push(Tile::Quiet);
-        if self.app.awake.borrow().is_some() {
-            t.push(Tile::Awake);
-        }
-        t.push(Tile::Night);
-        if self.kbd.is_some() {
-            t.push(Tile::Keyboard);
-        }
-        if self.app.power.borrow().modes().is_some() {
-            t.push(Tile::Power);
-        }
-        t
+        tile_order(!self.bt.adapters.is_empty(), self.app.awake.borrow().is_some(), self.kbd.is_some(), self.app.power.borrow().modes().is_some())
     }
 
     fn content(&self) -> f64 {
         let rows = self.tiles().len().div_ceil(2) as f64;
         let tiles = rows * TILE_H + (rows - 1.0).max(0.0) * TILE_GAP;
-        let n = self.app.history.borrow().len();
+        let n = if self.app.prefs.borrow().modes.private() { 0 } else { self.app.history.borrow().len() };
         let list = if n == 0 { EMPTY } else { n as f64 * ROW }.max(self.notes.held());
         let detail = self.expand.map(|t| self.detail_height(t) * self.reveal.target()).unwrap_or(0.0);
         let cells = crate::batteries::list(&self.app).len();
@@ -1172,6 +1187,16 @@ impl State {
                 let state = if !on { "Off".into() } else if connected.is_empty() { "On".into() } else { connected.join(", ") };
                 (if on { "bluetooth" } else { "bluetooth_disabled" }, "Bluetooth".into(), state, on)
             }
+            Tile::Modes => {
+                let modes = &self.app.prefs.borrow().modes;
+                if let Some(mode) = modes.current() {
+                    let state = crate::modes::timer(modes).unwrap_or_else(|| modes.until.and_then(|t| glib::DateTime::from_unix_local(t).ok())
+                        .and_then(|t| t.format("Until %H:%M").ok()).map_or_else(|| if modes.automatic { "Automatic".into() } else { "On".into() }, |s| s.to_string()));
+                    (mode.glyph(), mode.name.clone(), state, true)
+                } else {
+                    ("tune", "Modes".into(), "Off".into(), false)
+                }
+            }
             Tile::Quiet => {
                 let on = self.app.dnd.get();
                 ("bedtime", "Do not disturb".into(), if on { "On".into() } else { "Off".into() }, on)
@@ -1224,8 +1249,11 @@ impl State {
         let app = self.app.clone();
         let cfg = &app.cfg;
         let canvas = self.canvas.clone();
-        let history = app.history.borrow();
-        self.notes.sync(&history, now);
+        let hidden = app.prefs.borrow().modes.private();
+        let notices = app.history.borrow();
+        let history = if hidden { &[][..] } else { notices.as_slice() };
+        if hidden { self.notes.reset(); }
+        self.notes.sync(history, now);
         let h = self.height.value(now).max(1.0);
         let placed = self.placement(now);
         let shift = placed.y - self.placement_at(1.0, h).y;
@@ -1277,19 +1305,20 @@ impl State {
         }
         let tiles = self.tiles();
         let tile_w = (inner - TILE_GAP) / 2.0;
+        let row = detail_row(&tiles, self.expand);
         let opened = match self.expand {
-            Some(t) => self.draw_detail(s, now, t, x0, y + TILE_H, inner, shift, &mut hits),
+            Some(t) => self.draw_detail(s, now, t, x0, y + TILE_H + row as f64 * (TILE_H + TILE_GAP), inner, shift, &mut hits),
             None => 0.0,
         };
         for (i, tile) in tiles.iter().enumerate() {
             let tx = x0 + (i % 2) as f64 * (tile_w + TILE_GAP);
-            let ty = y + (i / 2) as f64 * (TILE_H + TILE_GAP) + if i >= 2 { opened } else { 0.0 };
+            let ty = y + (i / 2) as f64 * (TILE_H + TILE_GAP) + if i / 2 > row { opened } else { 0.0 };
             let (icon, title, state, on) = self.tile_look(*tile);
             let key = Hit::Tile(*tile);
             let lit = self.feel.on(key, on, now);
             let base = pal.tile(0.06 + 0.05 * self.feel.glow(key, now));
             let (ink, sub) = (pal.on_accent.mix(pal.ink_main, lit), pal.on_accent.mix(pal.accent, 0.72).mix(pal.ink_meta, lit));
-            let more = matches!(tile, Tile::Network | Tile::Bluetooth);
+            let more = matches!(tile, Tile::Network | Tile::Bluetooth | Tile::Modes);
             let text_w = tile_w - 62.0 - if more { 22.0 } else { 0.0 };
             let (ix, mid) = (tx + 30.0, ty + TILE_H / 2.0);
             feel::scaled(s, self.feel.scale(key, feel::TILE, now), tx + tile_w / 2.0, mid, || {
@@ -1405,10 +1434,10 @@ impl State {
         y += HEAD;
         let none = if history.is_empty() { 1.0 - self.notes.leaving(now) } else { 0.0 };
         if none > 0.01 {
-            draw::text(s, &canvas, cfg, "No notifications", 13.5, Face::Text(420), faint(pal.ink_faint, none), x0, y + EMPTY / 2.0, inner, pango::Alignment::Center);
+            draw::text(s, &canvas, cfg, if hidden { "Notifications hidden" } else { "No notifications" }, 13.5, Face::Text(420), faint(pal.ink_faint, none), x0, y + EMPTY / 2.0, inner, pango::Alignment::Center);
         }
         let aside = if self.corner.is_left() { -1.0 } else { 1.0 };
-        for row in self.notes.rows(&history, now) {
+        for row in self.notes.rows(history, now) {
             let ry = y + row.at;
             if ry > bottom || ry + ROW < bottom - h {
                 continue;
@@ -1539,6 +1568,19 @@ glib::wrapper! {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn modes_always_unfold_below_the_last_tile_row() {
+        use Tile::*;
+        assert_eq!(tile_order(true, true, true, true), [Network, Bluetooth, Quiet, Awake, Night, Keyboard, Power, Modes]);
+        for mask in 0..16 {
+            let tiles = tile_order(mask & 1 != 0, mask & 2 != 0, mask & 4 != 0, mask & 8 != 0);
+            assert_eq!(tiles.last(), Some(&Modes));
+            assert_eq!(detail_row(&tiles, Some(Modes)), tiles.len().div_ceil(2) - 1);
+            assert_eq!(detail_row(&tiles, Some(Network)), 0);
+            if tiles.contains(&Bluetooth) { assert_eq!(detail_row(&tiles, Some(Bluetooth)), 0); }
+        }
+    }
 
     #[test]
     fn default_corner_keeps_heads_unscaled_size_and_height_limit() {

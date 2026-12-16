@@ -33,6 +33,11 @@ fn settings_controls_and_dialogs() {
         std::fs::create_dir_all(&bin).unwrap();
         std::fs::write(bin.join("digit"), "#!/bin/sh\nexit 1\n").unwrap();
         std::fs::set_permissions(bin.join("digit"), std::fs::Permissions::from_mode(0o755)).unwrap();
+        std::fs::write(bin.join("digitctl"), r#"#!/bin/sh
+[ "$*" = "mode outputs" ] || exit 1
+echo '[["usb-output","Studio headphones"]]'
+"#).unwrap();
+        std::fs::set_permissions(bin.join("digitctl"), std::fs::Permissions::from_mode(0o755)).unwrap();
         let status = std::process::Command::new(std::env::current_exe().unwrap())
             .args(["--exact", "tests::settings_controls_and_dialogs", "--nocapture"])
             .env("DIGIT_SETTINGS_UI_TEST", "1")
@@ -49,6 +54,65 @@ fn settings_controls_and_dialogs() {
         eprintln!("Skipping GTK checks without a display: {e}");
         return;
     }
+    // External preference changes must leave an unsaved mode draft intact, and Cancel must discard it.
+    let modes = crate::modes::build();
+    let click = |label: &str| {
+        let button = widgets(&modes).into_iter().filter_map(|w| w.downcast::<gtk::Button>().ok())
+            .find(|b| b.label().as_deref() == Some(label)).unwrap();
+        button.emit_clicked();
+    };
+    let original = prefs::read();
+    click("Create");
+    let draft = widgets(&modes).into_iter().find_map(|w| w.downcast::<gtk::Entry>().ok()).unwrap();
+    draft.set_text("Deep work");
+    crate::modes::refresh(&modes);
+    assert!(draft.is_ancestor(&modes));
+    assert_eq!(draft.text(), "Deep work");
+    click("Behavior");
+    click("Automation");
+    click("Appearance");
+    click("Cancel");
+    assert!(!draft.is_ancestor(&modes));
+    assert_eq!(prefs::read(), original);
+    click("Edit");
+    let sky = widgets(&modes).into_iter().filter_map(|w| w.downcast::<gtk::ToggleButton>().ok())
+        .find(|b| b.has_css_class("corner") && b.tooltip_text().as_deref() == Some("Sky")).unwrap();
+    sky.set_active(true);
+    click("Behavior");
+    let find_picker = |title: &str| {
+        let label = widgets(&modes).into_iter().filter_map(|w| w.downcast::<gtk::Label>().ok())
+            .find(|l| l.text() == title).unwrap();
+        let row = label.ancestor(gtk::Box::static_type()).unwrap().parent().unwrap();
+        widgets(&row).into_iter().find_map(|w| w.downcast::<gtk::DropDown>().ok())
+    };
+    let context = glib::MainContext::default();
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
+    while find_picker("Sound output").is_none() && std::time::Instant::now() < deadline {
+        context.iteration(false);
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    let picker = |title: &str| find_picker(title).unwrap();
+    picker("Sound output").set_selected(1);
+    let pause = picker("Break after focus");
+    assert!(!pause.is_sensitive());
+    picker("Focus timer").set_selected(2);
+    assert!(pause.is_sensitive());
+    pause.set_selected(1);
+    picker("Switch workspace").set_selected(3);
+    click("Automation");
+    let wifi = widgets(&modes).into_iter().filter_map(|w| w.downcast::<gtk::Entry>().ok())
+        .find(|e| e.placeholder_text().as_deref() == Some("Network name")).unwrap();
+    wifi.set_text("Studio");
+    assert_eq!(prefs::read(), original, "a draft must not change the live accent");
+    click("Save");
+    let saved = kit::modes::Modes::read(&prefs::read()).unwrap();
+    assert_eq!(saved.profiles[0].accent.as_deref(), Some("#4fb3ff"));
+    let work = &saved.profiles[0];
+    assert_eq!((work.focus, work.rest, work.workspace), (Some(25), 5, Some(3)));
+    assert_eq!(work.triggers.wifi, "Studio");
+    assert_eq!(work.output.as_deref(), Some("usb-output"));
+    assert_eq!(prefs::read().get("ui_accent"), original.get("ui_accent"));
+
     // The shell asks for a widget's settings by the name they go under ("battery").
     for name in kit::deskwidget::WIDGETS {
         assert!(desktop::widget_sheet(name, &desktop::widget_actions()).is_some(), "no settings sheet for the widget {name}");

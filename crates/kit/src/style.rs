@@ -97,7 +97,7 @@ pub fn roundness(value: f64) -> f64 {
 
 pub fn look() -> Look {
     let t = crate::prefs::read();
-    let accent = crate::prefs::text(&t, "ui_accent", "wallpaper");
+    let accent = crate::modes::accent(&t);
     Look {
         round: roundness(crate::prefs::number(&t, "ui_round", 1.0)),
         surface: crate::prefs::text(&t, "ui_surface", "black"),
@@ -381,6 +381,7 @@ window.digit-dialog, window.digit-dialog.background {{ background: transparent; 
 .controls {{ margin: 10px 12px 0 0; }}
 button.ctl {{ background: transparent; border: none; box-shadow: none; outline: none; border-radius: 999px; min-width: 32px; min-height: 32px; padding: 0; color: {meta}; }}
 button.ctl:hover {{ background: alpha({main}, 0.10); color: {main}; }}
+button.ctl.mode-icon:checked {{ background: @d_accent; color: @d_on_accent; }}
 button.ctl.close:hover {{ background: alpha({risk}, 0.22); color: {risk}; }}
 button.ctl.danger {{ color: {risk}; }}
 button.ctl.danger:hover {{ background: alpha({risk}, 0.22); color: {risk}; }}

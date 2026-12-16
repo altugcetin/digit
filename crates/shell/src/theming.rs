@@ -216,7 +216,7 @@ fn apply_owned(t: &Theme, icons: bool, prefs: &toml::Table, store: &kit::app_the
         let schemes = kit::qt_colors::schemes(platform);
         let colors = kit::qt_colors::effective(prefs.get("qt_colors").and_then(toml::Value::as_str), &schemes);
         let palette = if colors == "digit" {
-            let (accent, on_accent) = kit::style::theme_accent(t, prefs.get("ui_accent").and_then(toml::Value::as_str));
+            let (accent, on_accent) = kit::style::theme_accent(t, Some(&kit::modes::accent(prefs)));
             let dir = theme::state_dir().join("app-themes");
                 let plain = dir.join("digit.conf");
                 let kde = dir.join("Digit.colors");

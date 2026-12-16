@@ -267,6 +267,7 @@ fn pins_path() -> std::path::PathBuf {
 }
 
 fn load_pins(app: &App) -> Vec<String> {
+    if let Some(pins) = app.prefs.borrow().modes.current_raw().and_then(|m| m.pins.clone()) { return pins; }
     if let Ok(text) = std::fs::read_to_string(pins_path()) {
         return text.lines().map(str::trim).filter(|l| !l.is_empty()).map(str::to_string).collect();
     }
@@ -276,7 +277,24 @@ fn load_pins(app: &App) -> Vec<String> {
     ranked.into_iter().take(6).map(|(_, id)| id).collect()
 }
 
-fn save_pins(pins: &[String]) {
+pub fn mode_changed(app: &App) {
+    if let Some(st) = current() {
+        st.borrow_mut().pins = load_pins(app);
+        changed();
+    }
+}
+
+fn save_pins(app: &App, pins: &[String]) {
+    let prefs = app.prefs.borrow();
+    if let Some(profile) = prefs.modes.current_raw().filter(|m| m.pins.is_some()) {
+        let result = kit::modes::edit(|m| {
+            let active = m.profiles.iter_mut().find(|p| p.name == profile.name && p.pins.is_some()).ok_or("Mode changed")?;
+            active.pins = Some(pins.to_vec());
+            Ok(())
+        });
+        if let Err(e) = result { eprintln!("digit: dock favorites: {e}"); }
+        return;
+    }
     let _ = kit::atomic::write(&pins_path(), pins.join("\n") + "\n");
 }
 
@@ -358,7 +376,7 @@ pub fn pin_at(id: &str, at: (f64, f64), screen: (f64, f64)) {
         let before = s.items.iter().zip(s.layout(now)).filter(|(i, (x, size))| i.pinned && x + size / 2.0 < a).count();
         let k = before.min(s.pins.len());
         s.pins.insert(k, id.to_string());
-        save_pins(&s.pins);
+        save_pins(&s.app, &s.pins);
     }
     rebuild(&st);
     settle(&st);
@@ -373,7 +391,7 @@ pub fn pin(id: &str) {
             return;
         }
         s.pins.push(id.to_string());
-        save_pins(&s.pins);
+        save_pins(&s.app, &s.pins);
     }
     rebuild(&st);
     settle(&st);
@@ -385,7 +403,7 @@ pub fn unpin(id: &str) {
     {
         let mut s = st.borrow_mut();
         s.pins.retain(|p| p != id);
-        save_pins(&s.pins);
+        save_pins(&s.app, &s.pins);
     }
     rebuild(&st);
     settle(&st);
@@ -449,7 +467,7 @@ pub fn keep_incoming() -> bool {
         }
         s.drag = None;
         s.dragged = glib::monotonic_time();
-        save_pins(&s.pins);
+        save_pins(&s.app, &s.pins);
     }
     rebuild(&st);
     settle(&st);
@@ -733,6 +751,7 @@ pub fn badges(app: &App) {
 }
 
 fn counts(app: &App) -> HashMap<String, usize> {
+    if app.prefs.borrow().modes.private() { return HashMap::new(); }
     let seen = app.seen.borrow();
     let mut map = HashMap::new();
     for n in app.history.borrow().iter() {
@@ -1675,7 +1694,7 @@ fn drop_drag(st: &Shared, released: bool) {
         } else {
             None
         };
-        save_pins(&s.pins);
+        save_pins(&s.app, &s.pins);
         (note, (d.key, d.at, d.grab, far, d.unpin))
     };
     rebuild(st);
@@ -1788,7 +1807,7 @@ fn toggle_pin(st: &Shared, key: &str) {
         } else {
             s.pins.push(key.to_string());
         }
-        save_pins(&s.pins);
+        save_pins(&s.app, &s.pins);
         (s.app.clone(), if pinned { format!("{name} removed from Dock") } else { format!("{name} kept in Dock") })
     };
     rebuild(st);

@@ -11,6 +11,7 @@ mod flatpak;
 mod fw;
 mod guard;
 mod keyboard;
+mod modes;
 mod niri;
 mod overview;
 mod pk;
@@ -33,13 +34,14 @@ use gtk::{gio, glib, prelude::*};
 use std::cell::RefCell;
 
 /// Sidebar pages: id, name, icon and the group they're listed under.
-pub(crate) const PAGES: [(&str, &str, &str, &str); 22] = [
+pub(crate) const PAGES: [(&str, &str, &str, &str); 23] = [
     ("wifi", "Wi-Fi", "wifi", "Connections"),
     ("bluetooth", "Bluetooth", "bluetooth", "Connections"),
     ("appearance", "Appearance", "palette", "Personalize"),
     ("dock", "Dock", "dock_to_bottom", "Personalize"),
     ("notch", "Notch and menu bar", "toolbar", "Personalize"),
     ("desktop", "Desktop", "wallpaper", "Personalize"),
+    ("modes", "Modes", "tune", "Personalize"),
     ("spotlight", "Spotlight", "search", "Personalize"),
     ("compositor", "Windows", "select_window", "Workspace"),
     ("rules", "Window rules", "rule", "Workspace"),
@@ -97,6 +99,7 @@ fn build_page(name: &str) -> gtk::Widget {
         "appearance" => desktop::build(name, "Appearance", "How digit and its apps look. Changes apply right away."),
         "dock" => desktop::build(name, "Dock", ""),
         "notch" => desktop::build(name, "Notch and menu bar", "The notch, the bar beside it and the panels they open."),
+        "modes" => modes::build(),
         "desktop" => desktop::build(name, "Desktop", "The wallpaper, what sits on it behind your windows, and what the screen corners open."),
         "spotlight" => desktop::build(name, "Spotlight", &match kit::keybinds::shown("launcher") {
             Some(k) => format!("{k} searches apps, files, settings and the web."),
@@ -398,6 +401,11 @@ fn watch(window: &gtk::ApplicationWindow) {
                 kit::effects::invalidate();
                 // Pages made of settings show the new values; the others don't read config.toml.
                 let visible = SHELL.with(|s| s.borrow().as_ref().map(|s| s.current.borrow().clone())).unwrap_or_default();
+                SHELL.with(|s| {
+                    if let Some(page) = s.borrow().as_ref().and_then(|s| s.stack.child_by_name("modes")) {
+                        modes::refresh(&page);
+                    }
+                });
                 reload_reductions();
                 if !REDUCTIONS.contains(&visible.as_str()) && !desktop::sections(&visible).is_empty() && visible != "displays" {
                     reload(&visible);

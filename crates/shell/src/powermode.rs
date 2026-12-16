@@ -82,8 +82,17 @@ fn plan(before: Option<Source>, now: Source, profiles: &Profiles, choice: &Choic
     steps
 }
 
+fn effective(app: &App) -> Choice {
+    let mut c = Choice::read(&kit::prefs::read());
+    if let Some(profile) = app.prefs.borrow().modes.current_raw().and_then(|m| m.power.as_ref()) {
+        c.plugged = profile.clone();
+        c.battery = profile.clone();
+    }
+    c
+}
+
 pub fn start(app: &Rc<App>) {
-    CHOICE.with(|c| *c.borrow_mut() = Some(Choice::read(&kit::prefs::read())));
+    CHOICE.with(|c| *c.borrow_mut() = Some(effective(app)));
     let weak = Rc::downgrade(app);
     glib::spawn_future_local(async move {
         let Ok(conn) = crate::bus::system().await else { return };
@@ -106,6 +115,10 @@ pub fn start(app: &Rc<App>) {
                     h.set(hold);
                 });
                 let choice = CHOICE.with(|c| c.borrow().clone()).unwrap_or_else(|| Choice::read(&kit::prefs::read()));
+                if before.is_none() && app.prefs.borrow().modes.current_raw().is_some_and(|m| m.power.is_some()) {
+                    act(&conn, p, Step::Set(power::usable(choice.for_source(now.on_battery), &p.list))).await;
+                    acted = true;
+                }
                 for step in plan(before, now, p, &choice, HOLD.with(Cell::get)) {
                     act(&conn, p, step).await;
                     acted = true;
@@ -212,10 +225,11 @@ pub fn step(app: &Rc<App>) {
 /// Keeps `mode` for battery or for plugged in, and switches to it now when that's the source in
 /// use. A mode picked by hand ends a low battery's hold until the next time on battery.
 pub fn choose(app: &Rc<App>, on_battery: bool, mode: &str) {
-    if let Err(e) = kit::prefs::set(Choice::key(on_battery), mode.into()) {
+    if app.prefs.borrow().modes.current_raw().is_none_or(|m| m.power.is_none())
+        && let Err(e) = kit::prefs::set(Choice::key(on_battery), mode.into()) {
         app.request(Peek::Note { text: format!("Couldn't keep the power mode: {e}") });
     }
-    CHOICE.with(|c| *c.borrow_mut() = Some(Choice::read(&kit::prefs::read())));
+    CHOICE.with(|c| *c.borrow_mut() = Some(effective(app)));
     let p = app.power.borrow().clone();
     let Some(profiles) = p.profiles.clone() else { return };
     if p.on_battery() != on_battery || profiles.active == mode {
@@ -243,17 +257,17 @@ pub fn choose(app: &Rc<App>, on_battery: bool, mode: &str) {
 
 /// After the settings changed: a new mode for the source in use applies now, and the low battery
 /// hold and lighter drawing follow their switches.
-pub fn prefs_changed(app: &Rc<App>) {
-    let choice = Choice::read(&kit::prefs::read());
+pub fn prefs_changed(app: &Rc<App>, override_changed: bool) {
+    let choice = effective(app);
     let Some(before) = CHOICE.with(|c| c.borrow_mut().replace(choice.clone())) else { return };
-    if before == choice {
+    if before == choice && !override_changed {
         return;
     }
     lighten(app);
     let p = app.power.borrow().clone();
     let (Some(profiles), Some(source)) = (p.profiles.clone(), p.source) else { return };
     let mode = power::usable(choice.for_source(source.on_battery), &profiles.list);
-    let switch = before.for_source(source.on_battery) != choice.for_source(source.on_battery) && mode != profiles.active;
+    let switch = (override_changed || before.for_source(source.on_battery) != choice.for_source(source.on_battery)) && mode != profiles.active;
     let release = before.low_saver && !choice.low_saver && HOLD.with(Cell::get).cookie.is_some();
     if !switch && !release {
         return;

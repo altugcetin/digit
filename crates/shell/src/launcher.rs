@@ -107,14 +107,14 @@ enum Act {
     Run(String),
     Image(Rc<crate::clip::Clip>),
     Clip(Rc<crate::clip::Clip>),
-    Clear,
+    Empty,
     Found(usize, String),
     More(usize),
     Scope(usize, String),
     Spawn(Vec<String>),
 }
 
-const PAGES: [(&str, &str, &str, &str, &str); 20] = [
+const PAGES: [(&str, &str, &str, &str, &str); 21] = [
     ("wifi", "Wi-Fi", "Settings", "wifi", "wifi wi-fi wireless wlan network internet hotspot password ssid"),
     ("bluetooth", "Bluetooth", "Settings", "bluetooth", "bluetooth pair pairing headphones headset mouse keyboard controller adapter blueman"),
     ("displays", "Displays", "Settings", "monitor", "display displays monitor monitors screen resolution refresh rate hz scale rotation arrange"),
@@ -128,6 +128,7 @@ const PAGES: [(&str, &str, &str, &str, &str); 20] = [
     ("dock", "Dock", "Settings", "dock_to_bottom", "dock icons magnification autohide badges"),
     ("notch", "Notch and menu bar", "Settings", "toolbar", "notch island bar menubar menu tray call panels"),
     ("desktop", "Desktop", "Settings", "wallpaper", "desktop clock widget weather city screen corners hot corner"),
+    ("modes", "Modes", "Settings", "tune", "modes focus timer pomodoro work privacy automation"),
     ("spotlight", "Spotlight", "Settings", "search", "spotlight search launcher caret clipboard history minecraft prism"),
     ("compositor", "Windows", "Settings", "select_window", "windows compositor hyprland niri setup gaps layout tiling floating placement mouse touchpad animations"),
     ("keyboard", "Keyboard shortcuts", "Settings", "keyboard", "keyboard shortcuts keybinds hotkeys keys"),
@@ -505,7 +506,12 @@ fn clip_items(items: &mut Vec<Item>, colors: &mut Vec<(usize, Copied)>, query: &
         }
     }
     if all.is_empty() {
-        items.push(Item { kind: Kind::Clip, act: Act::Clear, title: "Nothing copied yet".into(), detail: "Copies appear here; kept only in memory".into(), look: Look::Symbol("content_paste_off".into()), score: 0 });
+        let (title, detail) = if crate::clip::paused() {
+            ("Clipboard history paused", "Hidden by the current mode")
+        } else {
+            ("Nothing copied yet", "Copies are kept in memory")
+        };
+        items.push(Item { kind: Kind::Clip, act: Act::Empty, title: title.into(), detail: detail.into(), look: Look::Symbol("content_paste_off".into()), score: 0 });
     }
 }
 
@@ -1623,7 +1629,7 @@ impl Launcher {
                     let _ = display.clipboard().set_content(Some(&provider));
                 }
             }
-            Act::Clear => crate::clip::clear(),
+            Act::Empty => {}
             Act::Open(url) => {
                 if let Some(display) = gdk::Display::default() {
                     let context = display.app_launch_context();

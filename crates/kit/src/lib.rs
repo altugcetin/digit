@@ -24,6 +24,7 @@ pub mod hyprconf;
 pub mod niriconf;
 pub mod setup;
 pub mod keybinds;
+pub mod modes;
 pub mod motion;
 pub mod optional;
 pub mod rgb;

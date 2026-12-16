@@ -259,6 +259,8 @@ pub struct Channel {
 
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Mix {
+    /// Stable server ID of the device in this same mixer snapshot.
+    pub device_id: Option<String>,
     pub device: Option<Channel>,
     pub apps: Vec<Channel>,
 }
@@ -299,6 +301,7 @@ impl Link {
             self.send(protocol::Command::GetSourceOutputInfoList)?;
             let (_, outputs) = protocol::read_reply_message::<protocol::SourceOutputInfoList>(&mut self.sock, self.version).ok()?;
             let monitors: Vec<u32> = sources.iter().filter(|s| s.monitor_of_sink_index.is_some()).map(|s| s.index).collect();
+            mix.device_id = server.default_source_name.as_ref().map(|d| d.to_string_lossy().into_owned());
             mix.device = server.default_source_name.as_ref().and_then(|d| sources.iter().find(|s| s.name.as_c_str() == d.as_c_str())).map(|s| Channel {
                 index: s.index,
                 name: s.description.as_ref().map(|d| d.to_string_lossy().into_owned()).unwrap_or_else(|| s.name.to_string_lossy().into_owned()),
@@ -316,6 +319,7 @@ impl Link {
             let (_, sink) = self.sink()?;
             self.send(protocol::Command::GetSinkInfo(protocol::GetSinkInfo { index: None, name: Some(CString::new(sink.name.clone()).ok()?) }))?;
             let (_, info) = protocol::read_reply_message::<protocol::SinkInfo>(&mut self.sock, self.version).ok()?;
+            mix.device_id = Some(sink.name.clone());
             mix.device = Some(Channel { index: info.index, name: if sink.desc.is_empty() { sink.name } else { sink.desc }, binary: String::new(), level: sink.level, muted: sink.muted, channels: info.cvolume.channels().len() });
             self.send(protocol::Command::GetSinkInputInfoList)?;
             let (_, plays) = protocol::read_reply_message::<protocol::SinkInputInfoList>(&mut self.sock, self.version).ok()?;

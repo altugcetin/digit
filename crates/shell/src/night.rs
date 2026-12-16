@@ -92,6 +92,7 @@ fn amount(app: &App, now: f64) -> f64 {
 
 fn natural(app: &App, now: f64) -> f64 {
     let prefs = app.prefs.borrow();
+    if let Some(on) = prefs.modes.current_raw().and_then(|m| m.night) { return if on { 1.0 } else { 0.0 }; }
     let (start, end) = match prefs.night_light.as_str() {
         "always" => return 1.0,
         "sunset" => match SUN.with(Cell::get) {
@@ -111,6 +112,11 @@ fn natural(app: &App, now: f64) -> f64 {
     } else {
         0.0
     }
+}
+
+pub fn mode_changed(app: &App) {
+    FORCE.with(|f| f.set(None));
+    apply(app);
 }
 
 pub fn active(app: &App) -> bool {

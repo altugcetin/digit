@@ -545,7 +545,14 @@ pub fn start(app: &Rc<App>) {
                         history.truncate(50);
                     }
                     app.history_changed();
-                    if !app.dnd.get() || urgent {
+                    let allowed = {
+                        let prefs = app.prefs.borrow();
+                        let source = look.desktop_entry.as_deref().unwrap_or(&source);
+                        let list = app.apps.list();
+                        let id = app.apps.find(source).and_then(|i| list.get(i)).map_or(source, |e| e.id.as_str());
+                        prefs.modes.allows_notification(id, app.dnd.get(), urgent)
+                    };
+                    if allowed {
                         app.request(Peek::Notification { id, summary, body: line, app: name, urgent, icon: badge, avatar: face, actions });
                     }
                 }

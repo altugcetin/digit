@@ -231,6 +231,7 @@ pub struct App {
     pub media: RefCell<Media>,
     pub volume: Cell<Option<(f64, bool)>>,
     /// What the computer is connected through, for the bar; `None` without NetworkManager.
+    pub wifi_ssid: RefCell<String>,
     pub link: Cell<Option<kit::nm::Link>>,
     /// Power modes, the charger and the battery (see `power`).
     pub power: RefCell<crate::powermode::Power>,
@@ -275,7 +276,7 @@ impl App {
         let frosted = blur.as_ref().is_some_and(|b| b.able()) && !kit::effects::reduced();
         let prefs = crate::config::Prefs::from(&cfg);
         crate::screens::set_chosen(&prefs.primary_monitor);
-        let first = Self::palette_for(&cfg, &cfg.surface, &cfg.ui_accent, Roles::default(), frosted, prefs.wide(&cfg));
+        let first = Self::palette_for(&cfg, &cfg.surface, &prefs.ui_accent, Roles::default(), frosted, prefs.wide(&cfg));
         let app = Rc::new(Self {
             blur,
             palette: Cell::new(first),
@@ -288,6 +289,7 @@ impl App {
             date: RefCell::new(String::new()),
             media: RefCell::new(Media::default()),
             volume: Cell::new(None),
+            wifi_ssid: RefCell::default(),
             link: Cell::new(None),
             power: RefCell::new(crate::powermode::Power::default()),
             lights: RefCell::new(crate::privacy::Lights::default()),
@@ -382,7 +384,13 @@ impl App {
             let p = self.prefs.borrow();
             (p.surface.clone(), p.ui_accent.clone(), p.wide(&self.cfg))
         };
-        let next = Self::palette_for(&self.cfg, &surface, &ui_accent, roles, frosted, wide);
+        let mut next = Self::palette_for(&self.cfg, &surface, &ui_accent, roles, frosted, wide);
+        // Keep the wallpaper roles intact so leaving a mode restores the shell palette.
+        if let Some((accent, on)) = self.prefs.borrow().modes.current_raw()
+            .and_then(|m| m.accent.as_deref()).and_then(kit::style::custom_accent) {
+            next.accent = accent;
+            next.on_accent = Rgb::hex(on).expect("valid accent text color");
+        }
         let now = Self::now();
         let shown = if self.notches.borrow().is_empty() { next } else { self.palette_at(now) };
         self.palette_from.set(shown);
@@ -421,6 +429,7 @@ impl App {
     }
 
     fn tick_clock(self: &Rc<Self>) {
+        crate::modes::changed();
         let now = glib::DateTime::now_local().ok();
         let fmt = |f: &str| now.as_ref().and_then(|d| d.format(f).ok()).map(|s| s.to_string()).unwrap_or_default();
         let clock = fmt(&self.cfg.clock);
@@ -447,6 +456,7 @@ impl App {
 
     pub fn set_dnd(&self, on: bool) {
         self.dnd.set(on);
+        if self.prefs.borrow().modes.current_raw().is_some_and(|m| m.dnd.is_some()) { return; }
         let flag = kit::theme::state_dir().join("dnd");
         if on {
             let _ = std::fs::create_dir_all(kit::theme::state_dir());
@@ -466,6 +476,7 @@ impl App {
         }
         self.changed();
         self.history_changed();
+        crate::modes::changed();
         self.spot_call();
         let calling = |n: &String| self.prefs.borrow().calls(n);
         let started = if let Some(who) = after.mic.iter().find(|n| !before.mic.contains(n) && !calling(n)) {
@@ -653,6 +664,11 @@ impl App {
         kit::app::trim_later(2500);
         crate::screens::set_chosen(&next.primary_monitor);
         let before = self.prefs.replace(next.clone());
+        let mode_accent_changed = before.modes.current_raw().and_then(|m| m.accent.as_ref())
+            != next.modes.current_raw().and_then(|m| m.accent.as_ref());
+        if before.modes != next.modes {
+            crate::modes::apply(self, Some(&before.modes), &next.modes);
+        }
         if before.apps_hidden != next.apps_hidden || before.apps_shown != next.apps_shown {
             crate::appgrid::refresh_search();
         }
@@ -682,7 +698,7 @@ impl App {
         }
         let restyle = before.style != next.style || before.under != next.under || before.menubar != next.menubar || before.bar_spaces != next.bar_spaces || before.notch_spaces != next.notch_spaces || (next.wide(&self.cfg) && before.wide_height != next.wide_height);
         // A Tinted shell takes the apps' accent, so a new accent recolors it too.
-        if before.surface != next.surface || before.ui_accent != next.ui_accent || restyle || effects_changed {
+        if mode_accent_changed || before.surface != next.surface || before.ui_accent != next.ui_accent || restyle || effects_changed {
             self.set_roles(self.roles.get());
         }
         // Roundness changes reshape the notch at once (restyle retargets its corner radius) and
@@ -720,7 +736,9 @@ impl App {
             self.changed();
         }
         crate::idle::apply(self);
-        crate::powermode::prefs_changed(self);
+        let power_changed = before.modes.current_raw().and_then(|m| m.power.as_ref())
+            != next.modes.current_raw().and_then(|m| m.power.as_ref());
+        crate::powermode::prefs_changed(self, power_changed);
         if (&before.night_light, before.night_temp, &before.night_from, &before.night_to) != (&next.night_light, next.night_temp, &next.night_from, &next.night_to) {
             crate::night::apply(self);
         }
@@ -786,6 +804,7 @@ impl App {
         let moved = focus(&self.running.borrow()) != focus(&list);
         let now_focused = focus(&list);
         *self.running.borrow_mut() = list;
+        crate::modes::changed();
         if moved {
             if let Some(id) = now_focused.filter(|i| !i.is_empty()) {
                 let stamp = glib::real_time() / 1_000_000;
@@ -830,6 +849,12 @@ impl App {
         for n in self.notches.borrow().iter() {
             n.restrip();
         }
+    }
+
+    pub fn hide_private_content(self: &Rc<Self>) {
+        self.queue.borrow_mut().retain(|q| !matches!(q.peek, Peek::Notification { .. }));
+        let showing = matches!(*self.peek.borrow(), Some(Peek::Notification { .. }));
+        if showing { self.dismiss(Ending::Expired); }
     }
 
     pub fn history_changed(&self) {

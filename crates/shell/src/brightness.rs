@@ -225,6 +225,16 @@ fn screen() -> Option<(String, u32)> {
     Some((dev.file_name()?.to_string_lossy().into_owned(), now))
 }
 
+pub fn mode_screen() -> Option<(String, u32, u32)> {
+    let (name, level) = screen()?;
+    let max = read(&Path::new("/sys/class/backlight").join(&name).join("max_brightness"))?;
+    Some((name, level, max))
+}
+
+pub async fn screen_level(name: &str, level: u32) -> bool {
+    set("backlight", name, level).await
+}
+
 pub fn battery_dim(unplugged: bool) {
     glib::spawn_future_local(async move {
         let Some((name, now)) = gtk::gio::spawn_blocking(screen).await.ok().flatten() else { return };

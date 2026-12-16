@@ -16,8 +16,12 @@ pub fn start(app: &Rc<App>) {
         let Ok(conn) = crate::bus::system().await else { return };
         let Some(changes) = kit::nm::changes(&conn).await.map(kit::signals::drained) else { return };
         loop {
-            let link = kit::nm::link(&conn).await;
+            let (link, ssid) = kit::nm::connection(&conn).await.map(|(l, s)| (Some(l), s)).unwrap_or_default();
             let Some(app) = weak.upgrade() else { return };
+            if *app.wifi_ssid.borrow() != ssid {
+                *app.wifi_ssid.borrow_mut() = ssid;
+                crate::modes::changed();
+            }
             if app.link.get() != link {
                 app.link.set(link);
                 app.changed();
