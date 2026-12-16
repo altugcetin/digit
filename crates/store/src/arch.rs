@@ -28,6 +28,33 @@ use std::process::{Command, Stdio};
 
 const SYNC: &str = "/var/lib/pacman/sync";
 pub(crate) const LOCAL: &str = "/var/lib/pacman/local";
+/// pacman holds this while it changes the system, and refuses to start while it's there.
+const LOCK: &str = "/var/lib/pacman/db.lck";
+
+/// Programs that take pacman's lock themselves or through pacman.
+const MANAGERS: [&str; 8] = ["pacman", "yay", "paru", "pikaur", "aura", "pamac-daemon", "packagekitd", "octopi-helper"];
+
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum Lock {
+    Free,
+    /// Another package manager is working.
+    Held,
+    /// The lock is there but nothing that takes it runs: left by a pacman that was stopped.
+    Stale,
+}
+
+pub fn lock() -> Lock {
+    if !Path::new(LOCK).exists() {
+        return Lock::Free;
+    }
+    let running = std::fs::read_dir("/proc").into_iter().flatten().flatten().any(|e| {
+        e.file_name().to_str().is_some_and(|n| n.bytes().all(|b| b.is_ascii_digit()))
+            && std::fs::read_to_string(e.path().join("comm")).is_ok_and(|c| MANAGERS.contains(&c.trim()))
+    });
+    if running { Lock::Held } else { Lock::Stale }
+}
+
+pub const STALE: &str = "pacman's lock was left by a run that stopped. If no package manager is open, remove /var/lib/pacman/db.lck";
 
 #[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Eq, Debug, Hash, Default)]
 pub enum Kind {

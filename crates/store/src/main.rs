@@ -457,6 +457,14 @@ impl Store {
                 bar.pulse();
                 glib::ControlFlow::Continue
             });
+            if let Err(e) = me.pacman_free().await {
+                pulse.remove();
+                *me.busy.borrow_mut() = None;
+                me.note(&format!("{name}: {e}"), true);
+                me.refresh();
+                return;
+            }
+            me.bar_label.set_text(&format!("{} {name}", if remove { "Removing" } else { "Installing" }));
             let args: Vec<&std::ffi::OsStr> = if remove {
                 vec!["pkexec".as_ref(), "pacman".as_ref(), "-R".as_ref(), "--noconfirm".as_ref(), "--".as_ref(), name.as_ref()]
             } else {
@@ -505,6 +513,14 @@ impl Store {
                 bar.pulse();
                 glib::ControlFlow::Continue
             });
+            if let Err(e) = me.pacman_free().await {
+                pulse.remove();
+                *me.busy.borrow_mut() = None;
+                me.note(&format!("File lists: {e}"), true);
+                me.refresh();
+                return;
+            }
+            me.bar_label.set_text("Downloading file lists");
             let args: [&std::ffi::OsStr; 3] = ["pkexec".as_ref(), "pacman".as_ref(), "-Fy".as_ref()];
             let result = match gio::Subprocess::newv(&args, gio::SubprocessFlags::STDOUT_SILENCE | gio::SubprocessFlags::STDERR_PIPE) {
                 Ok(p) => match p.communicate_utf8_future(None).await {
@@ -529,6 +545,25 @@ impl Store {
             }
             me.refresh();
         });
+    }
+
+    /// Waits while another package manager holds pacman's lock, so the password isn't asked for
+    /// a change pacman would refuse. A lock nothing holds is reported, never removed.
+    async fn pacman_free(&self) -> Result<(), String> {
+        let mut stale = 0;
+        loop {
+            match gio::spawn_blocking(arch::lock).await.unwrap_or(arch::Lock::Free) {
+                arch::Lock::Free => return Ok(()),
+                // A pacman that has just finished may not have let go yet.
+                arch::Lock::Stale if stale >= 2 => return Err(arch::STALE.into()),
+                arch::Lock::Stale => stale += 1,
+                arch::Lock::Held => {
+                    stale = 0;
+                    self.bar_label.set_text("Waiting for another package manager to finish");
+                }
+            }
+            glib::timeout_future(std::time::Duration::from_secs(1)).await;
+        }
     }
 
     pub fn note(&self, text: &str, bad: bool) {
