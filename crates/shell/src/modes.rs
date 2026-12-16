@@ -2,7 +2,7 @@ use crate::app::App;
 use kit::modes::{self, Modes};
 use std::rc::Rc;
 
-const USAGE: &str = "mode list | status | set NAME [--duration 30m|2h] | toggle [NAME] | off";
+const USAGE: &str = "mode list | status | set NAME [--duration 30m|2h] | toggle [NAME] | off | wallpaper NAME";
 
 fn duration(text: &str) -> Option<i64> {
     let (value, unit) = text.split_at_checked(text.len().checked_sub(1)?)?;

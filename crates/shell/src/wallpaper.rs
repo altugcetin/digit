@@ -36,7 +36,7 @@ fn atomic_write(file: &std::path::Path, text: &str) -> std::io::Result<()> {
     kit::atomic::write(file, text)
 }
 
-fn history(path: &str) -> bool {
+pub(crate) fn history(path: &str) -> bool {
     if !std::path::Path::new(path).is_file() { return false; }
     let mut used = used();
     used.retain(|p| p != path);

@@ -21,7 +21,11 @@ struct Head {
     sub: gtk::Label,
     switch: gtk::Switch,
     quiet: Rc<Cell<bool>>,
+    /// Shows the mode's wallpaper in its editor, once that is made; the picker sets it elsewhere.
+    wallpaper: Shown,
 }
+
+type Shown = Rc<RefCell<Option<Rc<dyn Fn(Option<&str>)>>>>;
 
 struct State {
     list: gtk::Box,
@@ -165,6 +169,8 @@ fn paint(head: &Head, modes: &Modes, m: &Mode) {
         head.switch.set_active(on);
         head.quiet.set(false);
     }
+    let show = head.wallpaper.borrow().clone();
+    if let Some(show) = show { show(m.wallpaper.as_deref()); }
 }
 
 fn change(name: &Name, f: impl FnOnce(&mut Mode)) -> bool {
@@ -227,7 +233,8 @@ fn card(state: &Rc<State>, modes: &Modes, m: &Mode) -> gtk::Box {
     end.append(&arrow);
     head.set_cursor_from_name(Some("pointer"));
     outer.append(&head);
-    let fold = Head { name: name.clone(), tile, title, sub, switch, quiet };
+    let wallpaper = Shown::default();
+    let fold = Head { name: name.clone(), tile, title, sub, switch, quiet, wallpaper: wallpaper.clone() };
     paint(&fold, modes, m);
     state.heads.borrow_mut().push(fold);
 
@@ -240,10 +247,11 @@ fn card(state: &Rc<State>, modes: &Modes, m: &Mode) -> gtk::Box {
     // The editor is made the first time its card opens.
     let unfold = {
         let (state, name, content, reveal, arrow, head) = (Rc::downgrade(state), name.clone(), content.downgrade(), reveal.downgrade(), arrow.downgrade(), head.downgrade());
+        let wallpaper = Rc::downgrade(&wallpaper);
         move |open: bool| {
             let (Some(state), Some(content), Some(reveal), Some(arrow), Some(head)) = (state.upgrade(), content.upgrade(), reveal.upgrade(), arrow.upgrade(), head.upgrade()) else { return };
-            if open && content.first_child().is_none() {
-                editor(&state, &content, &head, &name);
+            if open && content.first_child().is_none() && let Some(wallpaper) = wallpaper.upgrade() {
+                editor(&state, &content, &head, &name, &wallpaper);
             }
             reveal.set_reveal_child(open);
             arrow.set_label(if open { "expand_less" } else { "expand_more" });
@@ -282,7 +290,7 @@ fn catalog() -> Catalog {
     Rc::new(apps)
 }
 
-fn editor(state: &Rc<State>, content: &gtk::Box, head: &gtk::Box, name: &Name) {
+fn editor(state: &Rc<State>, content: &gtk::Box, head: &gtk::Box, name: &Name, wallpaper: &Shown) {
     let Some(m) = Modes::read(&kit::prefs::read()).ok().and_then(|ms| ms.profiles.iter().find(|p| *p.name == *name.borrow()).cloned()) else { return };
     let apps = catalog();
 
@@ -357,16 +365,14 @@ fn editor(state: &Rc<State>, content: &gtk::Box, head: &gtk::Box, name: &Name) {
         })
     };
     show(m.wallpaper.as_deref());
-    {
-        let (mine, show) = (name.clone(), show.clone());
-        choose.connect_clicked(move |b| {
-            let (mine, show) = (mine.clone(), show.clone());
-            ui::choose_image(ui::root(b), &glib::home_dir(), move |path| {
-                let path = path.to_string_lossy().into_owned();
-                if change(&mine, |m| m.wallpaper = Some(path.clone())) { show(Some(&path)); }
-            });
-        });
-    }
+    *wallpaper.borrow_mut() = Some(show.clone());
+    // The shell's wallpaper picker chooses it; the page hears the new picture when it's saved.
+    let mine = name.clone();
+    choose.connect_clicked(move |_| {
+        let mode = mine.borrow().clone();
+        let argv = [std::ffi::OsStr::new("digitctl"), "mode".as_ref(), "wallpaper".as_ref(), mode.as_ref()];
+        let _ = gio::Subprocess::newv(&argv, gio::SubprocessFlags::STDOUT_SILENCE | gio::SubprocessFlags::STDERR_SILENCE);
+    });
     let mine = name.clone();
     reset.connect_clicked(move |_| {
         if change(&mine, |m| m.wallpaper = None) { show(None); }
@@ -377,16 +383,7 @@ fn editor(state: &Rc<State>, content: &gtk::Box, head: &gtk::Box, name: &Name) {
     app_list(content, &apps, "notifications_active", "Allow notifications from", "They still show during Do not disturb", &m.allow, name, |m, v| m.allow = v);
     tri(content, name, "coffee", "Keep awake", m.awake, |m, v| m.awake = v);
     tri(content, name, "nightlight", "Night Light", m.night, |m, v| m.night = v);
-    let (row, end) = ui::row(Some("bolt"), "Power mode", "");
-    let labels: Vec<&str> = POWER.iter().map(|p| p.1).collect();
-    let pick = ui::dropdown(&labels, POWER.iter().position(|p| Some(p.0) == m.power.as_deref()).unwrap_or(0) as u32);
-    let mine = name.clone();
-    pick.connect_selected_notify(move |p| {
-        let value = POWER.get(p.selected() as usize).map(|p| p.0).filter(|v| !v.is_empty());
-        change(&mine, |m| m.power = value.map(str::to_string));
-    });
-    end.append(&pick);
-    content.append(&row);
+    power(content, name, m.power.as_deref());
     let (row, end) = ui::row(Some("dock_to_bottom"), "Own Dock favorites", "Starts from your Dock; pins you change while it's on stay with this mode");
     let sw = gtk::Switch::new();
     sw.set_valign(gtk::Align::Center);
@@ -480,6 +477,37 @@ fn tri(content: &gtk::Box, name: &Name, icon: &str, title: &str, value: Option<b
     let (row, end) = ui::row(Some(icon), title, "");
     let mine = name.clone();
     end.append(&ui::segmented(&["Default", "On", "Off"], VALUES.iter().position(|v| *v == value).unwrap_or(0), move |i| change(&mine, |m| set(m, VALUES[i]))));
+    content.append(&row);
+}
+
+/// Power mode as on Lock & Power: Default, then a glyph for each mode, and the chosen one named
+/// in the subtitle.
+fn power(content: &gtk::Box, name: &Name, value: Option<&str>) {
+    let said = |i: usize| if i == 0 { "Your usual mode".to_string() } else { POWER[i].1.to_string() };
+    let at = POWER.iter().position(|p| Some(p.0) == value).unwrap_or(0);
+    let (row, end) = ui::row(Some("bolt"), "Power mode", &said(at));
+    let bar = gtk::Box::new(gtk::Orientation::Horizontal, 0);
+    bar.add_css_class("seg");
+    bar.set_valign(gtk::Align::Center);
+    let buttons: Vec<gtk::ToggleButton> = POWER.iter().map(|&(mode, title)| {
+        let b = if mode.is_empty() { gtk::ToggleButton::with_label(title) } else {
+            let b = gtk::ToggleButton::new();
+            b.set_child(Some(&ui::sym(kit::power::glyph(mode))));
+            b.set_tooltip_text(Some(title));
+            b.update_property(&[gtk::accessible::Property::Label(title)]);
+            b
+        };
+        b.set_focus_on_click(false);
+        bar.append(&b);
+        b
+    }).collect();
+    let (mine, sub) = (name.clone(), crate::desktop::sub_label(row.upcast_ref()));
+    ui::select_buttons(&buttons, Some(at), move |i| {
+        let ok = change(&mine, |m| m.power = (i > 0).then(|| POWER[i].0.to_string()));
+        if ok && let Some(l) = &sub { l.set_text(&said(i)); }
+        ok
+    });
+    end.append(&bar);
     content.append(&row);
 }
 

@@ -105,6 +105,9 @@ struct State {
     items: Rc<Vec<String>>,
     pointed: usize,
     original: String,
+    /// The mode the picture is chosen for, when Settings opened the picker for one: picking then
+    /// sets that mode's wallpaper instead of the desktop's.
+    mode: Option<String>,
     thumbs: HashMap<String, gdk::Texture>,
     pending: Vec<String>,
     queue: Vec<Job>,
@@ -144,6 +147,27 @@ pub fn toggle(app: &Rc<App>) {
         p
     });
     picker.toggle();
+}
+
+/// Opens the picker to choose the wallpaper of the mode `name`.
+pub fn choose_for_mode(app: &Rc<App>, name: &str) {
+    let existing = app.picker.borrow().clone();
+    let picker = existing.unwrap_or_else(|| {
+        let p = Picker::new(app);
+        *app.picker.borrow_mut() = Some(p.clone());
+        p
+    });
+    if picker.0.borrow().open { picker.close(false); }
+    picker.open_for(Some(name.to_string()));
+}
+
+/// What the picker starts on: the mode's own picture when it has one, else the screen's.
+fn original(app: &App, output: &str, mode: Option<&str>) -> String {
+    let own = mode.and_then(|name| {
+        let modes = kit::modes::Modes::read(&kit::prefs::read()).ok()?;
+        modes.profiles.into_iter().find(|m| m.name == name)?.wallpaper
+    });
+    own.unwrap_or_else(|| app.wallpapers.chosen(output))
 }
 
 thread_local! {
@@ -489,6 +513,7 @@ impl Picker {
             items: Rc::default(),
             pointed: 0,
             original: String::new(),
+            mode: None,
             thumbs: HashMap::new(),
             pending: Vec::new(),
             queue: Vec::new(),
@@ -688,16 +713,16 @@ impl Picker {
 
     fn toggle(&self) {
         let open = self.0.borrow().open;
-        if open { self.close(false) } else { self.open() }
+        if open { self.close(false) } else { self.open_for(None) }
     }
 
-    fn open(&self) {
+    fn open_for(&self, mode: Option<String>) {
         let output = compositor::focused_output();
         let monitor = crate::screens::for_output(output.as_deref());
         let (window, canvas, app) = { let s = self.0.borrow(); (s.window.clone(), s.canvas.clone(), s.app.clone()) };
         let size = monitor.as_ref().map(|m| (m.geometry().width() as f64, BAND)).unwrap_or((1920.0, BAND));
         let output = monitor.as_ref().and_then(|m| m.connector()).map(|c| c.to_string()).unwrap_or_default();
-        let original = app.wallpapers.chosen(&output);
+        let original = original(&app, &output, mode.as_deref());
         canvas.set_size_request(size.0 as i32, BAND as i32);
         if window.monitor() != monitor { window.set_visible(false); }
         window.set_monitor(monitor.as_ref());
@@ -706,6 +731,7 @@ impl Picker {
             s.size = size;
             s.output = output;
             s.original = original;
+            s.mode = mode;
             s.open = true;
             s.region = false;
             s.items = Rc::default();
@@ -736,10 +762,10 @@ impl Picker {
     /// The screens or the wallpaper choices changed: keep choosing for a screen that is there.
     pub(crate) fn refresh_layout(&self) {
         if !self.0.borrow().open { return; }
-        let (app, output) = { let s = self.0.borrow(); (s.app.clone(), s.output.clone()) };
+        let (app, output, mode) = { let s = self.0.borrow(); (s.app.clone(), s.output.clone(), s.mode.clone()) };
         let monitors = app.wallpapers.monitors();
         let output = if monitors.iter().any(|m| m.output == output) { output } else { monitors.first().map(|m| m.output.clone()).unwrap_or_default() };
-        let original = app.wallpapers.chosen(&output);
+        let original = original(&app, &output, mode.as_deref());
         let moved = {
             let mut s = self.0.borrow_mut();
             let moved = s.output != output || s.original != original;
@@ -774,11 +800,20 @@ impl Picker {
             s.queue.clear();
             (s.app.clone(), s.items.get(s.pointed).cloned(), s.window.clone(), s.scrim.take())
         };
+        let mode = self.0.borrow_mut().mode.take();
         window.set_keyboard_mode(KeyboardMode::None);
         if let Some(scrim) = scrim { scrim.destroy(); }
         let output = self.0.borrow().output.clone();
-        match (keep, chosen) {
-            (true, Some(path)) => {
+        match (keep, chosen, mode) {
+            (true, Some(path), Some(name)) => {
+                // The shell hears the change and shows it if the mode is on.
+                app.wallpapers.unpreview(&output);
+                crate::wallpaper::history(&path);
+                if let Err(e) = kit::modes::update(&name, |m| m.wallpaper = Some(path)) {
+                    eprintln!("digit: {e}");
+                }
+            }
+            (true, Some(path), None) => {
                 if app.wallpapers.commit(path, &output) {
                     crate::retheme(&app);
                 } else {

@@ -98,7 +98,8 @@ brings your usual settings back.
 
 In Settings > Modes, click a mode to unfold it. Changes save at once.
 
-- **Appearance**: name, icon, accent (it also colors the icon) and wallpaper.
+- **Appearance**: name, icon, accent (it also colors the icon) and wallpaper,
+  chosen in the wallpaper picker.
 - **While it's on**: Do Not Disturb with the apps still allowed through, Keep
   Awake, Night Light, the power mode and Dock favorites of its own. **Default**
   keeps your usual choice.
@@ -142,6 +143,7 @@ digitctl mode set work --duration 90m
 digitctl mode toggle gaming
 digitctl mode status          # active name and expiry in Unix seconds
 digit msg control modes       # Control Center with the modes unfolded
+digitctl mode wallpaper Gaming   # choose its wallpaper in the picker
 digitctl mode off
 digit msg dnd toggle          # Do Not Disturb
 digit msg night on            # Night Light

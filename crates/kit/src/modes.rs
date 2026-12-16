@@ -8,7 +8,8 @@ pub const ICONS: &[(&str, &str)] = &[
     ("work", "Work"),
     ("person", "Personal"),
     ("sports_esports", "Gaming"),
-    ("bedtime", "Sleep"),
+    ("bed", "Sleep"),
+    ("bedtime", "Night"),
     ("movie", "Cinema"),
     ("present_to_all", "Presentation"),
     ("school", "Study"),
@@ -108,10 +109,11 @@ pub struct Modes {
 
 impl Default for Modes {
     fn default() -> Self {
-        let profiles = [(0, Some(true), None), (1, None, None), (2, Some(true), Some(true)), (3, Some(true), Some(false))]
-            .into_iter().map(|(i, dnd, awake)| {
+        let gaming = Some(crate::power::PERFORMANCE);
+        let profiles = [(0, Some(true), None, None), (1, None, None, None), (2, Some(true), Some(true), gaming), (3, Some(true), Some(false), None)]
+            .into_iter().map(|(i, dnd, awake, power)| {
                 let (icon, name) = ICONS[i];
-                Mode { name: name.into(), icon: icon.into(), dnd, awake, ..Default::default() }
+                Mode { name: name.into(), icon: icon.into(), dnd, awake, power: power.map(str::to_string), ..Default::default() }
             }).collect();
         Self { profiles, active: None, last: None, until: None, indicator: true, automatic: false, suppressed: None }
     }
