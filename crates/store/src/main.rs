@@ -89,6 +89,9 @@ pub struct Store {
     history: RefCell<Vec<(Page, f64)>>,
     current: RefCell<Page>,
     pub busy: RefCell<Option<String>>,
+    /// What asking each installed AppImage's update server found, by file.
+    pub appimage_checks: RefCell<HashMap<std::path::PathBuf, appimage::update::Check>>,
+    appimage_checking: Cell<bool>,
     pub chosen: RefCell<HashMap<String, (String, bool)>>,
     serial: Cell<u64>,
     pending: RefCell<Option<Page>>,
@@ -547,6 +550,61 @@ impl Store {
         });
     }
 
+    /// Asks the update server of each installed AppImage not asked yet this time Store is open.
+    pub fn check_appimages(self: &Rc<Self>) {
+        if self.appimage_checking.replace(true) {
+            return;
+        }
+        let me = self.clone();
+        glib::spawn_future_local(async move {
+            let mut found = false;
+            for app in appimage::list() {
+                if me.appimage_checks.borrow().contains_key(&app.file) {
+                    continue;
+                }
+                let check = appimage::update::check(&app).await;
+                found |= matches!(check, appimage::update::Check::Available(_));
+                me.appimage_checks.borrow_mut().insert(app.file.clone(), check);
+            }
+            me.appimage_checking.set(false);
+            if found && *me.current.borrow() == Page::Yours {
+                me.refresh();
+            }
+        });
+    }
+
+    /// Downloads and installs the newer build of an AppImage.
+    pub fn update_appimage(self: &Rc<Self>, app: appimage::Installed, offer: appimage::update::Offer) {
+        if self.busy.borrow().is_some() {
+            self.note("Another app is still being installed", true);
+            return;
+        }
+        *self.busy.borrow_mut() = Some(format!("appimage:{}", app.file.display()));
+        self.bar_label.set_text(&format!("Updating {}", app.name));
+        self.bar_label.remove_css_class("warn");
+        self.bar_progress.set_visible(true);
+        self.bar_progress.set_fraction(0.0);
+        self.bar_line.set_visible(true);
+        self.update_bar();
+        self.refresh();
+        let me = self.clone();
+        glib::spawn_future_local(async move {
+            let (name, old) = (app.name.clone(), app.file.clone());
+            let bar = me.bar_progress.clone();
+            let result = appimage::update::install(app, offer, move |f| bar.set_fraction(f)).await;
+            *me.busy.borrow_mut() = None;
+            match result {
+                Ok(new) => {
+                    me.appimage_checks.borrow_mut().remove(&old);
+                    me.appimage_checks.borrow_mut().insert(new.file, appimage::update::Check::Current);
+                    me.note(&format!("{name}: updated"), false);
+                }
+                Err(e) => me.note(&format!("{name}: {e}"), true),
+            }
+            me.refresh();
+        });
+    }
+
     /// Waits while another package manager holds pacman's lock, so the password isn't asked for
     /// a change pacman would refuse. A lock nothing holds is reported, never removed.
     async fn pacman_free(&self) -> Result<(), String> {
@@ -788,6 +846,8 @@ fn build(app: &gtk::Application) -> Rc<Store> {
         history: RefCell::new(Vec::new()),
         current: RefCell::new(Page::Loading),
         busy: RefCell::new(None),
+        appimage_checks: RefCell::new(HashMap::new()),
+        appimage_checking: Cell::new(false),
         chosen: RefCell::new(HashMap::new()),
         serial: Cell::new(0),
         pending: RefCell::new(None),

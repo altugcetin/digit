@@ -4,6 +4,11 @@
 use gtk::{gio, glib, prelude::*};
 use std::path::{Path, PathBuf};
 
+pub mod update;
+
+/// Puts the new AppImage at the path given, failing if something is already there.
+type Publish = Box<dyn FnOnce(&Path) -> std::io::Result<()> + Send>;
+
 const ID: &str = "X-Digit-AppImage-Id";
 const VERSION: &str = "X-Digit-AppImage-Version";
 const KEY: &str = "X-Digit-AppImage";
@@ -346,7 +351,7 @@ fn lock() -> std::io::Result<std::fs::File> {
 
 /// Publish new files under unused names. The launcher is the single commit point.
 /// If writing it fails, the old files and launcher are still in place.
-fn commit(p: &Peek, staged: Option<tempfile::NamedTempFile>) -> std::io::Result<Installed> {
+fn commit(p: &Peek, staged: Option<Publish>) -> std::io::Result<Installed> {
     use std::io::Error;
     let _lock = lock()?;
     let old = p.previous.as_ref();
@@ -362,10 +367,10 @@ fn commit(p: &Peek, staged: Option<tempfile::NamedTempFile>) -> std::io::Result<
     let mut file = p.source.clone();
     let mut added = Vec::new();
     let result = (|| {
-        if let Some(tmp) = staged {
+        if let Some(publish) = staged {
             let stem = p.source.file_stem().unwrap_or_default().to_string_lossy();
             file = available(&dir(), &stem, "AppImage");
-            tmp.persist_noclobber(&file)?;
+            publish(&file)?;
             added.push(file.clone());
         } else {
             use std::os::unix::fs::PermissionsExt;
@@ -422,7 +427,7 @@ fn install_file(p: &Peek) -> std::io::Result<Installed> {
         std::io::copy(&mut std::fs::File::open(&p.source)?, &mut tmp)?;
         tmp.as_file().set_permissions(std::fs::Permissions::from_mode(0o755))?;
         tmp.as_file().sync_all()?;
-        Some(tmp)
+        Some(Box::new(move |to: &Path| tmp.persist_noclobber(to).map(drop).map_err(|e| e.error)) as Publish)
     };
     if stamp(&p.source)? != p.stamp {
         return Err(std::io::Error::other("The file changed. Open it again."));

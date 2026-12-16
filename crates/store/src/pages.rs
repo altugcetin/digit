@@ -41,12 +41,26 @@ fn appimages(s: &Rc<Store>, b: &gtk::Box) {
     if list.is_empty() {
         return;
     }
+    s.check_appimages();
     b.append(&ui::heading(&format!("AppImages · {}", list.len())));
     let card = ui::card();
     for app in list {
+        use crate::appimage::update::Check;
+        let check = s.appimage_checks.borrow().get(&app.file).cloned();
+        let updating = s.busy.borrow().as_deref() == Some(&format!("appimage:{}", app.file.display()));
         let sub = if app.comment.is_empty() { app.file.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default() } else { app.comment.clone() };
-        let sub = if app.version.is_empty() { sub } else { format!("{} · {sub}", app.version) };
+        let sub = match (&check, app.version.is_empty()) {
+            (Some(Check::Available(o)), _) if !o.version.is_empty() => format!("{} → {} · {sub}", if app.version.is_empty() { "Update" } else { &app.version }, o.version),
+            (Some(Check::Available(_)), _) => format!("Update available · {sub}"),
+            (_, true) => sub,
+            (_, false) => format!("{} · {sub}", app.version),
+        };
         let (row, actions) = ui::row(None, &app.name, &sub);
+        row.set_tooltip_text(match &check {
+            Some(Check::Unknown) => Some("Doesn't say where its updates are. It may update itself"),
+            Some(Check::Failed(e)) => Some(e.as_str()),
+            _ => None,
+        });
         row.add_css_class("lockup");
         row.prepend(&file_icon(app.icon.as_deref(), "deployed_code"));
         let remove = ui::button("Remove", "");
@@ -60,9 +74,20 @@ fn appimages(s: &Rc<Store>, b: &gtk::Box) {
             s.refresh();
         });
         actions.append(&remove);
-        let open = ui::button("Open", "accent");
-        open.connect_clicked(move |_| crate::appimage::launch(&app));
+        let offer = match check { Some(Check::Available(o)) => Some(o), _ => None };
+        let open = ui::button("Open", if offer.is_some() { "" } else { "accent" });
+        let launched = app.clone();
+        open.connect_clicked(move |_| crate::appimage::launch(&launched));
         actions.append(&open);
+        if let Some(offer) = offer {
+            let update = ui::button(if updating { "Updating…" } else { "Update" }, "accent");
+            update.set_sensitive(!updating);
+            let weak = Rc::downgrade(s);
+            update.connect_clicked(move |_| {
+                if let Some(s) = weak.upgrade() { s.update_appimage(app.clone(), offer.clone()); }
+            });
+            actions.append(&update);
+        }
         card.append(&row);
     }
     b.append(&card);
