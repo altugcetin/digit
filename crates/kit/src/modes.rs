@@ -22,25 +22,14 @@ pub const ICONS: &[(&str, &str)] = &[
 pub struct Mode {
     pub name: String,
     pub icon: String,
-    pub color: String,
     pub accent: Option<String>,
     pub wallpaper: Option<String>,
     pub dnd: Option<bool>,
     pub awake: Option<bool>,
     pub night: Option<bool>,
     pub power: Option<String>,
-    pub brightness: Option<u8>,
-    pub display_off: Option<u16>,
-    pub volume: Option<u8>,
-    pub mute_mic: bool,
-    pub output: Option<String>,
     pub allow: Vec<String>,
-    pub privacy: bool,
     pub pins: Option<Vec<String>>,
-    pub launch: Vec<String>,
-    pub workspace: Option<u8>,
-    pub focus: Option<u16>,
-    pub rest: u16,
     pub triggers: Triggers,
 }
 
@@ -51,11 +40,6 @@ pub struct Triggers {
     pub weekdays: bool,
     pub apps: Vec<String>,
     pub wifi: String,
-    pub external: bool,
-    pub fullscreen: bool,
-    pub battery: Option<u8>,
-    pub recording: bool,
-    pub sharing: bool,
 }
 
 #[derive(Default)]
@@ -64,17 +48,11 @@ pub struct Context {
     pub day: i32,
     pub apps: Vec<String>,
     pub wifi: String,
-    pub external: bool,
-    pub fullscreen: bool,
-    pub battery: Option<u8>,
-    pub recording: bool,
-    pub sharing: bool,
 }
 
 impl Triggers {
     pub fn enabled(&self) -> bool {
-        self.hours.is_some() || !self.apps.is_empty() || !self.wifi.is_empty() || self.external
-            || self.fullscreen || self.battery.is_some() || self.recording || self.sharing
+        self.hours.is_some() || !self.apps.is_empty() || !self.wifi.is_empty()
     }
 
     pub fn matches(&self, c: &Context) -> bool {
@@ -87,8 +65,20 @@ impl Triggers {
             inside && (!self.weekdays || (1..=5).contains(&day))
         });
         time || self.apps.iter().any(|a| c.apps.contains(a)) || (!self.wifi.is_empty() && self.wifi == c.wifi)
-            || self.external && c.external || self.fullscreen && c.fullscreen || self.recording && c.recording
-            || self.sharing && c.sharing || self.battery.zip(c.battery).is_some_and(|(limit, level)| level <= limit)
+    }
+}
+
+impl Triggers {
+    /// What turns the mode on, in a few words: "Weekdays 09:00–17:00 · On Office".
+    pub fn summary(&self) -> Option<String> {
+        let clock = |m: u16| format!("{:02}:{:02}", m / 60, m % 60);
+        let mut parts = Vec::new();
+        if let Some((from, to)) = self.hours {
+            parts.push(format!("{} {}\u{2013}{}", if self.weekdays { "Weekdays" } else { "Daily" }, clock(from), clock(to)));
+        }
+        if !self.wifi.is_empty() { parts.push(format!("On {}", self.wifi)); }
+        if !self.apps.is_empty() { parts.push("With an app open".into()); }
+        (!parts.is_empty()).then(|| parts.join(" \u{b7} "))
     }
 }
 
@@ -96,6 +86,12 @@ impl Mode {
     pub fn glyph(&self) -> &'static str {
         ICONS.iter().find(|(icon, _)| *icon == self.icon).map_or("star", |p| p.0)
     }
+}
+
+fn valid(name: &str) -> Result<&str, String> {
+    let name = name.trim();
+    if name.is_empty() || name.chars().any(char::is_control) { return Err("Enter a name".into()); }
+    Ok(name)
 }
 
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize)]
@@ -108,23 +104,16 @@ pub struct Modes {
     pub indicator: bool,
     pub automatic: bool,
     pub suppressed: Option<String>,
-    pub break_at: Option<i64>,
 }
 
 impl Default for Modes {
     fn default() -> Self {
-        let profiles = [
-            (0, 5, Some(true), None),
-            (1, 4, None, None),
-            (2, 6, Some(true), Some(true)),
-            (3, 7, Some(true), Some(false)),
-            (4, 2, Some(true), Some(true)),
-            (5, 1, Some(true), Some(true)),
-        ].into_iter().map(|(i, c, dnd, awake): (usize, usize, _, _)| {
-            let (icon, name) = ICONS[i];
-            Mode { name: name.into(), icon: icon.into(), color: crate::style::ACCENTS[c].0.into(), dnd, awake, ..Default::default() }
-        }).collect();
-        Self { profiles, active: None, last: None, until: None, indicator: true, automatic: false, suppressed: None, break_at: None }
+        let profiles = [(0, Some(true), None), (1, None, None), (2, Some(true), Some(true)), (3, Some(true), Some(false))]
+            .into_iter().map(|(i, dnd, awake)| {
+                let (icon, name) = ICONS[i];
+                Mode { name: name.into(), icon: icon.into(), dnd, awake, ..Default::default() }
+            }).collect();
+        Self { profiles, active: None, last: None, until: None, indicator: true, automatic: false, suppressed: None }
     }
 }
 
@@ -145,7 +134,6 @@ impl Modes {
 
     pub fn clear(&mut self) {
         self.automatic = false;
-        self.break_at = None;
         self.active = None;
         self.until = None;
     }
@@ -174,21 +162,9 @@ impl Modes {
         self.profiles.iter().find(|m| &m.name == name)
     }
 
-    pub fn private(&self) -> bool {
-        self.current_raw().is_some_and(|m| m.privacy)
-    }
-
     pub fn allows_notification(&self, id: &str, quiet: bool, urgent: bool) -> bool {
-        if self.private() { return false; }
         !quiet || urgent || self.current_raw().is_some_and(|m| m.allow.iter().any(|app|
             app.trim_end_matches(".desktop").eq_ignore_ascii_case(id.trim_end_matches(".desktop"))))
-    }
-
-    pub fn countdown(&self, at: i64) -> Option<(bool, i64)> {
-        let pause = self.break_at?;
-        let resting = at >= pause;
-        let end = if resting { self.until? } else { pause };
-        Some((resting, (end - at).max(0)))
     }
 
     /// A manual choice wins. Closing an automatic mode suppresses it until its trigger clears.
@@ -209,15 +185,11 @@ impl Modes {
     pub fn select(&mut self, name: Option<&str>, until: Option<i64>) -> Result<(), String> {
         if let Some(name) = name {
             let m = self.find(name).ok_or("Unknown mode")?;
-            let name = m.name.clone();
-            let pause = m.focus.filter(|_| until.is_none()).map(|n| now() + i64::from(n) * 60);
-            let end = pause.map(|p| p + i64::from(m.rest) * 60);
+            self.active = Some(m.name.clone());
             self.automatic = false;
             self.suppressed = None;
-            self.break_at = pause;
-            self.active = Some(name);
             self.last = self.active.clone();
-            self.until = until.or(end);
+            self.until = until;
         } else {
             if self.automatic { self.suppressed = self.active.clone(); }
             self.clear();
@@ -236,42 +208,40 @@ impl Modes {
         self.select(name.as_deref(), None)
     }
 
-    pub fn replace(&mut self, old: Option<&Mode>, new: Option<Mode>) -> Result<(), String> {
-        if let Some(m) = &new {
-            if m.name.trim().is_empty() || m.name.chars().any(char::is_control) {
-                return Err("Enter a name".into());
-            }
-            if let Some(other) = self.find(&m.name)
-                && Some(other) != old
-            {
-                return Err("That name is already in use".into());
-            }
-        }
-        if let Some(old) = old {
-            let i = self
-                .profiles
-                .iter()
-                .position(|m| m == old)
-                .ok_or("This mode changed. Reopen the editor.")?;
-            let next = new.as_ref().map(|m| m.name.clone());
-            if self.active.as_ref() == Some(&old.name) {
-                self.active = next.clone();
-                if next.is_none() { self.clear(); }
-            }
-            if self.suppressed.as_ref() == Some(&old.name) { self.suppressed = next.clone(); }
-            if self.last.as_ref() == Some(&old.name) {
-                self.last = next;
-            }
-            if let Some(new) = new {
-                self.profiles[i] = new;
-            } else {
-                self.profiles.remove(i);
-            }
-        } else if let Some(new) = new {
-            self.profiles.push(new);
+    pub fn rename(&mut self, old: &str, new: &str) -> Result<(), String> {
+        let new = valid(new)?;
+        if self.find(new).is_some_and(|m| m.name != old) { return Err("That name is already in use".into()); }
+        let mode = self.profiles.iter_mut().find(|m| m.name == old).ok_or("This mode was removed")?;
+        mode.name = new.into();
+        for slot in [&mut self.active, &mut self.last, &mut self.suppressed] {
+            if slot.as_deref() == Some(old) { *slot = Some(new.into()); }
         }
         Ok(())
     }
+
+    pub fn remove(&mut self, name: &str) {
+        self.profiles.retain(|m| m.name != name);
+        if self.active.as_deref() == Some(name) { self.clear(); }
+        for slot in [&mut self.last, &mut self.suppressed] {
+            if slot.as_deref() == Some(name) { *slot = None; }
+        }
+    }
+
+    /// Adds a blank mode under the first free "New mode" name and returns that name.
+    pub fn add(&mut self) -> String {
+        let name = (1..).map(|n| if n == 1 { "New mode".to_string() } else { format!("New mode {n}") })
+            .find(|n| self.find(n).is_none()).unwrap_or_default();
+        self.profiles.push(Mode { name: name.clone(), icon: "star".into(), ..Default::default() });
+        name
+    }
+}
+
+/// Changes one profile, found by its name, under the preferences lock.
+pub fn update(name: &str, change: impl FnOnce(&mut Mode)) -> Result<(), String> {
+    edit(|m| {
+        change(m.profiles.iter_mut().find(|p| p.name == name).ok_or("This mode was removed")?);
+        Ok(())
+    })
 }
 
 pub fn edit(change: impl FnOnce(&mut Modes) -> Result<(), String>) -> Result<(), String> {
@@ -304,27 +274,22 @@ mod tests {
         let mut modes = Modes::default();
         let end = Some(now() + 3600);
         modes.select(Some("work"), end).unwrap();
-        let old = modes.current().unwrap().clone();
-        let new = Mode {
-            name: "Deep work".into(),
-            ..old.clone()
-        };
-        modes.replace(Some(&old), Some(new.clone())).unwrap();
-        assert_eq!(modes.current(), Some(&new));
-        assert_eq!(modes.until, end);
-        modes.replace(Some(&new), None).unwrap();
+        modes.rename("Work", " Deep work ").unwrap();
+        assert_eq!(modes.current().map(|m| m.name.as_str()), Some("Deep work"));
+        assert_eq!((modes.last.as_deref(), modes.until), (Some("Deep work"), end));
+        modes.remove("Deep work");
         assert_eq!((modes.active, modes.last, modes.until), (None, None, None));
     }
+
     #[test]
-    fn privacy_wins_over_urgent_and_allowed_notifications() {
+    fn allowed_and_urgent_notifications_pass_do_not_disturb() {
         let mut m = Modes::default();
         m.profiles[0].allow.push("org.example.Chat.desktop".into());
         m.select(Some("Work"), None).unwrap();
         assert!(m.allows_notification("org.example.Chat", true, false));
         assert!(!m.allows_notification("Mail", true, false));
         assert!(m.allows_notification("Mail", true, true));
-        m.profiles[0].privacy = true;
-        assert!(!m.allows_notification("org.example.Chat", false, true));
+        assert!(m.allows_notification("Mail", false, false));
     }
 
     #[test]
@@ -334,8 +299,6 @@ mod tests {
         m.triggers.hours = Some((540, 1020));
         m.triggers.apps.push("editor.desktop".into());
         m.pins = Some(Vec::new());
-        m.volume = Some(0);
-        m.launch.push("terminal.desktop".into());
         let text = toml::to_string_pretty(&modes).unwrap();
         assert_eq!(toml::from_str::<Modes>(&text).unwrap(), modes);
     }
@@ -351,9 +314,9 @@ mod tests {
     #[test]
     fn manual_choices_and_dismissal_override_automation() {
         let mut m = Modes::default();
-        m.profiles[0].triggers.sharing = true;
-        m.profiles[1].triggers.sharing = true;
-        let on = Context { sharing: true, ..Default::default() };
+        m.profiles[0].triggers.wifi = "Office".into();
+        m.profiles[1].triggers.wifi = "Office".into();
+        let on = Context { wifi: "Office".into(), ..Default::default() };
         assert!(m.evaluate(&on));
         assert_eq!(m.active.as_deref(), Some("Work"));
         m.select(None, None).unwrap();
@@ -368,9 +331,9 @@ mod tests {
     #[test]
     fn a_manual_timer_that_expired_while_offline_does_not_block_automation() {
         let mut m = Modes::default();
-        m.profiles[0].triggers.external = true;
+        m.profiles[0].triggers.wifi = "Office".into();
         m.select(Some("Sleep"), Some(now() - 1)).unwrap();
-        assert!(m.evaluate(&Context { external: true, ..Default::default() }));
+        assert!(m.evaluate(&Context { wifi: "Office".into(), ..Default::default() }));
         assert_eq!(m.active.as_deref(), Some("Work"));
         assert!(m.automatic);
         assert_eq!(m.until, None);
@@ -379,46 +342,40 @@ mod tests {
     #[test]
     fn a_dismissed_mode_stays_off_across_a_higher_priority_trigger() {
         let mut m = Modes::default();
-        m.profiles[0].triggers.recording = true;
+        m.profiles[0].triggers.apps.push("editor.desktop".into());
         m.profiles[1].triggers.wifi = "Home".into();
         let mut c = Context { wifi: "Home".into(), ..Default::default() };
         assert!(m.evaluate(&c));
         m.select(None, None).unwrap();
-        c.recording = true;
+        c.apps.push("editor.desktop".into());
         assert!(m.evaluate(&c));
-        c.recording = false;
+        c.apps.clear();
         assert!(m.evaluate(&c));
         assert_eq!(m.active, None);
         assert!(!m.evaluate(&c));
     }
 
     #[test]
-    fn focus_timer_has_one_break_and_an_explicit_duration_wins() {
-        let mut m = Modes::default();
-        m.profiles[0].focus = Some(25);
-        m.profiles[0].rest = 5;
-        m.select(Some("work"), None).unwrap();
-        let pause = m.break_at.unwrap();
-        assert_eq!(m.countdown(pause - 1), Some((false, 1)));
-        assert_eq!(m.countdown(pause), Some((true, 300)));
-        m.select(Some("work"), Some(pause)).unwrap();
-        assert_eq!(m.countdown(pause), None);
+    fn duplicates_and_blank_names_leave_the_list_unchanged() {
+        let mut modes = Modes::default();
+        assert!(modes.rename("Personal", "wOrK").is_err());
+        assert!(modes.rename("Personal", "  ").is_err());
+        assert!(modes.rename("Gone", "Other").is_err());
+        assert_eq!(modes, Modes::default());
+        modes.rename("Work", "WORK").unwrap();
+        assert_eq!(modes.profiles[0].name, "WORK");
     }
 
     #[test]
-    fn duplicates_and_stale_edits_leave_the_list_unchanged() {
+    fn new_modes_get_the_first_free_name_and_a_rule_summary() {
         let mut modes = Modes::default();
-        let old = modes.profiles[0].clone();
-        let duplicate = Mode {
-            name: "wOrK".into(),
-            ..old.clone()
-        };
-        assert!(modes.replace(None, Some(duplicate)).is_err());
-        assert_eq!(modes, Modes::default());
-        modes.replace(Some(&old), None).unwrap();
-        let deleted = modes.clone();
-        assert!(modes.replace(Some(&old), Some(old.clone())).is_err());
-        assert_eq!(modes, deleted);
+        assert_eq!(modes.add(), "New mode");
+        assert_eq!(modes.add(), "New mode 2");
+        let mut t = Triggers { hours: Some((540, 1020)), weekdays: true, ..Default::default() };
+        assert_eq!(t.summary().as_deref(), Some("Weekdays 09:00\u{2013}17:00"));
+        t.wifi = "Office".into();
+        assert_eq!(t.summary().as_deref(), Some("Weekdays 09:00\u{2013}17:00 \u{b7} On Office"));
+        assert_eq!(Triggers::default().summary(), None);
     }
 
     #[test]

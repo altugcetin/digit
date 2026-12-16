@@ -1,10 +1,8 @@
-mod devices;
-
 use crate::app::App;
 use kit::modes::{self, Modes};
 use std::rc::Rc;
 
-const USAGE: &str = "mode list | status | outputs | set NAME [--duration 30m|2h] | toggle [NAME] | off";
+const USAGE: &str = "mode list | status | set NAME [--duration 30m|2h] | toggle [NAME] | off";
 
 fn duration(text: &str) -> Option<i64> {
     let (value, unit) = text.split_at_checked(text.len().checked_sub(1)?)?;
@@ -29,7 +27,7 @@ pub fn command(args: &[String]) -> String {
                     .to_string()
             } else {
                 let active = modes.current();
-                serde_json::json!({"active":active.map(|m|&m.name),"until":active.and(modes.until),"automatic":modes.automatic,"timer":timer(&modes)})
+                serde_json::json!({"active":active.map(|m|&m.name),"until":active.and(modes.until),"automatic":modes.automatic})
                     .to_string()
             };
         }
@@ -47,7 +45,20 @@ pub fn command(args: &[String]) -> String {
     result.map_or_else(|e| e, |()| "ok".into())
 }
 
-// Renaming an active profile must not move the user to another workspace or reopen apps.
+/// How a mode stands, for its rows: "Until 18:00", "On", or what would turn it on.
+pub fn state(modes: &Modes, mode: &modes::Mode) -> String {
+    if modes.current() != Some(mode) {
+        return mode.triggers.summary().unwrap_or_else(|| "Off".into());
+    }
+    let until = modes.until.and_then(|t| gtk::glib::DateTime::from_unix_local(t).ok()).and_then(|t| t.format("Until %H:%M").ok());
+    match until {
+        Some(t) => t.to_string(),
+        None if modes.automatic => "On automatically".into(),
+        None => "On".into(),
+    }
+}
+
+// Renaming an active profile keeps the user's own toggles; switching profiles reapplies them.
 fn switched(before: &Modes, next: &Modes) -> bool {
     match (before.current_raw(), next.current_raw()) {
         (Some(old), Some(new)) => old.name != new.name && next.profiles.iter().any(|p| p.name == old.name),
@@ -64,20 +75,12 @@ pub fn apply(app: &Rc<App>, before: Option<&Modes>, next: &Modes) {
     let new = next.current_raw();
     let base = |key: &str| kit::theme::state_dir().join(key).exists();
     let switched = before.is_some_and(|m| switched(m, next));
-    devices::apply(old, new, before.is_none());
-    if switched && let Some(mode) = new { enter(app, mode); }
     if before.is_some() && old.and_then(|m| m.pins.as_ref()) != new.and_then(|m| m.pins.as_ref()) {
         crate::dock::mode_changed(app);
     }
     if before.is_some() && (old.and_then(|m| m.night) != new.and_then(|m| m.night)
         || switched && new.is_some_and(|m| m.night.is_some())) {
         crate::night::mode_changed(app);
-    }
-    if before.is_none_or(|m| m.private() != next.private()) {
-        crate::clip::privacy(next.private());
-        if next.private() { app.hide_private_content(); }
-        crate::launcher::clips_changed(app);
-        crate::dock::badges(app);
     }
     let dnd = new.and_then(|m| m.dnd);
     let awake = new.and_then(|m| m.awake);
@@ -96,23 +99,10 @@ pub fn apply(app: &Rc<App>, before: Option<&Modes>, next: &Modes) {
     }
     if let Some(end) = next.until && before.and_then(|m| m.until) != Some(end) {
         let weak = Rc::downgrade(app);
-        let mut resting = next.countdown(modes::now()).is_some_and(|x| x.0);
-        gtk::glib::timeout_add_seconds_local(1, move || {
-            use gtk::glib::ControlFlow;
-            let Some(app) = weak.upgrade() else { return ControlFlow::Break };
-            if app.prefs.borrow().modes.until != Some(end) { return ControlFlow::Break; }
-            let now = modes::now();
-            let countdown = app.prefs.borrow().modes.countdown(now);
-            if let Some((pause, _)) = countdown {
-                if now >= end || (pause && !resting) {
-                    let text = if now >= end { "Focus session finished" } else { "Time for a break" };
-                    app.request(crate::app::Peek::Note { text: text.into() });
-                }
-                resting = pause;
-                for n in app.notches.borrow().iter() { n.restrip(); }
-                if let Some(c) = app.control.borrow().as_ref() { c.timer_changed(); }
-            }
-            if now < end { return ControlFlow::Continue; }
+        let wait = u32::try_from((end - modes::now()).max(0)).unwrap_or(u32::MAX);
+        gtk::glib::timeout_add_seconds_local_once(wait, move || {
+            let Some(app) = weak.upgrade() else { return };
+            if app.prefs.borrow().modes.until != Some(end) { return; }
             if let Err(e) = modes::edit(|m| {
                 if m.until == Some(end) { m.clear(); }
                 Ok(())
@@ -120,37 +110,8 @@ pub fn apply(app: &Rc<App>, before: Option<&Modes>, next: &Modes) {
                 eprintln!("digit: {e}");
             }
             app.apply_prefs(crate::config::Prefs::from(&crate::config::load()));
-            ControlFlow::Break
         });
     }
-}
-
-pub fn timer(modes: &Modes) -> Option<String> {
-    let (rest, seconds) = modes.countdown(modes::now())?;
-    Some(format!("{}{:02}:{:02}", if rest { "Break " } else { "" }, seconds / 60, seconds % 60))
-}
-
-fn enter(app: &Rc<App>, mode: &modes::Mode) {
-    if crate::lock::active() || (mode.workspace.is_none() && mode.launch.is_empty()) { return; }
-    let output = app.spaces.borrow().iter().find(|s| s.focused).map(|s| s.output.clone()).unwrap_or_else(|| app.primary_name());
-    let index = mode.workspace;
-    let weak = Rc::downgrade(app);
-    let mode = mode.clone();
-    gtk::glib::spawn_future_local(async move {
-        if crate::lock::active() || weak.upgrade().is_none_or(|app| app.prefs.borrow().modes.active.as_ref() != Some(&mode.name)) { return; }
-        if let Some(index) = index.filter(|n| *n > 0) {
-            let _ = gtk::gio::spawn_blocking(move || kit::wm::focus_space_index(u64::from(index), &output)).await;
-        }
-        let Some(app) = weak.upgrade() else { return };
-        if app.prefs.borrow().modes.active.as_ref() != Some(&mode.name) || crate::lock::active() { return; }
-        let list = app.apps.list();
-        for id in &mode.launch {
-            if let Some(entry) = list.iter().find(|e| &e.id == id)
-                && !app.running.borrow().iter().any(|w| app.apps.find(&w.app_id).and_then(|i| list.get(i)).is_some_and(|e| &e.id == id)) {
-                app.apps.launch(entry);
-            }
-        }
-    });
 }
 
 // Coalesce changes from clocks, devices and the compositor. A manual selection can race
@@ -164,20 +125,12 @@ pub fn changed() {
 }
 
 pub fn watch(app: &Rc<App>) {
-    use gtk::{gio, glib};
+    use gtk::glib;
     let weak = Rc::downgrade(app);
     let events = EVENTS.with(|(_, rx)| rx.clone());
     glib::spawn_future_local(async move {
         loop {
-            // For fullscreen only, the compositor has no common state-change event.
-            let poll = weak.upgrade().is_some_and(|a| {
-                let prefs = a.prefs.borrow();
-                let m = &prefs.modes;
-                (m.active.is_none() || m.automatic) && m.profiles.iter().any(|p| p.triggers.fullscreen)
-            });
-            if poll {
-                let _ = futures_util::future::select(Box::pin(events.recv()), glib::timeout_future(std::time::Duration::from_secs(2))).await;
-            } else if events.recv().await.is_err() { break; }
+            if events.recv().await.is_err() { break; }
             let Some(app) = weak.upgrade() else { break };
             let mut modes = {
                 let prefs = app.prefs.borrow();
@@ -187,14 +140,9 @@ pub fn watch(app: &Rc<App>) {
                 m.clone()
             };
             let Some(time) = glib::DateTime::now_local().ok() else { continue };
-            let screens: Vec<_> = kit::screens::all().iter().map(kit::screens::name).collect();
             let mut c = modes::Context {
                 minute: (time.hour() * 60 + time.minute()) as u16, day: time.day_of_week(),
-                external: screens.len() > 1,
                 wifi: app.wifi_ssid.borrow().clone(),
-                battery: app.battery.get().filter(|b| !b.powered()).map(|b| b.level),
-                sharing: app.lights.borrow().screen > 0,
-                recording: crate::gsr::status().is_some_and(|s| s.taping || s.mode != crate::gsr::Mode::Replay),
                 ..Default::default()
             };
             if modes.profiles.iter().any(|p| !p.triggers.apps.is_empty()) {
@@ -203,10 +151,6 @@ pub fn watch(app: &Rc<App>) {
                     if let Some(e) = app.apps.find(&w.app_id).and_then(|i| list.get(i)) { c.apps.push(e.id.clone()); }
                 }
             }
-            if modes.profiles.iter().any(|p| p.triggers.fullscreen) {
-                c.fullscreen = gio::spawn_blocking(move || screens.iter().any(|s| kit::wm::fullscreen_on(s))).await.unwrap_or(false);
-            }
-            if !events.is_empty() { continue; }
             if modes.evaluate(&c) && let Err(e) = modes::edit(|m| { m.evaluate(&c); Ok(()) }) {
                 eprintln!("digit: automatic mode: {e}");
             }
@@ -218,13 +162,11 @@ pub fn watch(app: &Rc<App>) {
 mod tests {
     use super::*;
     #[test]
-    fn renaming_a_live_mode_does_not_repeat_entry_actions() {
+    fn renaming_a_live_mode_is_not_a_switch() {
         let mut before = Modes::default();
         before.select(Some("Work"), None).unwrap();
         let mut next = before.clone();
-        let old = before.current().unwrap();
-        let renamed = modes::Mode { name: "Writing".into(), ..old.clone() };
-        next.replace(Some(old), Some(renamed)).unwrap();
+        next.rename("Work", "Writing").unwrap();
         assert!(!switched(&before, &next));
         let before = next.clone();
         next.select(Some("Personal"), None).unwrap();

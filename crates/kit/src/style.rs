@@ -432,6 +432,8 @@ entry.side-search {{ margin: 0 2px 10px 2px; }}
 .title {{ font-size: 28px; font-weight: 650; }}
 .lead {{ color: {meta}; font-size: 14px; margin-bottom: 8px; }}
 .heading {{ font-size: 13px; font-weight: 600; color: {meta}; margin: 20px 6px 8px 6px; }}
+/* A group's name inside a card, lined up with the rows' text. */
+.heading.inset {{ margin: 14px 14px 2px 14px; }}
 .card {{ background: @d_card; border-radius: var(--r-card); padding: 6px; }}
 /* A setting that belongs to the one above it, set in under it. */
 .row.nested {{ padding-left: 40px; }}

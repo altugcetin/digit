@@ -85,7 +85,6 @@ pub fn apply(app: &App) {
     let mins = |m: f64| if m > 0.0 { (m * 60.0).round().max(30.0) as u32 } else { 0 };
     let saved = kit::prefs::read();
     let (off, sleep) = if app.power.borrow().on_battery() { kit::power::battery_idle(&saved) } else { (prefs.idle_off, prefs.idle_sleep) };
-    let off = prefs.modes.current_raw().and_then(|m| m.display_off).map_or(off, f64::from);
     let keys = if kit::power::has_keyboard_light() { kit::power::keyboard_idle(&saved) } else { 0 };
     // Kept awake: nothing dims, locks, turns off or sleeps. Only the keyboard light goes out.
     let awake = app.awake.borrow().as_ref().is_some_and(|a| a.on());

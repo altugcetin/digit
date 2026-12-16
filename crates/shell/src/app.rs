@@ -476,7 +476,6 @@ impl App {
         }
         self.changed();
         self.history_changed();
-        crate::modes::changed();
         self.spot_call();
         let calling = |n: &String| self.prefs.borrow().calls(n);
         let started = if let Some(who) = after.mic.iter().find(|n| !before.mic.contains(n) && !calling(n)) {
@@ -849,12 +848,6 @@ impl App {
         for n in self.notches.borrow().iter() {
             n.restrip();
         }
-    }
-
-    pub fn hide_private_content(self: &Rc<Self>) {
-        self.queue.borrow_mut().retain(|q| !matches!(q.peek, Peek::Notification { .. }));
-        let showing = matches!(*self.peek.borrow(), Some(Peek::Notification { .. }));
-        if showing { self.dismiss(Ending::Expired); }
     }
 
     pub fn history_changed(&self) {

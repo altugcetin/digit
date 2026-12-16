@@ -358,7 +358,6 @@ fn reshape(app: &Rc<App>, output: &str) {
 }
 
 fn place(app: &Rc<App>) {
-    modes::changed();
     let monitors = kit::screens::all();
     for m in &monitors {
         watch_monitor(app, m);

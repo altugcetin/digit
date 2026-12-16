@@ -78,7 +78,7 @@ with no restart or logout.
 | Page | What you set there |
 | --- | --- |
 | **Appearance** | Light or dark, accent color, how round things are, glass surfaces |
-| **Modes** | Desktop profiles, focus timers, privacy and automatic switching |
+| **Modes** | Profiles that change your accent, wallpaper, Do Not Disturb and more, by hand or on a schedule |
 | **Desktop** | Wallpaper, desktop icons and clock, what the screen corners open |
 | **Notch and menu bar** | Notch, Dynamic Island or bar, and what each panel shows |
 | **Dock** | Size, magnification, position and auto-hide |
@@ -91,32 +91,20 @@ follow those colors too.
 
 ### Modes
 
-Open Control Center with Alt+C and expand Modes. Choose a name to turn a mode
-on or off, or pick **1h** or **2h** for a timer. The main tile toggles the last
-mode you used. Only one mode runs at a time.
+Open Control Center with Alt+C and unfold Modes. Each mode has a switch, and
+**1 h** or **2 h** appear on hover to run it for a while. The tile itself turns
+the last mode you used on or off. Only one mode runs at a time, and turning it off
+brings your usual settings back.
 
-In Settings > Modes, choose **Edit** or **Create** to expand a row. Changes
-take effect when you save. **Default** follows your usual preference.
+In Settings > Modes, click a mode to unfold it. Changes save at once.
 
-- **Appearance** sets the icon, its color, wallpaper and accent.
-- **Behavior** controls Do Not Disturb, app exceptions, privacy, Keep Awake,
-  Night Light, display timeout, brightness, power, audio and Dock favorites.
-  You can also switch workspaces and open apps on entry. Leaving the mode
-  restores overrides where the devices are available. It leaves windows open
-  and keeps you on your current workspace.
-- **Automation** can start a mode on a schedule, while an app has a window,
-  on a Wi-Fi network, with multiple displays, on low battery while unplugged,
-  in full screen or during recording or screen sharing. Any one rule is enough.
-  Manual choices take priority, then the first match in the list. Turning off
-  an automatic mode keeps it off until its rules stop matching.
-
-The focus timer runs once on manual activation, with an optional break before
-the mode ends. Control Center and the menu bar show the countdown. Picking an
-explicit duration overrides the focus timer. Timers survive shell restarts.
-
-Privacy hides Digit's notifications, Dock badges, desktop icons and clipboard
-history, and pauses clipboard collection. It does not hide app windows. Screen
-capture detection can lag, so turn privacy on before sharing sensitive content.
+- **Appearance**: name, icon, accent (it also colors the icon) and wallpaper.
+- **While it's on**: Do Not Disturb with the apps still allowed through, Keep
+  Awake, Night Light, the power mode and Dock favorites of its own. **Default**
+  keeps your usual choice.
+- **Turn on by itself**: on a schedule, on a Wi-Fi network or while an app has a
+  window. Any one rule is enough. A choice you make by hand comes first, and an
+  automatic mode you turn off stays off until its rules stop matching.
 
 ### Your own compositor config
 
@@ -153,6 +141,7 @@ digitctl mode list
 digitctl mode set work --duration 90m
 digitctl mode toggle gaming
 digitctl mode status          # active name and expiry in Unix seconds
+digit msg control modes       # Control Center with the modes unfolded
 digitctl mode off
 digit msg dnd toggle          # Do Not Disturb
 digit msg night on            # Night Light

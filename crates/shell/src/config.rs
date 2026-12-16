@@ -457,7 +457,6 @@ impl From<&Config> for Prefs {
         let mut modes = c.modes.clone();
         // Discard an expired activation even if its cleanup write failed or the shell was stopped.
         if modes.current().is_none() { modes.clear(); }
-        let desktop_icons = c.desktop_icons && !modes.private();
         let ui_accent = modes.accent(&c.ui_accent).to_owned();
         Self {
             modes,
@@ -495,7 +494,7 @@ impl From<&Config> for Prefs {
             weather_city: c.weather_city.clone(),
             weather_unit: c.weather_unit.clone(),
             desktop_widget: c.desktop_widget.clone(),
-            desktop_icons,
+            desktop_icons: c.desktop_icons,
             desktop_battery: c.desktop_battery.clone(),
             apps_hidden: c.apps_hidden.clone(),
             apps_shown: c.apps_shown.clone(),

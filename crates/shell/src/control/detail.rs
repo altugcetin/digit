@@ -24,6 +24,7 @@ const NETS: usize = 8;
 pub(super) enum D {
     Expand(Tile),
     Mode(usize, i64),
+    ModesOff,
     Visible,
     Scan,
     WifiScan,
@@ -207,18 +208,36 @@ impl State {
             Item::Mode(i) => {
                 let modes = &self.app.prefs.borrow().modes;
                 let Some(mode) = modes.profiles.get(i) else { return };
-                let on = modes.current() == Some(mode);
-                let key = Hit::Detail(D::Mode(i, 0));
-                let lit = self.feel.on(key, on, now);
-                let bg = pal.tile(0.07 + self.feel.glow(key, now) * 0.07);
-                let ink = pal.on_accent.mix(pal.ink_main, lit);
-                fill(s, &rounded(x, y + 2.0, w - 98.0, h - 4.0, 14.0 * self.app.round()), pal.accent.mix(bg, lit));
-                let color = kit::palette::Rgb::hex(&mode.color).unwrap_or(pal.accent);
-                draw::icon(s, canvas, cfg, mode.glyph(), 20.0, on, pal.on_accent.mix(color, lit), x + 22.0, mid);
-                draw::text(s, canvas, cfg, &mode.name, 14.0, Face::Text(560), ink, x + 42.0, mid, w - 150.0, pango::Alignment::Left);
-                hits.push((D::Mode(i, 0), x, y, w - 98.0, h));
-                self.pill(s, pal, x + w - 48.0, mid, "1h", false, D::Mode(i, 3600), now, hits);
-                self.pill(s, pal, x + w, mid, "2h", false, D::Mode(i, 7200), now, hits);
+                let active = modes.current() == Some(mode);
+                let hovered = matches!(self.hover, Some(Hit::Detail(D::Mode(j, _))) if j == i);
+                let lit = self.feel.glow(Hit::Detail(D::Mode(i, 0)), now);
+                if lit > 0.01 {
+                    fill(s, &rounded(x, y + 2.0, w, h - 4.0, 14.0), faint(pal.tile(0.07), lit));
+                }
+                hits.push((D::Mode(i, 0), x, y + 2.0, w, h - 4.0));
+                // A mode's own accent marks it; without one it takes the shell's.
+                let tint = mode.accent.as_deref().and_then(kit::style::custom_accent).map_or(pal.accent, |c| c.0);
+                fill(s, &rounded(x + 6.0, mid - 16.0, 32.0, 32.0, 16.0), if active { tint.alpha(0.22) } else { pal.raised });
+                draw::icon(s, canvas, cfg, mode.glyph(), 18.0, active, if active { tint } else { pal.ink_meta }, x + 22.0, mid);
+                let sub = crate::modes::state(modes, mode);
+                let right = if hovered { 140.0 } else { 52.0 };
+                let tw = w - 50.0 - right;
+                draw::text(s, canvas, cfg, &mode.name, 14.0, Face::Text(540), pal.ink_main, x + 48.0, y + 17.0, tw, pango::Alignment::Left);
+                draw::text(s, canvas, cfg, &sub, 12.5, Face::Text(420), pal.ink_meta, x + 48.0, y + 33.0, tw, pango::Alignment::Left);
+                let (sw_w, sw_h) = (40.0, 24.0);
+                let sx = x + w - sw_w - 8.0;
+                let sy = mid - sw_h / 2.0;
+                let on = self.feel.on(Hit::Detail(D::Mode(i, 0)), active, now);
+                fill(s, &rounded(sx, sy, sw_w, sw_h, sw_h / 2.0), pal.accent.mix(pal.ink_main.alpha(0.18), on));
+                let knob = sw_h - 6.0;
+                let kx = sx + 3.0 + (sw_w - knob - 6.0) * on;
+                fill(s, &rounded(kx, sy + 3.0, knob, knob, knob / 2.0), pal.on_accent.mix(pal.ink_main, on));
+                if hovered {
+                    s.push_opacity(lit);
+                    self.pill(s, pal, sx - 8.0, mid, "2 h", false, D::Mode(i, 7200), now, hits);
+                    self.pill(s, pal, sx - 52.0, mid, "1 h", false, D::Mode(i, 3600), now, hits);
+                    s.pop();
+                }
             }
             Item::BtNote => {
                 let text = match self.bt.chosen() {
@@ -409,8 +428,9 @@ impl State {
                         self.small(s, pal, gx, fm, "bluetooth_searching", a.discovering.then_some(pal.accent), D::Scan, now, hits);
                     }
                 } else if t == Tile::Modes {
-                    draw::text(s, canvas, cfg, "Mode settings", 13.0, Face::Text(500), pal.ink_main, gx + 24.0, fm, w - 50.0, pango::Alignment::Left);
-                    hits.push((D::More, x, y, w, h));
+                    if self.app.prefs.borrow().modes.current().is_some() {
+                        self.pill(s, pal, x + w - 6.0, fm, "Turn off", false, D::ModesOff, now, hits);
+                    }
                 } else if self.wifi.enabled && self.wifi.device.is_some() {
                     gx += step;
                     self.small(s, pal, gx, fm, "sync", None, D::WifiScan, now, hits);
@@ -544,6 +564,9 @@ impl Control {
                     }
                 });
                 if let Err(e) = result { self.note(e); }
+            }
+            D::ModesOff => {
+                if let Err(e) = kit::modes::edit(|m| m.select(None, None)) { self.note(e); }
             }
             D::Visible => {
                 let Some(a) = adapter else { return };

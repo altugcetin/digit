@@ -218,6 +218,14 @@ pub fn show_sound(app: &Rc<App>) {
     }
 }
 
+/// Opens Control Center with the list of modes unfolded (`digit msg control modes`).
+pub fn show_modes(app: &Rc<App>) {
+    show_on(app, compositor::focused_output());
+    if let Some(c) = app.control.borrow().clone() && c.0.borrow().expand != Some(Tile::Modes) {
+        c.expand(Tile::Modes);
+    }
+}
+
 /// Where Control Center opens.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Mount {
@@ -574,17 +582,13 @@ impl Control {
                 Some(Hit::Close(i)) => Some(Hit::Row(i)),
                 Some(Hit::Detail(detail::D::Trust(i) | detail::D::Remove(i))) => Some(Hit::Detail(detail::D::Device(i))),
                 Some(Hit::Detail(detail::D::Forget(i))) => Some(Hit::Detail(detail::D::Net(i))),
+                Some(Hit::Detail(detail::D::Mode(i, s))) if s != 0 => Some(Hit::Detail(detail::D::Mode(i, 0))),
                 _ => None,
             };
             let keys: Vec<Hit> = hit.into_iter().chain(row).collect();
             s.feel.hover(&keys, glib::monotonic_time());
         }
         self.kick();
-    }
-
-    pub fn timer_changed(&self) {
-        let state = self.0.borrow();
-        if state.open { state.canvas.queue_draw(); }
     }
 
     pub fn changed(&self) {
@@ -818,8 +822,7 @@ impl Control {
         let now = glib::monotonic_time();
         // First, as rows that are swept away keep their room for a while.
         let app = s.app.clone();
-        if app.prefs.borrow().modes.private() { s.notes.reset(); }
-        else { s.notes.sync(&app.history.borrow(), now); }
+        s.notes.sync(&app.history.borrow(), now);
         let target = s.content().min(s.max_h);
         if s.height.target() < 1.0 {
             s.height.set(target);
@@ -1112,7 +1115,7 @@ impl State {
     fn content(&self) -> f64 {
         let rows = self.tiles().len().div_ceil(2) as f64;
         let tiles = rows * TILE_H + (rows - 1.0).max(0.0) * TILE_GAP;
-        let n = if self.app.prefs.borrow().modes.private() { 0 } else { self.app.history.borrow().len() };
+        let n = self.app.history.borrow().len();
         let list = if n == 0 { EMPTY } else { n as f64 * ROW }.max(self.notes.held());
         let detail = self.expand.map(|t| self.detail_height(t) * self.reveal.target()).unwrap_or(0.0);
         let cells = crate::batteries::list(&self.app).len();
@@ -1190,9 +1193,7 @@ impl State {
             Tile::Modes => {
                 let modes = &self.app.prefs.borrow().modes;
                 if let Some(mode) = modes.current() {
-                    let state = crate::modes::timer(modes).unwrap_or_else(|| modes.until.and_then(|t| glib::DateTime::from_unix_local(t).ok())
-                        .and_then(|t| t.format("Until %H:%M").ok()).map_or_else(|| if modes.automatic { "Automatic".into() } else { "On".into() }, |s| s.to_string()));
-                    (mode.glyph(), mode.name.clone(), state, true)
+                    (mode.glyph(), mode.name.clone(), crate::modes::state(modes, mode), true)
                 } else {
                     ("tune", "Modes".into(), "Off".into(), false)
                 }
@@ -1249,11 +1250,8 @@ impl State {
         let app = self.app.clone();
         let cfg = &app.cfg;
         let canvas = self.canvas.clone();
-        let hidden = app.prefs.borrow().modes.private();
-        let notices = app.history.borrow();
-        let history = if hidden { &[][..] } else { notices.as_slice() };
-        if hidden { self.notes.reset(); }
-        self.notes.sync(history, now);
+        let history = app.history.borrow();
+        self.notes.sync(&history, now);
         let h = self.height.value(now).max(1.0);
         let placed = self.placement(now);
         let shift = placed.y - self.placement_at(1.0, h).y;
@@ -1434,10 +1432,10 @@ impl State {
         y += HEAD;
         let none = if history.is_empty() { 1.0 - self.notes.leaving(now) } else { 0.0 };
         if none > 0.01 {
-            draw::text(s, &canvas, cfg, if hidden { "Notifications hidden" } else { "No notifications" }, 13.5, Face::Text(420), faint(pal.ink_faint, none), x0, y + EMPTY / 2.0, inner, pango::Alignment::Center);
+            draw::text(s, &canvas, cfg, "No notifications", 13.5, Face::Text(420), faint(pal.ink_faint, none), x0, y + EMPTY / 2.0, inner, pango::Alignment::Center);
         }
         let aside = if self.corner.is_left() { -1.0 } else { 1.0 };
-        for row in self.notes.rows(history, now) {
+        for row in self.notes.rows(&history, now) {
             let ry = y + row.at;
             if ry > bottom || ry + ROW < bottom - h {
                 continue;

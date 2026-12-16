@@ -78,14 +78,11 @@ async fn focused_output() -> Option<String> {
     gio::spawn_blocking(kit::wm::focused_output).await.ok().flatten()
 }
 
-const HELP: &str = "mode [list|status|outputs|set NAME [--duration 2h]|toggle [NAME]|off] | open | close | toggle | tray | phone | note <words> | dnd [on|off|toggle|status] | night [on|off|toggle|status] | awake [on|off|toggle|status] | power [status|next|saver|balanced|performance] | volume [up|down|mute|<0-150>] | mic | brightness up|down | screenshot | pick | lock [preview] | session | control [sound] | spaces | clipboard | settings | launcher [text] | menu <logo|app|window|date|N|traymenu N> | dock show|hide|toggle | trash-fly <pid> <x> <y> <size> [icon...] | layout <name> | wallpaper <image> | demo <peek> | gamebar [toggle|open|close|status] | record [panel|start|stop|toggle|pause|replay [on|off|toggle]|replay-save [seconds]|stream [on|off|toggle]|settings|status] | status | key <action>";
+const HELP: &str = "mode [list|status|set NAME [--duration 2h]|toggle [NAME]|off] | open | close | toggle | tray | phone | note <words> | dnd [on|off|toggle|status] | night [on|off|toggle|status] | awake [on|off|toggle|status] | power [status|next|saver|balanced|performance] | volume [up|down|mute|<0-150>] | mic | brightness up|down | screenshot | pick | lock [preview] | session | control [sound|modes] | spaces | clipboard | settings | launcher [text] | menu <logo|app|window|date|N|traymenu N> | dock show|hide|toggle | trash-fly <pid> <x> <y> <size> [icon...] | layout <name> | wallpaper <image> | demo <peek> | gamebar [toggle|open|close|status] | record [panel|start|stop|toggle|pause|replay [on|off|toggle]|replay-save [seconds]|stream [on|off|toggle]|settings|status] | status | key <action>";
 
 async fn handle(app: &Rc<App>, words: &[String]) -> String {
     let verb = words.first().map(String::as_str).unwrap_or("");
     match verb {
-        "mode" if words.get(1).is_some_and(|s| s == "outputs") => gio::spawn_blocking(|| {
-            serde_json::json!(crate::audio::devices(false).into_iter().map(|d| (d.name, d.desc)).collect::<Vec<_>>()).to_string()
-        }).await.unwrap_or_else(|_| "[]".into()),
         "mode" => crate::modes::command(&words[1..]),
         "open" | "close" | "toggle" | "tray" | "phone" => {
             let output = focused_output().await;
@@ -383,6 +380,10 @@ async fn handle(app: &Rc<App>, words: &[String]) -> String {
         },
         "control" if words.get(1).map(String::as_str) == Some("sound") => {
             crate::control::show_sound(app);
+            "ok".into()
+        }
+        "control" if words.get(1).map(String::as_str) == Some("modes") => {
+            crate::control::show_modes(app);
             "ok".into()
         }
         "control" | "spaces" | "session" | "clipboard" | "settings" => Box::pin(handle(app, &["key".to_string(), verb.to_string()])).await,

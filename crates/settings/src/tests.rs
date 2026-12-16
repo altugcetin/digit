@@ -33,11 +33,6 @@ fn settings_controls_and_dialogs() {
         std::fs::create_dir_all(&bin).unwrap();
         std::fs::write(bin.join("digit"), "#!/bin/sh\nexit 1\n").unwrap();
         std::fs::set_permissions(bin.join("digit"), std::fs::Permissions::from_mode(0o755)).unwrap();
-        std::fs::write(bin.join("digitctl"), r#"#!/bin/sh
-[ "$*" = "mode outputs" ] || exit 1
-echo '[["usb-output","Studio headphones"]]'
-"#).unwrap();
-        std::fs::set_permissions(bin.join("digitctl"), std::fs::Permissions::from_mode(0o755)).unwrap();
         let status = std::process::Command::new(std::env::current_exe().unwrap())
             .args(["--exact", "tests::settings_controls_and_dialogs", "--nocapture"])
             .env("DIGIT_SETTINGS_UI_TEST", "1")
@@ -54,64 +49,35 @@ echo '[["usb-output","Studio headphones"]]'
         eprintln!("Skipping GTK checks without a display: {e}");
         return;
     }
-    // External preference changes must leave an unsaved mode draft intact, and Cancel must discard it.
+    // Modes save each change at once, and a refresh keeps an open card and its focus.
     let modes = crate::modes::build();
-    let click = |label: &str| {
-        let button = widgets(&modes).into_iter().filter_map(|w| w.downcast::<gtk::Button>().ok())
-            .find(|b| b.label().as_deref() == Some(label)).unwrap();
-        button.emit_clicked();
-    };
-    let original = prefs::read();
-    click("Create");
-    let draft = widgets(&modes).into_iter().find_map(|w| w.downcast::<gtk::Entry>().ok()).unwrap();
-    draft.set_text("Deep work");
+    let read = || kit::modes::Modes::read(&prefs::read()).unwrap();
+    let button = |label: &str| widgets(&modes).into_iter().filter_map(|w| w.downcast::<gtk::Button>().ok())
+        .find(|b| b.label().as_deref() == Some(label)).unwrap();
+    button("Add").emit_clicked();
+    assert_eq!(read().profiles.last().unwrap().name, "New mode");
+    let name = widgets(&modes).into_iter().filter_map(|w| w.downcast::<gtk::Entry>().ok())
+        .find(|e| e.text() == "New mode").expect("a new mode opens for editing");
+    name.set_text("Deep work");
+    name.emit_activate();
+    let saved = read();
+    assert!(saved.find("Deep work").is_some() && saved.find("New mode").is_none());
     crate::modes::refresh(&modes);
-    assert!(draft.is_ancestor(&modes));
-    assert_eq!(draft.text(), "Deep work");
-    click("Behavior");
-    click("Automation");
-    click("Appearance");
-    click("Cancel");
-    assert!(!draft.is_ancestor(&modes));
-    assert_eq!(prefs::read(), original);
-    click("Edit");
+    assert!(name.is_ancestor(&modes), "renaming must not rebuild the open card");
     let sky = widgets(&modes).into_iter().filter_map(|w| w.downcast::<gtk::ToggleButton>().ok())
         .find(|b| b.has_css_class("corner") && b.tooltip_text().as_deref() == Some("Sky")).unwrap();
     sky.set_active(true);
-    click("Behavior");
-    let find_picker = |title: &str| {
-        let label = widgets(&modes).into_iter().filter_map(|w| w.downcast::<gtk::Label>().ok())
-            .find(|l| l.text() == title).unwrap();
-        let row = label.ancestor(gtk::Box::static_type()).unwrap().parent().unwrap();
-        widgets(&row).into_iter().find_map(|w| w.downcast::<gtk::DropDown>().ok())
-    };
-    let context = glib::MainContext::default();
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
-    while find_picker("Sound output").is_none() && std::time::Instant::now() < deadline {
-        context.iteration(false);
-        std::thread::sleep(std::time::Duration::from_millis(5));
-    }
-    let picker = |title: &str| find_picker(title).unwrap();
-    picker("Sound output").set_selected(1);
-    let pause = picker("Break after focus");
-    assert!(!pause.is_sensitive());
-    picker("Focus timer").set_selected(2);
-    assert!(pause.is_sensitive());
-    pause.set_selected(1);
-    picker("Switch workspace").set_selected(3);
-    click("Automation");
-    let wifi = widgets(&modes).into_iter().filter_map(|w| w.downcast::<gtk::Entry>().ok())
-        .find(|e| e.placeholder_text().as_deref() == Some("Network name")).unwrap();
-    wifi.set_text("Studio");
-    assert_eq!(prefs::read(), original, "a draft must not change the live accent");
-    click("Save");
-    let saved = kit::modes::Modes::read(&prefs::read()).unwrap();
-    assert_eq!(saved.profiles[0].accent.as_deref(), Some("#4fb3ff"));
-    let work = &saved.profiles[0];
-    assert_eq!((work.focus, work.rest, work.workspace), (Some(25), 5, Some(3)));
-    assert_eq!(work.triggers.wifi, "Studio");
-    assert_eq!(work.output.as_deref(), Some("usb-output"));
-    assert_eq!(prefs::read().get("ui_accent"), original.get("ui_accent"));
+    assert_eq!(read().find("Deep work").unwrap().accent.as_deref(), Some("#4fb3ff"));
+    assert_eq!(prefs::read().get("ui_accent"), None, "a mode's accent leaves the usual one alone");
+    // The new mode is the last card, so its head switch is the last one of its kind.
+    let on = widgets(&modes).into_iter().filter_map(|w| w.downcast::<gtk::Switch>().ok())
+        .filter(|s| s.tooltip_text().as_deref() == Some("Turn on until you turn it off")).last().unwrap();
+    on.set_active(true);
+    assert_eq!(read().current().map(|m| m.name.as_str()), Some("Deep work"));
+    kit::modes::edit(|m| m.select(None, None)).unwrap();
+    crate::modes::refresh(&modes);
+    assert!(!on.is_active(), "a mode turned off elsewhere shows off");
+    assert_eq!(read().current(), None, "showing an outside change must not write it back");
 
     // The shell asks for a widget's settings by the name they go under ("battery").
     for name in kit::deskwidget::WIDGETS {

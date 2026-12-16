@@ -1,528 +1,578 @@
+//! Settings > Modes: one card per mode that unfolds to edit it, like Window rules. Every
+//! change saves at once; the shell applies it right away while the mode is on.
 use crate::{desktop::saved, ui};
-use gtk::{glib, prelude::*};
-use kit::{
-    modes::{self, ICONS, Mode, Modes},
-    style::ACCENTS,
-};
-use std::{cell::RefCell, rc::Rc};
+use gtk::{gio, glib, prelude::*};
+use kit::modes::{self, ICONS, Mode, Modes};
+use std::cell::{Cell, RefCell};
+use std::rc::Rc;
 
+const POWER: [(&str, &str); 4] = [("", "Default"), ("power-saver", "Power Saver"), ("balanced", "Balanced"), ("performance", "Performance")];
+/// Icon tile colours for the fixed accents, in `ACCENTS` order after "wallpaper".
 const HUES: [&str; 8] = ["red", "orange", "yellow", "green", "blue", "indigo", "purple", "pink"];
 
+type Name = Rc<RefCell<String>>;
+type Catalog = Rc<Vec<(String, String, Option<gio::Icon>)>>;
+
+/// A folded card's head, kept so outside changes (Control Center, automation) show at once.
+struct Head {
+    name: Name,
+    tile: gtk::Label,
+    title: gtk::Label,
+    sub: gtk::Label,
+    switch: gtk::Switch,
+    quiet: Rc<Cell<bool>>,
+}
+
+struct State {
+    list: gtk::Box,
+    indicator: gtk::Switch,
+    /// The modes shown, in order; a change to this list rebuilds the cards.
+    names: RefCell<Vec<String>>,
+    /// Names of the unfolded cards.
+    open: RefCell<Vec<String>>,
+    heads: RefCell<Vec<Head>>,
+}
+
 pub fn build() -> gtk::Widget {
-    let (page, body) = ui::page("Modes", "Switch modes in Control Center. Default keeps your usual settings.");
-    let content = gtk::Box::new(gtk::Orientation::Vertical, 4);
-    body.append(&content);
-    kit::tag::set(&page, "mode-content", content.clone());
-    list(&content);
-    page.upcast()
-}
+    let (page, body) = ui::page("Modes", "Turn one on in Control Center. Settings left on Default keep your usual choice.");
+    body.append(&ui::heading("Your modes"));
+    let list = gtk::Box::new(gtk::Orientation::Vertical, 8);
+    body.append(&list);
 
-pub fn refresh(page: &gtk::Widget) {
-    if let Some(content) = kit::tag::get::<gtk::Box>(page, "mode-content")
-        && !kit::tag::has(&content, "mode-editor")
-    {
-        list(&content);
-    }
-}
-
-fn list(body: &gtk::Box) {
-    ui::clear(body);
-    kit::tag::clear(body, "mode-editor");
-    let modes = match Modes::read(&kit::prefs::read()) {
-        Ok(m) => m,
-        Err(e) => {
-            body.append(&ui::text(&e, "sub"));
-            return;
-        }
-    };
+    body.append(&ui::heading("New mode"));
     let card = ui::card();
-    body.append(&card);
-    for m in &modes.profiles {
-        let active = modes.current() == Some(m);
-        let (row, end) = ui::row(Some(m.glyph()), &m.name, if active && modes.automatic { "Active automatically" } else if active { "Active" } else if m.triggers.enabled() { "Automatic" } else { "" });
-        if let Some(tile) = row.first_child()
-            && let Some(index) = ACCENTS[1..].iter().position(|(color, _)| *color == m.color) {
-            tile.remove_css_class(ui::hue(m.glyph()));
-            tile.add_css_class(HUES[index]);
-        }
-        let activate = ui::button(if active { "Turn off" } else { "Start" }, if active { "accent" } else { "" });
-        let name = m.name.clone();
-        let weak = body.downgrade();
-        activate.connect_clicked(move |_| {
-            if let Some(body) = weak.upgrade() && saved(modes::edit(|m| m.toggle(Some(&name)))) {
-                list(&body);
-            }
-        });
-        end.append(&activate);
-        let edit = ui::button("Edit", "");
-        let profile = m.clone();
-        let weak = body.downgrade();
-        let anchor = row.downgrade();
-        edit.connect_clicked(move |_| {
-            if let (Some(body), Some(row)) = (weak.upgrade(), anchor.upgrade()) {
-                editor(&body, &row, Some(profile.clone()));
-            }
-        });
-        end.append(&edit);
-        card.append(&row);
-    }
-    let (row, end) = ui::row(Some("add"), "New mode", "");
-    let add = ui::button("Create", "accent");
-    let weak = body.downgrade();
-    let anchor = row.downgrade();
-    add.connect_clicked(move |_| {
-        if let (Some(body), Some(row)) = (weak.upgrade(), anchor.upgrade()) {
-            editor(&body, &row, None);
-        }
-    });
+    let (row, end) = ui::row(Some("add"), "Add a mode", "It starts empty and changes nothing until you set it up");
+    let add = ui::button("Add", "accent");
     end.append(&add);
     card.append(&row);
+    body.append(&card);
+
     body.append(&ui::heading("Menu bar"));
     let card = ui::card();
-    let (row, end) = ui::row(Some("toolbar"), "Show active mode", "Show its icon beside the status icons");
-    let switch = gtk::Switch::new();
-    ui::bind_switch(&switch, modes.indicator, |on| saved(modes::edit(|m| {
+    let (row, end) = ui::row(Some("toolbar"), "Show the active mode", "Its icon sits beside the status icons");
+    let indicator = gtk::Switch::new();
+    indicator.set_valign(gtk::Align::Center);
+    let shown = Modes::read(&kit::prefs::read()).map_or(true, |m| m.indicator);
+    ui::bind_switch(&indicator, shown, |on| saved(modes::edit(|m| {
         m.indicator = on;
         Ok(())
     })));
-    end.append(&switch);
+    end.append(&indicator);
     card.append(&row);
     body.append(&card);
-}
 
-fn choice(card: &gtk::Box, title: &str, options: &[(&str, &str)], value: &str) -> gtk::DropDown {
-    let (row, end) = ui::row(None, title, "");
-    let labels: Vec<_> = options.iter().map(|o| o.1).collect();
-    let pick = ui::dropdown(&labels, options.iter().position(|o| o.0 == value).unwrap_or(0) as u32);
-    end.append(&pick);
-    card.append(&row);
-    pick
-}
-
-fn toggle(card: &gtk::Box, title: &str, on: Option<bool>) -> Rc<std::cell::Cell<Option<bool>>> {
-    let values = [None, Some(true), Some(false)];
-    let value = Rc::new(std::cell::Cell::new(on));
-    let update = value.clone();
-    let (row, end) = ui::row(None, title, "");
-    end.append(&ui::segmented(
-        &["Default", "On", "Off"],
-        values.iter().position(|v| *v == on).unwrap(),
-        move |i| {
-            update.set(values[i]);
-            true
-        },
-    ));
-    card.append(&row);
-    value
-}
-
-type Selection = Rc<RefCell<Vec<String>>>;
-
-fn apps(card: &gtk::Box, title: &str, sub: &str, catalog: &[(String, String)], initial: &[String]) -> Selection {
-    let (row, end) = ui::row(None, title, sub);
-    let mut labels = vec!["Add app…"];
-    labels.extend(catalog.iter().map(|(_, name)| name.as_str()));
-    let pick = ui::dropdown(&labels, 0);
-    pick.set_expression(Some(gtk::PropertyExpression::new(gtk::StringObject::static_type(), gtk::Expression::NONE, "string")));
-    pick.set_enable_search(true);
-    end.append(&pick);
-    card.append(&row);
-    let selected = Rc::new(RefCell::new(initial.to_vec()));
-    let rows = gtk::Box::new(gtk::Orientation::Vertical, 0);
-    card.append(&rows);
-    let entries: Vec<_> = catalog.iter().map(|e| e.0.clone()).collect();
-    let catalog = catalog.to_vec();
-    let values = selected.clone();
-    let add = move |id: &str| {
-        let title = catalog.iter().find(|e| e.0 == id).map_or(id, |e| e.1.as_str());
-        let (item, actions) = ui::row(Some("apps"), title, "");
-        let remove = ui::button("Remove", "on-hover");
-        let (id, values, parent, child) = (id.to_owned(), values.clone(), rows.downgrade(), item.downgrade());
-        remove.connect_clicked(move |_| {
-            values.borrow_mut().retain(|v| v != &id);
-            if let (Some(parent), Some(child)) = (parent.upgrade(), child.upgrade()) { parent.remove(&child); }
-        });
-        actions.append(&remove);
-        rows.append(&item);
-    };
-    for id in initial { add(id); }
-    let values = selected.clone();
-    pick.connect_selected_notify(move |p| {
-        let Some(i) = p.selected().checked_sub(1) else { return };
-        let Some(id) = entries.get(i as usize) else { return };
-        if !values.borrow().contains(id) {
-            values.borrow_mut().push(id.clone());
-            add(id);
+    let state = Rc::new(State { list, indicator, names: RefCell::default(), open: RefCell::default(), heads: RefCell::default() });
+    let weak = Rc::downgrade(&state);
+    add.connect_clicked(move |_| {
+        let Some(state) = weak.upgrade() else { return };
+        let added = RefCell::new(String::new());
+        if saved(modes::edit(|m| {
+            *added.borrow_mut() = m.add();
+            Ok(())
+        })) {
+            state.open.borrow_mut().push(added.take());
+            fill(&state);
         }
-        p.set_selected(0);
     });
-    selected
+    fill(&state);
+    kit::tag::set(&page, "modes", state);
+    page.upcast()
 }
 
-fn switch(card: &gtk::Box, glyph: &str, title: &str, sub: &str, initial: bool) -> gtk::Switch {
-    let (row, end) = ui::row(Some(glyph), title, sub);
-    let sw = gtk::Switch::new();
-    sw.set_active(initial);
-    end.append(&sw);
-    card.append(&row);
-    sw
+/// After config.toml changed: the same modes only update their heads, so a card being
+/// edited keeps its focus; added, removed or reordered modes rebuild the list.
+pub fn refresh(page: &gtk::Widget) {
+    let Some(state) = kit::tag::get::<Rc<State>>(page, "modes") else { return };
+    let Ok(modes) = Modes::read(&kit::prefs::read()) else { return };
+    let names: Vec<String> = modes.profiles.iter().map(|m| m.name.clone()).collect();
+    if *state.names.borrow() != names {
+        fill(&state);
+        return;
+    }
+    for head in state.heads.borrow().iter() {
+        if let Some(m) = modes.profiles.iter().find(|m| *m.name == *head.name.borrow()) {
+            paint(head, &modes, m);
+        }
+    }
+    if state.indicator.is_active() != modes.indicator {
+        state.indicator.set_active(modes.indicator);
+    }
 }
 
-fn group(parent: &gtk::Box, title: &str) -> gtk::Box {
-    parent.append(&ui::heading(title));
-    let card = ui::card();
-    parent.append(&card);
-    card
-}
-
-fn minutes(card: &gtk::Box, title: &str, default: &str, initial: Option<u16>, options: &[u16]) -> (gtk::DropDown, impl Fn() -> Option<u16> + use<>) {
-    let mut times = options.to_vec();
-    if let Some(t) = initial && !times.contains(&t) { times.push(t); }
-    let (row, end) = ui::row(None, title, "");
-    let labels: Vec<_> = times.iter().map(|n| if *n == 0 { "Never".to_owned() } else { format!("{n} min") }).collect();
-    let mut all = vec![default];
-    all.extend(labels.iter().map(String::as_str));
-    let pick = ui::dropdown(&all, times.iter().position(|t| Some(*t) == initial).map_or(0, |i| i as u32 + 1));
-    end.append(&pick);
-    card.append(&row);
-    (pick.clone(), move || pick.selected().checked_sub(1).and_then(|i| times.get(i as usize).copied()))
-}
-
-fn percent(card: &gtk::Box, glyph: &str, title: &str, initial: Option<u8>, fallback: u8, min: f64) -> impl Fn() -> Option<u8> + use<> {
-    let (row, end) = ui::row(Some(glyph), title, "");
-    let sw = gtk::Switch::new();
-    sw.set_valign(gtk::Align::Center);
-    let value = gtk::Scale::with_range(gtk::Orientation::Horizontal, min, 100.0, 1.0);
-    value.set_width_request(120);
-    value.set_value(initial.unwrap_or(fallback) as f64);
-    sw.set_active(initial.is_some());
-    sw.bind_property("active", &value, "sensitive").sync_create().build();
-    let label = ui::text("", "mono");
-    label.set_width_chars(5);
-    sw.bind_property("active", &label, "sensitive").sync_create().build();
-    let number = label.clone();
-    let update = move |v: &gtk::Scale| label.set_text(&format!("{:.0}%", v.value()));
-    update(&value);
-    value.connect_value_changed(update);
-    end.append(&value);
-    end.append(&number);
-    end.append(&sw);
-    card.append(&row);
-    move || sw.is_active().then(|| value.value().round() as u8)
-}
-
-fn outputs(card: &gtk::Box, current: Option<String>) -> Rc<RefCell<Option<String>>> {
-    let (row, end) = ui::row(Some("speaker"), "Sound output", "");
-    end.append(&ui::text("Loading…", "sub"));
-    let selected = Rc::new(RefCell::new(current.clone()));
-    let weak = end.downgrade();
-    let value = selected.clone();
-    glib::spawn_future_local(async move {
-        let mut devices: Vec<(String, String)> = gtk::gio::spawn_blocking(|| {
-            let out = std::process::Command::new("digitctl").args(["mode", "outputs"]).output().ok()?;
-            serde_json::from_slice(&out.stdout).ok()
-        }).await.ok().flatten().unwrap_or_default();
-        let Some(end) = weak.upgrade() else { return };
-        ui::clear(&end);
-        if devices.is_empty() && current.is_none() {
-            end.append(&ui::text("No outputs available", "sub"));
+fn fill(state: &Rc<State>) {
+    ui::clear(&state.list);
+    state.heads.borrow_mut().clear();
+    let modes = match Modes::read(&kit::prefs::read()) {
+        Ok(m) => m,
+        Err(e) => {
+            let card = ui::card();
+            card.append(&ui::row(Some("error"), "Modes couldn't be read", &e).0);
+            state.list.append(&card);
             return;
         }
-        if let Some(id) = &current && !devices.iter().any(|e| &e.0 == id) { devices.push((id.clone(), "Unavailable".into())); }
-        let mut labels = vec!["Default"];
-        labels.extend(devices.iter().map(|e| e.1.as_str()));
-        let i = devices.iter().position(|e| Some(&e.0) == current.as_ref()).map_or(0, |i| i as u32 + 1);
-        let pick = ui::dropdown(&labels, i);
-        pick.connect_selected_notify(move |p| {
-            value.replace(p.selected().checked_sub(1).and_then(|i| devices.get(i as usize)).map(|d| d.0.clone()));
-        });
-        end.append(&pick);
-    });
-    card.append(&row);
-    selected
-}
-
-fn time_entry(t: u16) -> gtk::Entry {
-    let entry = gtk::Entry::new();
-    entry.add_css_class("search");
-    entry.add_css_class("mono");
-    entry.set_width_chars(5);
-    entry.set_max_width_chars(5);
-    entry.set_max_length(5);
-    entry.set_text(&format!("{:02}:{:02}", t / 60, t % 60));
-    entry
-}
-
-fn parse_time(value: &str) -> Option<u16> {
-    let (h, m) = value.split_once(':')?;
-    let (h, m) = (h.parse::<u16>().ok()?, m.parse::<u16>().ok()?);
-    (h < 24 && m < 60).then(|| h * 60 + m)
-}
-
-fn editor(body: &gtk::Box, anchor: &gtk::Box, old: Option<Mode>) {
-    if kit::tag::has(body, "mode-editor") { return; }
-    kit::tag::set(body, "mode-editor", ());
-    let card = anchor.parent().and_downcast::<gtk::Box>().unwrap();
-    let mut item = card.first_child();
-    while let Some(row) = item {
-        if row != *anchor { row.set_sensitive(false); }
-        item = row.next_sibling();
+    };
+    *state.names.borrow_mut() = modes.profiles.iter().map(|m| m.name.clone()).collect();
+    state.open.borrow_mut().retain(|n| modes.find(n).is_some());
+    if modes.profiles.is_empty() {
+        let card = ui::card();
+        card.append(&ui::row(Some("tune"), "No modes yet", "Add one below").0);
+        state.list.append(&card);
     }
+    for m in &modes.profiles {
+        state.list.append(&card(state, &modes, m));
+    }
+}
+
+/// The tile colour: the mode's own accent, or the colour its icon gets on other pages.
+fn hue(m: &Mode) -> &'static str {
+    let fixed = m.accent.as_deref().and_then(|a| kit::style::ACCENTS[1..].iter().position(|(hex, _)| hex.eq_ignore_ascii_case(a)));
+    fixed.map_or_else(|| ui::hue(m.glyph()), |i| HUES[i])
+}
+
+/// What a folded card says: when it's on or what turns it on, then what it changes.
+fn describe(modes: &Modes, m: &Mode) -> String {
+    let mut parts = Vec::new();
+    if modes.current() == Some(m) {
+        let until = modes.until.and_then(|t| glib::DateTime::from_unix_local(t).ok()).and_then(|t| t.format("On until %H:%M").ok());
+        parts.push(until.map_or_else(|| if modes.automatic { "On automatically".into() } else { "On".into() }, String::from));
+    } else if let Some(rules) = m.triggers.summary() {
+        parts.push(rules);
+    }
+    let mut does: Vec<&str> = Vec::new();
+    if m.dnd == Some(true) { does.push("Do not disturb"); }
+    if m.awake == Some(true) { does.push("Keep awake"); }
+    if m.night == Some(true) { does.push("Night Light"); }
+    if let Some(p) = POWER.iter().find(|p| !p.0.is_empty() && Some(p.0) == m.power.as_deref()) { does.push(p.1); }
+    if m.accent.is_some() { does.push("Accent"); }
+    if m.wallpaper.is_some() { does.push("Wallpaper"); }
+    if m.pins.is_some() { does.push("Own Dock"); }
+    if !does.is_empty() {
+        parts.push(does.join(", "));
+    } else if parts.is_empty() {
+        parts.push("Changes nothing yet".into());
+    }
+    parts.join(" \u{b7} ")
+}
+
+fn paint(head: &Head, modes: &Modes, m: &Mode) {
+    head.tile.set_text(m.glyph());
+    head.tile.set_css_classes(&["sym", "tile", hue(m)]);
+    head.title.set_text(&m.name);
+    head.sub.set_text(&describe(modes, m));
+    let on = modes.current() == Some(m);
+    if head.switch.is_active() != on {
+        head.quiet.set(true);
+        head.switch.set_active(on);
+        head.quiet.set(false);
+    }
+}
+
+fn change(name: &Name, f: impl FnOnce(&mut Mode)) -> bool {
+    saved(modes::update(&name.borrow(), f))
+}
+
+fn card(state: &Rc<State>, modes: &Modes, m: &Mode) -> gtk::Box {
+    let outer = ui::card();
+    let name: Name = Rc::new(RefCell::new(m.name.clone()));
+    let (head, end) = ui::row(Some(m.glyph()), &m.name, "");
+    let tile = head.first_child().and_downcast::<gtk::Label>().expect("row icon");
+    let title = crate::desktop::name_label(head.upcast_ref()).expect("row name");
+    // The row leaves out an empty subtitle; this one always has words.
+    let sub = ui::text("", "sub");
+    sub.set_ellipsize(gtk::pango::EllipsizeMode::End);
+    sub.set_xalign(0.0);
+    title.parent().and_downcast::<gtk::Box>().expect("row text").append(&sub);
+
+    let remove = kit::app::control("delete", "danger");
+    remove.add_css_class("on-hover");
+    remove.set_tooltip_text(Some("Delete this mode"));
+    {
+        let (weak, name) = (Rc::downgrade(state), name.clone());
+        remove.connect_clicked(move |b| {
+            let (weak, gone) = (weak.clone(), name.borrow().clone());
+            ui::ask(ui::root(b).as_ref(), &format!("Delete {gone}?"), "If it's on, your usual settings come back.", "Cancel", "Delete", "danger", move || {
+                if saved(modes::edit(|m| {
+                    m.remove(&gone);
+                    Ok(())
+                })) && let Some(state) = weak.upgrade() {
+                    fill(&state);
+                }
+            });
+        });
+    }
+    end.append(&remove);
+    let switch = gtk::Switch::new();
+    switch.set_valign(gtk::Align::Center);
+    switch.set_tooltip_text(Some("Turn on until you turn it off"));
+    let quiet = Rc::new(Cell::new(false));
+    {
+        let (name, quiet) = (name.clone(), quiet.clone());
+        switch.connect_active_notify(move |sw| {
+            if quiet.get() { return; }
+            let (on, mode) = (sw.is_active(), name.borrow().clone());
+            let done = saved(modes::edit(|m| {
+                if on { m.select(Some(&mode), None) }
+                else if m.current().is_some_and(|c| c.name == mode) { m.select(None, None) }
+                else { Ok(()) }
+            }));
+            if !done {
+                quiet.set(true);
+                sw.set_active(!on);
+                quiet.set(false);
+            }
+        });
+    }
+    end.append(&switch);
+    let arrow = ui::sym("expand_more");
+    end.append(&arrow);
+    head.set_cursor_from_name(Some("pointer"));
+    outer.append(&head);
+    let fold = Head { name: name.clone(), tile, title, sub, switch, quiet };
+    paint(&fold, modes, m);
+    state.heads.borrow_mut().push(fold);
+
     let reveal = gtk::Revealer::new();
     reveal.set_transition_type(gtk::RevealerTransitionType::SlideDown);
-    reveal.set_transition_duration(if kit::motion::reduced() { 0 } else { 220 });
-    let content = gtk::Box::new(gtk::Orientation::Vertical, 6);
-    content.set_margin_start(10);
-    content.set_margin_end(10);
-    content.set_margin_bottom(12);
+    reveal.set_transition_duration(if kit::motion::reduced() { 0 } else { 200 });
+    let content = gtk::Box::new(gtk::Orientation::Vertical, 2);
     reveal.set_child(Some(&content));
-    card.insert_child_after(&reveal, Some(anchor));
-    let m = old.clone().unwrap_or_default();
-    let mut catalog: Vec<_> = gtk::gio::AppInfo::all().into_iter().filter(|a| a.should_show())
-        .filter_map(|a| Some((a.id()?.to_string(), a.display_name().to_string()))).collect();
-    catalog.sort_by_cached_key(|e| e.1.to_lowercase());
+    outer.append(&reveal);
+    // The editor is made the first time its card opens.
+    let unfold = {
+        let (state, name, content, reveal, arrow, head) = (Rc::downgrade(state), name.clone(), content.downgrade(), reveal.downgrade(), arrow.downgrade(), head.downgrade());
+        move |open: bool| {
+            let (Some(state), Some(content), Some(reveal), Some(arrow), Some(head)) = (state.upgrade(), content.upgrade(), reveal.upgrade(), arrow.upgrade(), head.upgrade()) else { return };
+            if open && content.first_child().is_none() {
+                editor(&state, &content, &head, &name);
+            }
+            reveal.set_reveal_child(open);
+            arrow.set_label(if open { "expand_less" } else { "expand_more" });
+            let mut list = state.open.borrow_mut();
+            list.retain(|n| *n != *name.borrow());
+            if open { list.push(name.borrow().clone()); }
+        }
+    };
+    if state.open.borrow().contains(&m.name) { unfold(true); }
+    let click = gtk::GestureClick::new();
+    {
+        let reveal = reveal.downgrade();
+        click.connect_released(move |g, _, x, y| {
+            // The switch and the buttons in the head act on their own; they don't fold the card.
+            let hit = g.widget().and_then(|w| w.pick(x, y, gtk::PickFlags::DEFAULT));
+            let control = |t: glib::Type| hit.as_ref().is_some_and(|h| h.type_().is_a(t) || h.ancestor(t).is_some());
+            if control(gtk::Switch::static_type()) || control(gtk::Button::static_type()) { return; }
+            if let Some(reveal) = reveal.upgrade() { unfold(!reveal.reveals_child()); }
+        });
+    }
+    head.add_controller(click);
+    outer
+}
 
-    let (row, end) = ui::row(None, "Name", "");
-    let name = gtk::Entry::new();
-    name.set_placeholder_text(Some("Mode name"));
-    name.add_css_class("search");
-    name.set_width_chars(14);
-    name.set_max_length(40);
-    name.set_text(&m.name);
-    end.append(&name);
-    let cancel = ui::button("Cancel", "");
-    let save = ui::button("Save", "accent");
-    let actions = anchor.last_child().and_downcast::<gtk::Box>().unwrap();
-    ui::clear(&actions);
-    actions.append(&cancel);
-    actions.append(&save);
-    content.append(&row);
-    let stack = gtk::Stack::new();
-    stack.set_transition_type(gtk::StackTransitionType::Crossfade);
-    stack.set_transition_duration(if kit::motion::reduced() { 0 } else { 160 });
-    stack.set_vhomogeneous(false);
-    stack.set_interpolate_size(true);
-    let tabs = ["Appearance", "Behavior", "Automation"];
-    let pages = tabs.map(|title| {
-        let page = gtk::Box::new(gtk::Orientation::Vertical, 2);
-        stack.add_named(&page, Some(title));
-        page
+fn group(content: &gtk::Box, title: &str) {
+    let l = ui::heading(title);
+    l.add_css_class("inset");
+    l.set_xalign(0.0);
+    content.append(&l);
+}
+
+fn catalog() -> Catalog {
+    let mut apps: Vec<_> = gio::AppInfo::all().into_iter().filter(|a| a.should_show())
+        .filter_map(|a| Some((a.id()?.to_string(), a.display_name().to_string(), a.icon()))).collect();
+    apps.sort_by_cached_key(|e| e.1.to_lowercase());
+    Rc::new(apps)
+}
+
+fn editor(state: &Rc<State>, content: &gtk::Box, head: &gtk::Box, name: &Name) {
+    let Some(m) = Modes::read(&kit::prefs::read()).ok().and_then(|ms| ms.profiles.iter().find(|p| *p.name == *name.borrow()).cloned()) else { return };
+    let apps = catalog();
+
+    group(content, "Appearance");
+    let (row, end) = ui::row(Some("label"), "Name", "");
+    let entry = gtk::Entry::new();
+    entry.set_text(&m.name);
+    entry.set_placeholder_text(Some("Mode name"));
+    entry.set_width_chars(16);
+    entry.set_max_length(40);
+    let mine = name.clone();
+    let check = move |text: &str| {
+        if text.is_empty() { return Err("Enter a name".to_string()); }
+        let taken = Modes::read(&kit::prefs::read()).ok().and_then(|ms| ms.find(text).map(|o| o.name.clone()));
+        if taken.is_some_and(|other| other != *mine.borrow()) { Err("Another mode has this name".into()) } else { Ok(()) }
+    };
+    let (weak, mine, head) = (Rc::downgrade(state), name.clone(), head.downgrade());
+    ui::bind_entry(&entry, check, move |text| {
+        let old = mine.borrow().clone();
+        if !saved(modes::edit(|m| m.rename(&old, text))) { return false; }
+        // Follow the new name before the refresh this write causes, so the card stays open.
+        *mine.borrow_mut() = text.to_string();
+        if let Some(state) = weak.upgrade() {
+            for n in state.names.borrow_mut().iter_mut().chain(state.open.borrow_mut().iter_mut()) {
+                if *n == old { *n = text.to_string(); }
+            }
+        }
+        if let Some(l) = head.upgrade().and_then(|h| crate::desktop::name_label(h.upcast_ref())) { l.set_text(text); }
+        true
     });
-    let target = stack.clone();
-    let bar = ui::segmented(&tabs, 0, move |i| { target.set_visible_child_name(tabs[i]); true });
-    bar.set_halign(gtk::Align::Center);
-    content.append(&bar);
-    content.append(&stack);
-    let [look, behavior, rules] = pages;
+    end.append(&entry);
+    content.append(&row);
 
-    let (row, end) = ui::row(None, "Icon", "");
-    let icon = Rc::new(std::cell::Cell::new(ICONS.iter().position(|e| e.0 == m.icon).unwrap_or(0)));
+    let (row, end) = ui::row(Some("interests"), "Icon", "");
+    end.set_spacing(2);
     let buttons: Vec<_> = ICONS.iter().map(|&(glyph, title)| {
         let b = gtk::ToggleButton::new();
         b.add_css_class("ctl");
         b.add_css_class("mode-icon");
         b.set_child(Some(&ui::sym(glyph)));
         b.set_tooltip_text(Some(title));
+        b.set_valign(gtk::Align::Center);
         end.append(&b);
         b
     }).collect();
-    end.set_spacing(3);
-    let update = icon.clone();
-    let tile = anchor.first_child().and_downcast::<gtk::Label>().unwrap();
-    let preview = tile.clone();
-    ui::select_buttons(&buttons, Some(icon.get()), move |i| {
-        update.set(i);
-        preview.set_text(ICONS[i].0);
-        true
-    });
-    look.append(&row);
-    let (row, end) = ui::row(None, "Icon color", "");
-    let color = Rc::new(std::cell::Cell::new(ACCENTS[1..].iter().position(|e| e.0 == m.color).unwrap_or(0)));
-    let mut swatches = Vec::new();
-    for &(hex, label) in &ACCENTS[1..] {
-        let b = gtk::ToggleButton::new();
-        b.add_css_class("swatch");
-        b.set_tooltip_text(Some(label));
-        let dot = gtk::DrawingArea::new();
-        dot.set_size_request(22, 22);
-        let (r, g, blue) = kit::pictures::rgb(hex);
-        dot.set_draw_func(move |_, cr, w, h| {
-            cr.arc(w as f64 / 2.0, h as f64 / 2.0, w.min(h) as f64 / 2.0, 0.0, std::f64::consts::TAU);
-            cr.set_source_rgb(r, g, blue);
-            let _ = cr.fill();
-        });
-        b.set_child(Some(&dot));
-        end.append(&b);
-        swatches.push(b);
-    }
-    let update = color.clone();
-    let paint = move |i: usize| {
-        tile.set_css_classes(&["sym", "tile", HUES[i]]);
-        update.set(i);
-        true
-    };
-    paint(color.get());
-    ui::select_buttons(&swatches, Some(color.get()), paint);
-    look.append(&row);
-    let accent = Rc::new(RefCell::new(m.accent.clone()));
-    let update = accent.clone();
-    crate::desktop::accent_tiles(&look, m.accent.as_deref().unwrap_or(""), true, move |value| {
-        update.replace((!value.is_empty()).then(|| value.to_string()));
-        true
-    });
-    let card = look;
-    let image = Rc::new(RefCell::new(m.wallpaper));
-    let (row, end) = ui::row(None, "Wallpaper", "");
-    let file = ui::text("", "sub");
-    file.set_max_width_chars(16);
-    file.set_ellipsize(gtk::pango::EllipsizeMode::Middle);
-    end.append(&file);
-    let selected = image.clone();
-    let update = Rc::new(move |path: Option<String>| {
-        file.set_text(
-            path.as_deref()
-                .and_then(|p| std::path::Path::new(p).file_name()?.to_str())
-                .unwrap_or("Default"),
-        );
-        file.set_tooltip_text(path.as_deref());
-        selected.replace(path);
-    });
-    let initial = image.borrow().clone();
-    update(initial);
-    let choose = ui::button("Choose…", "");
-    let clear = ui::button("Reset", "on-hover");
-    end.append(&choose);
-    end.append(&clear);
-    card.append(&row);
-    let set = update.clone();
-    choose.connect_clicked(move |b| {
-        let set = set.clone();
-        ui::choose_image(ui::root(b), &glib::home_dir(), move |path| {
-            set(Some(path.to_string_lossy().into_owned()))
-        });
-    });
-    clear.connect_clicked(move |_| update(None));
-    let card = group(&behavior, "Focus");
-    let dnd = toggle(&card, "Do not disturb", m.dnd);
-    let allow = apps(&card, "Allow notifications", "Even during Do Not Disturb", &catalog, &m.allow);
-    let privacy = switch(&card, "visibility_off", "Privacy", "Hide notifications, clipboard history and desktop icons", m.privacy);
-    let (timer, focus) = minutes(&card, "Focus timer", "Off", m.focus, &[15, 25, 45, 50, 60, 90]);
-    let (pause, rest) = minutes(&card, "Break after focus", "No break", (m.rest > 0).then_some(m.rest), &[5, 10, 15, 20]);
-    pause.set_sensitive(timer.selected() > 0);
-    timer.connect_selected_notify(move |pick| pause.set_sensitive(pick.selected() > 0));
-    let card = group(&behavior, "Display and power");
-    let awake = toggle(&card, "Keep awake", m.awake);
-    let night = toggle(&card, "Night Light", m.night);
-    let (_, off) = minutes(&card, "Turn display off", "Default", m.display_off, &[0, 1, 2, 5, 10, 15, 30, 60]);
-    let brightness = percent(&card, "light_mode", "Brightness", m.brightness, 60, 1.0);
-    let profiles = [("", "Default"), ("power-saver", "Power Saver"), ("balanced", "Balanced"), ("performance", "Performance")];
-    let power = choice(&card, "Power mode", &profiles, m.power.as_deref().unwrap_or(""));
-    let card = group(&behavior, "Sound");
-    let volume = percent(&card, "volume_up", "Volume", m.volume, 40, 0.0);
-    let mute = switch(&card, "mic_off", "Mute microphone", "", m.mute_mic);
-    let output = outputs(&card, m.output.clone());
-    let card = group(&behavior, "Workspace and apps");
-    let workspace_names: Vec<_> = (1..=20).map(|n| n.to_string()).collect();
-    let mut labels = vec!["Stay here"];
-    labels.extend(workspace_names.iter().map(String::as_str));
-    let (row, end) = ui::row(Some("view_column"), "Switch workspace", "When the mode starts");
-    let workspace = ui::dropdown(&labels, u32::from(m.workspace.unwrap_or(0).min(20)));
-    end.append(&workspace);
-    card.append(&row);
-    let launch = apps(&card, "Open apps", "Skip apps already running", &catalog, &m.launch);
-    let custom = switch(&card, "dock_to_bottom", "Custom Dock", "Keep separate favorites for this mode", m.pins.is_some());
-    let favorites = gtk::Box::new(gtk::Orientation::Vertical, 0);
-    let pins = apps(&favorites, "Favorites", "Shown in the order you add them", &catalog, m.pins.as_deref().unwrap_or_default());
-    custom.bind_property("active", &favorites, "visible").sync_create().build();
-    card.append(&favorites);
+    let mine = name.clone();
+    ui::select_buttons(&buttons, ICONS.iter().position(|e| e.0 == m.glyph()), move |i| change(&mine, |m| m.icon = ICONS[i].0.into()));
+    content.append(&row);
 
-    let t = &m.triggers;
-    let hint = ui::text("Any matching rule starts this mode. Manual choices take priority, then the first match in the list.", "sub");
-    hint.set_wrap(true);
-    hint.set_margin_top(10);
-    rules.append(&hint);
-    let card = group(&rules, "Schedule");
-    let schedule = switch(&card, "schedule", "Time range", "Use local time, including overnight", t.hours.is_some());
-    let (row, end) = ui::row(None, "From and to", "24-hour time");
-    let (start, finish) = t.hours.unwrap_or((540, 1020));
-    let from = time_entry(start);
-    let to = time_entry(finish);
-    end.append(&from);
-    end.append(&ui::text("–", "sub"));
-    end.append(&to);
-    card.append(&row);
-    schedule.bind_property("active", &row, "sensitive").sync_create().build();
-    let weekdays = switch(&card, "calendar_today", "Weekdays only", "Monday through Friday", t.weekdays);
-    schedule.bind_property("active", &weekdays, "sensitive").sync_create().build();
-    let card = group(&rules, "Activity");
-    let triggers = apps(&card, "Apps running", "While any of these apps has a window", &catalog, &t.apps);
-    let fullscreen = switch(&card, "fullscreen", "Full screen", "On any display", t.fullscreen);
-    let recording = switch(&card, "videocam", "Recording", "Recording or streaming with Digit", t.recording);
-    let sharing = switch(&card, "screen_share", "Screen sharing", "While a screen capture is detected", t.sharing);
-    let card = group(&rules, "Connections and battery");
-    let (row, end) = ui::row(Some("wifi"), "Wi-Fi network", "Leave blank to ignore Wi-Fi");
-    let wifi = gtk::Entry::new();
-    wifi.add_css_class("search");
-    wifi.set_placeholder_text(Some("Network name"));
-    wifi.set_text(&t.wifi);
-    end.append(&wifi);
-    card.append(&row);
-    let external = switch(&card, "monitor", "Multiple displays", "Two or more connected", t.external);
-    let battery = percent(&card, "battery_low", "Battery at or below", t.battery, 20, 1.0);
-    let actions = gtk::Box::new(gtk::Orientation::Horizontal, 8);
-    actions.set_margin_top(8);
-    actions.set_halign(gtk::Align::End);
-    content.append(&actions);
-    let weak = body.downgrade();
-    cancel.connect_clicked(move |_| {
-        if let Some(body) = weak.upgrade() { list(&body); }
+    let mine = name.clone();
+    crate::desktop::accent_tiles(content, m.accent.as_deref().unwrap_or(""), true, move |value| {
+        change(&mine, |m| m.accent = (!value.is_empty()).then(|| value.into()))
     });
-    if let Some(profile) = old.clone() {
-        let remove = ui::button("Delete", "danger");
-        let weak = body.downgrade();
-        remove.connect_clicked(move |b| {
-            let weak = weak.clone();
-            let profile = profile.clone();
-            ui::ask(ui::root(b).as_ref(), "Delete mode?", "This also turns the mode off if it is active.", "Cancel", "Delete", "danger", move || {
-                if let Some(body) = weak.upgrade() && saved(modes::edit(|m| m.replace(Some(&profile), None))) {
-                    list(&body);
-                }
+
+    let (row, end) = ui::row(Some("wallpaper"), "Wallpaper", "");
+    let file = ui::text("", "sub");
+    file.set_max_width_chars(18);
+    file.set_ellipsize(gtk::pango::EllipsizeMode::Middle);
+    let choose = ui::button("Choose…", "");
+    let reset = ui::button("Reset", "on-hover");
+    end.append(&file);
+    end.append(&reset);
+    end.append(&choose);
+    content.append(&row);
+    let show = {
+        let (file, reset) = (file.downgrade(), reset.downgrade());
+        Rc::new(move |path: Option<&str>| {
+            let (Some(file), Some(reset)) = (file.upgrade(), reset.upgrade()) else { return };
+            file.set_text(path.and_then(|p| std::path::Path::new(p).file_name()?.to_str()).unwrap_or("Your usual one"));
+            file.set_tooltip_text(path);
+            reset.set_visible(path.is_some());
+        })
+    };
+    show(m.wallpaper.as_deref());
+    {
+        let (mine, show) = (name.clone(), show.clone());
+        choose.connect_clicked(move |b| {
+            let (mine, show) = (mine.clone(), show.clone());
+            ui::choose_image(ui::root(b), &glib::home_dir(), move |path| {
+                let path = path.to_string_lossy().into_owned();
+                if change(&mine, |m| m.wallpaper = Some(path.clone())) { show(Some(&path)); }
             });
         });
-        actions.append(&remove);
     }
-    let weak = body.downgrade();
-    reveal.set_reveal_child(true);
-    name.grab_focus();
-    save.connect_clicked(move |_| {
-        let Some(body) = weak.upgrade() else { return };
-        let hours = if schedule.is_active() {
-            let Some(pair) = parse_time(&from.text()).zip(parse_time(&to.text())).filter(|(a, b)| a != b) else {
-                ui::fail("Choose two different times in HH:MM format");
-                return;
-            };
-            Some(pair)
-        } else { None };
-        let power = profiles[power.selected() as usize].0;
-        let profile = Mode {
-            name: name.text().trim().into(),
-            icon: ICONS[icon.get()].0.into(),
-            color: ACCENTS[color.get() + 1].0.into(),
-            accent: accent.borrow().clone(),
-            wallpaper: image.borrow().clone(),
-            dnd: dnd.get(), awake: awake.get(), night: night.get(),
-            power: (!power.is_empty()).then(|| power.into()),
-            brightness: brightness(), display_off: off(), volume: volume(), mute_mic: mute.is_active(),
-            output: output.borrow().clone(), privacy: privacy.is_active(), allow: allow.borrow().clone(),
-            pins: custom.is_active().then(|| pins.borrow().clone()), launch: launch.borrow().clone(),
-            workspace: (workspace.selected() > 0).then(|| workspace.selected() as u8),
-            focus: focus(), rest: rest().unwrap_or_default(),
-            triggers: modes::Triggers {
-                hours, weekdays: weekdays.is_active(), apps: triggers.borrow().clone(), wifi: wifi.text().into(),
-                external: external.is_active(), fullscreen: fullscreen.is_active(), battery: battery(),
-                recording: recording.is_active(), sharing: sharing.is_active(),
-            },
-        };
-        if saved(modes::edit(|m| m.replace(old.as_ref(), Some(profile)))) { list(&body); }
+    let mine = name.clone();
+    reset.connect_clicked(move |_| {
+        if change(&mine, |m| m.wallpaper = None) { show(None); }
     });
+
+    group(content, "While it's on");
+    tri(content, name, "do_not_disturb_on", "Do not disturb", m.dnd, |m, v| m.dnd = v);
+    app_list(content, &apps, "notifications_active", "Allow notifications from", "They still show during Do not disturb", &m.allow, name, |m, v| m.allow = v);
+    tri(content, name, "coffee", "Keep awake", m.awake, |m, v| m.awake = v);
+    tri(content, name, "nightlight", "Night Light", m.night, |m, v| m.night = v);
+    let (row, end) = ui::row(Some("bolt"), "Power mode", "");
+    let labels: Vec<&str> = POWER.iter().map(|p| p.1).collect();
+    let pick = ui::dropdown(&labels, POWER.iter().position(|p| Some(p.0) == m.power.as_deref()).unwrap_or(0) as u32);
+    let mine = name.clone();
+    pick.connect_selected_notify(move |p| {
+        let value = POWER.get(p.selected() as usize).map(|p| p.0).filter(|v| !v.is_empty());
+        change(&mine, |m| m.power = value.map(str::to_string));
+    });
+    end.append(&pick);
+    content.append(&row);
+    let (row, end) = ui::row(Some("dock_to_bottom"), "Own Dock favorites", "Starts from your Dock; pins you change while it's on stay with this mode");
+    let sw = gtk::Switch::new();
+    sw.set_valign(gtk::Align::Center);
+    let mine = name.clone();
+    ui::bind_switch(&sw, m.pins.is_some(), move |on| {
+        let pins = on.then(|| std::fs::read_to_string(kit::theme::state_dir().join("dock")).unwrap_or_default()
+            .lines().map(str::trim).filter(|l| !l.is_empty()).map(str::to_string).collect());
+        change(&mine, |m| m.pins = pins)
+    });
+    end.append(&sw);
+    content.append(&row);
+
+    group(content, "Turn on by itself");
+    let t = &m.triggers;
+    let (row, end) = ui::row(Some("schedule"), "On a schedule", "A choice you make in Control Center comes first");
+    let timed = gtk::Switch::new();
+    timed.set_valign(gtk::Align::Center);
+    end.append(&timed);
+    content.append(&row);
+    let (from, to) = t.hours.unwrap_or((540, 1020));
+    let clock = |m: u16| format!("{:02}:{:02}", m / 60, m % 60);
+    let hours = gtk::Box::new(gtk::Orientation::Vertical, 2);
+    let (row, end) = ui::row(None, "Hours", "24-hour time, and it may run past midnight");
+    row.add_css_class("nested");
+    let entries = [from, to].map(|at| {
+        let e = gtk::Entry::new();
+        e.add_css_class("mono");
+        e.set_text(&clock(at));
+        e.set_width_chars(5);
+        e.set_max_width_chars(5);
+        e.set_max_length(5);
+        EntryExt::set_alignment(&e, 0.5);
+        e
+    });
+    end.append(&entries[0]);
+    end.append(&ui::text("\u{2013}", "sub"));
+    end.append(&entries[1]);
+    hours.append(&row);
+    let (row, end) = ui::row(None, "Weekdays only", "Monday to Friday");
+    row.add_css_class("nested");
+    let weekdays = gtk::Switch::new();
+    weekdays.set_valign(gtk::Align::Center);
+    end.append(&weekdays);
+    hours.append(&row);
+    content.append(&hours);
+    timed.bind_property("active", &hours, "sensitive").sync_create().build();
+    let span = {
+        let entries = entries.clone().map(|e| e.downgrade());
+        move || {
+            let [a, b] = entries.each_ref().map(|e| e.upgrade().and_then(|e| parse_time(&e.text())));
+            a.zip(b).filter(|(a, b)| a != b)
+        }
+    };
+    let span = Rc::new(span);
+    {
+        let (mine, span) = (name.clone(), span.clone());
+        ui::bind_switch(&timed, t.hours.is_some(), move |on| {
+            let hours = if on { Some(span().unwrap_or((540, 1020))) } else { None };
+            change(&mine, |m| m.triggers.hours = hours)
+        });
+    }
+    for e in &entries {
+        let (mine, span, timed) = (name.clone(), span.clone(), timed.downgrade());
+        ui::bind_entry(e, |s| parse_time(s).map(|_| ()).ok_or_else(|| "Use HH:MM, like 09:30".into()), move |_| {
+            let Some(pair) = span() else {
+                ui::fail("Choose two different times");
+                return false;
+            };
+            !timed.upgrade().is_some_and(|t| t.is_active()) || change(&mine, |m| m.triggers.hours = Some(pair))
+        });
+    }
+    let mine = name.clone();
+    ui::bind_switch(&weekdays, t.weekdays, move |on| change(&mine, |m| m.triggers.weekdays = on));
+
+    let (row, end) = ui::row(Some("wifi"), "On a Wi-Fi network", "Its name, as Wi-Fi shows it");
+    let wifi = gtk::Entry::new();
+    wifi.set_text(&t.wifi);
+    wifi.set_placeholder_text(Some("Network name"));
+    wifi.set_width_chars(16);
+    wifi.set_max_length(32);
+    let mine = name.clone();
+    ui::bind_entry(&wifi, |_| Ok(()), move |text| change(&mine, |m| m.triggers.wifi = text.to_string()));
+    end.append(&wifi);
+    content.append(&row);
+    app_list(content, &apps, "apps", "While an app is open", "Any of these, with a window", &t.apps, name, |m, v| m.triggers.apps = v);
+}
+
+/// Default, On or Off for one of the shell's switches.
+fn tri(content: &gtk::Box, name: &Name, icon: &str, title: &str, value: Option<bool>, set: fn(&mut Mode, Option<bool>)) {
+    const VALUES: [Option<bool>; 3] = [None, Some(true), Some(false)];
+    let (row, end) = ui::row(Some(icon), title, "");
+    let mine = name.clone();
+    end.append(&ui::segmented(&["Default", "On", "Off"], VALUES.iter().position(|v| *v == value).unwrap_or(0), move |i| change(&mine, |m| set(m, VALUES[i]))));
+    content.append(&row);
+}
+
+/// A row that adds apps from a searchable list, with the chosen ones set in under it.
+#[allow(clippy::too_many_arguments)]
+fn app_list(content: &gtk::Box, apps: &Catalog, icon: &str, title: &str, sub: &str, initial: &[String], name: &Name, set: fn(&mut Mode, Vec<String>)) {
+    let (row, end) = ui::row(Some(icon), title, sub);
+    let mut labels = vec!["Add an app…"];
+    labels.extend(apps.iter().map(|a| a.1.as_str()));
+    let pick = ui::dropdown(&labels, 0);
+    pick.set_expression(Some(gtk::PropertyExpression::new(gtk::StringObject::static_type(), gtk::Expression::NONE, "string")));
+    pick.set_enable_search(true);
+    end.append(&pick);
+    content.append(&row);
+    let rows = gtk::Box::new(gtk::Orientation::Vertical, 2);
+    content.append(&rows);
+    let chosen = Rc::new(RefCell::new(initial.to_vec()));
+    let save = {
+        let (chosen, name) = (chosen.clone(), name.clone());
+        Rc::new(move |next: Vec<String>| {
+            let ok = change(&name, |m| set(m, next.clone()));
+            if ok { *chosen.borrow_mut() = next; }
+            ok
+        })
+    };
+    let add: Rc<dyn Fn(&str)> = {
+        let (apps, rows, chosen, save) = (apps.clone(), rows.downgrade(), chosen.clone(), save.clone());
+        Rc::new(move |id: &str| {
+            let Some(rows) = rows.upgrade() else { return };
+            let app = apps.iter().find(|a| a.0 == id);
+            let (item, actions) = ui::row(None, app.map_or(id, |a| a.1.as_str()), if app.is_none() { "Not installed" } else { "" });
+            item.add_css_class("nested");
+            let image = gtk::Image::new();
+            if let Some(g) = app.and_then(|a| a.2.as_ref()) { image.set_from_gicon(g); }
+            image.set_pixel_size(24);
+            image.set_valign(gtk::Align::Center);
+            item.prepend(&image);
+            let remove = kit::app::control("close", "on-hover");
+            remove.set_tooltip_text(Some("Remove"));
+            let (id, chosen, save, list, item_ref) = (id.to_string(), chosen.clone(), save.clone(), rows.downgrade(), item.downgrade());
+            remove.connect_clicked(move |_| {
+                let next: Vec<String> = chosen.borrow().iter().filter(|v| **v != id).cloned().collect();
+                if save(next) && let (Some(list), Some(item)) = (list.upgrade(), item_ref.upgrade()) { list.remove(&item); }
+            });
+            actions.append(&remove);
+            rows.append(&item);
+        })
+    };
+    for id in initial { add(id); }
+    let apps = apps.clone();
+    pick.connect_selected_notify(move |p| {
+        let Some(i) = p.selected().checked_sub(1) else { return };
+        p.set_selected(0);
+        let Some(id) = apps.get(i as usize).map(|a| a.0.clone()) else { return };
+        if chosen.borrow().contains(&id) { return; }
+        let mut next = chosen.borrow().clone();
+        next.push(id.clone());
+        if save(next) { add(&id); }
+    });
+}
+
+fn parse_time(value: &str) -> Option<u16> {
+    let (h, m) = value.trim().split_once(':')?;
+    if h.is_empty() || h.len() > 2 || m.len() != 2 { return None; }
+    let (h, m) = (h.parse::<u16>().ok()?, m.parse::<u16>().ok()?);
+    (h < 24 && m < 60).then_some(h * 60 + m)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_folded_mode_says_when_it_runs_and_what_it_changes() {
+        let mut modes = Modes::default();
+        let blank = Mode { name: "Blank".into(), ..Default::default() };
+        assert_eq!(describe(&modes, &blank), "Changes nothing yet");
+        let work = modes.profiles[0].clone();
+        assert_eq!(describe(&modes, &work), "Do not disturb");
+        modes.profiles[0].triggers.hours = Some((540, 1020));
+        modes.profiles[0].power = Some("performance".into());
+        let work = modes.profiles[0].clone();
+        assert_eq!(describe(&modes, &work), "Daily 09:00\u{2013}17:00 \u{b7} Do not disturb, Performance");
+        modes.select(Some("Work"), None).unwrap();
+        assert_eq!(describe(&modes, &work), "On \u{b7} Do not disturb, Performance");
+    }
+
+    #[test]
+    fn times_need_hours_and_two_digit_minutes() {
+        assert_eq!(parse_time("9:05"), Some(545));
+        assert_eq!(parse_time(" 23:59 "), Some(1439));
+        for bad in ["", "24:00", "12:60", "12:5", ":30", "123:00", "ab:cd"] {
+            assert_eq!(parse_time(bad), None, "{bad}");
+        }
+    }
 }

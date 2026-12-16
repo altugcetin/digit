@@ -751,7 +751,6 @@ pub fn badges(app: &App) {
 }
 
 fn counts(app: &App) -> HashMap<String, usize> {
-    if app.prefs.borrow().modes.private() { return HashMap::new(); }
     let seen = app.seen.borrow();
     let mut map = HashMap::new();
     for n in app.history.borrow().iter() {

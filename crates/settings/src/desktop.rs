@@ -63,7 +63,8 @@ pub(crate) fn accent_tiles(card: &gtk::Box, current: &str, inherit: bool, pick: 
     // "From the wallpaper" previews the color the wallpaper gives right now.
     let wall = kit::theme::load().map(|th| th.hex("primary")).filter(|h| h.starts_with('#')).unwrap_or_else(|| "#d0bcff".into());
     let block = gtk::Box::new(gtk::Orientation::Vertical, 0);
-    let (row, _) = ui::row(Some("colors"), "Accent", "Buttons, switches and highlights");
+    let sub = if inherit { "Also colors this mode's icon. Default keeps your usual accent" } else { "Buttons, switches and highlights" };
+    let (row, _) = ui::row(Some("colors"), "Accent", sub);
     block.append(&row);
     let flow = gtk::FlowBox::new();
     flow.add_css_class("corners");

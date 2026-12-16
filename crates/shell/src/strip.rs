@@ -583,7 +583,7 @@ impl Strip {
             let list = app.running.borrow();
             list.iter().find(|r| r.focused).or_else(|| list.iter().max_by_key(|r| r.stamp)).map(|r| r.app_id.clone())
         };
-        if let Some(id) = focused.filter(|i| !i.is_empty() && app.app_menus() && !app.prefs.borrow().modes.private()) {
+        if let Some(id) = focused.filter(|i| !i.is_empty() && app.app_menus()) {
             if imp.icon.borrow().as_ref().is_none_or(|(k, _)| *k != id) {
                 *imp.icon.borrow_mut() = Some((id.clone(), draw::app_icon(&app.apps, &id, 18, scale)));
             }
@@ -634,7 +634,7 @@ impl Strip {
         {
             let modes = &app.prefs.borrow().modes;
             if modes.indicator && let Some(mode) = modes.current() {
-                glyphs.push((Mark::Glyph(mode.glyph()), crate::modes::timer(modes)));
+                glyphs.push((Mark::Glyph(mode.glyph()), None));
             }
         }
         if app.dnd.get() {
