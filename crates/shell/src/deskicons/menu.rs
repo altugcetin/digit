@@ -24,6 +24,7 @@ pub(super) enum MenuAction {
     Paste,
     SelectAll,
     AllowLaunching,
+    QuickLook,
 }
 impl MenuAction {
     pub(super) fn label(self) -> &'static str {
@@ -48,6 +49,7 @@ impl MenuAction {
             Self::Paste => "Paste",
             Self::SelectAll => "Select All",
             Self::AllowLaunching => "Allow Launching",
+            Self::QuickLook => "Quick Look",
         }
     }
 
@@ -74,6 +76,7 @@ impl MenuAction {
             Self::Paste => "content_paste",
             Self::SelectAll => "select_all",
             Self::AllowLaunching => "verified_user",
+            Self::QuickLook => "visibility",
         }
     }
 
@@ -87,6 +90,7 @@ impl MenuAction {
             Self::Rename => "F2",
             Self::Trash => "Delete",
             Self::Open => "Enter",
+            Self::QuickLook => "Space",
             _ => "",
         }
     }
@@ -101,11 +105,11 @@ pub(super) fn menu_entries(on_icon: bool, selected: usize, undo: bool, untrusted
         rows.extend([Separator, Terminal, Sort, OpenFolder, Separator, Wallpaper, DesktopSettings, DisplaySettings]);
         rows
     } else if selected > 1 {
-        vec![Open, Separator, Cut, Copy, Duplicate, Separator, Trash]
+        vec![Open, QuickLook, Separator, Cut, Copy, Duplicate, Separator, Trash]
     } else if untrusted {
-        vec![Open, AllowLaunching, Reveal, Separator, Cut, Copy, CopyPath, Separator, Rename, Duplicate, Separator, Trash]
+        vec![Open, QuickLook, AllowLaunching, Reveal, Separator, Cut, Copy, CopyPath, Separator, Rename, Duplicate, Separator, Trash]
     } else {
-        vec![Open, Reveal, Separator, Cut, Copy, CopyPath, Separator, Rename, Duplicate, Separator, Trash]
+        vec![Open, QuickLook, Reveal, Separator, Cut, Copy, CopyPath, Separator, Rename, Duplicate, Separator, Trash]
     }
 }
 /// `widget`: the desktop widget clicked on, whose settings head the menu.
@@ -256,6 +260,11 @@ pub(super) fn menu(d: &Rc<RefCell<Desktop>>, on_icon: bool, x: f64, y: f64, widg
                     }
                     if let Some(d) = weak.upgrade() {
                         refresh(&d);
+                    }
+                }
+                MenuAction::QuickLook => {
+                    if let Some(d) = weak.upgrade() {
+                        quick_look(&d);
                     }
                 }
                 MenuAction::Reveal => {

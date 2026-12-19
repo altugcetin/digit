@@ -1517,6 +1517,7 @@ button.zoom-step .sym {{ font-size: 16px; }}
 .toast {{ background: @d_raised; color: {main}; border-radius: 999px; padding: 9px 18px; margin-bottom: 26px; box-shadow: 0 8px 24px rgba(0,0,0,0.5); }}
 .trash-bar {{ padding: 0 8px 8px 8px; }}
 .look-backdrop {{ background: rgba(0,0,0,0.62); }}
+window.look-layer {{ background: transparent; }}
 .look {{ background: @d_card; border-radius: 22px; padding: 8px; box-shadow: 0 24px 60px rgba(0,0,0,0.6); }}
 .look-head {{ margin: 4px 4px 0 10px; }}
 .look-head button.ctl:checked {{ background: {accent}; color: {on_accent}; }}
@@ -1756,6 +1757,13 @@ fn build(app: &gtk::Application, start: &gio::File) -> Rc<Files> {
     f
 }
 
+/// Opens `folder` in a new window.
+pub fn open_folder(folder: &gio::File) {
+    if let Some(app) = gio::Application::default().and_downcast::<gtk::Application>() {
+        open_paths(&app, vec![folder.clone()], false);
+    }
+}
+
 /// Opens `targets` in a new window, each after the first in a tab of it; with `select`, files
 /// and folders alike show selected in the folder they're in.
 fn open_paths(app: &gtk::Application, targets: Vec<gio::File>, select: bool) {
@@ -1787,14 +1795,24 @@ fn open_paths(app: &gtk::Application, targets: Vec<gio::File>, select: bool) {
 enum Request {
     Search { query: String, home: bool },
     Open { paths: Vec<String>, select: bool },
+    /// Quick Look over the screen for files another program hands over, as the desktop does.
+    Look { paths: Vec<String>, at: usize, from: Option<[f32; 4]>, output: Option<String> },
 }
 
 fn request(args: &[String]) -> Result<Request, &'static str> {
     let mut paths = Vec::new();
     let mut select = false;
+    let (mut look, mut at, mut from, mut output) = (false, 0, None, None);
     let mut args = args.iter();
     while let Some(arg) = args.next() {
         match arg.as_str() {
+            "--look" => look = true,
+            "--at" => at = args.next().and_then(|n| n.parse().ok()).ok_or("--at needs a number")?,
+            "--from" => {
+                let rect: Vec<f32> = args.next().ok_or("--from needs x,y,width,height")?.split(',').filter_map(|n| n.parse().ok()).collect();
+                from = Some(<[f32; 4]>::try_from(rect).map_err(|_| "--from needs x,y,width,height")?);
+            }
+            "--output" => output = Some(args.next().ok_or("--output needs a screen")?.clone()),
             "--search" | "--search-home" => {
                 let query = args.next().ok_or("Search needs a query")?.clone();
                 if args.next().is_some() { return Err("Unexpected search argument"); }
@@ -1805,6 +1823,9 @@ fn request(args: &[String]) -> Result<Request, &'static str> {
             _ if arg.starts_with("--") => return Err("Unknown option"),
             _ => paths.push(arg.clone()),
         }
+    }
+    if look {
+        return Ok(Request::Look { paths, at, from, output });
     }
     Ok(Request::Open { paths, select })
 }
@@ -1951,6 +1972,10 @@ fn main() -> glib::ExitCode {
                 let targets = paths.iter().map(|a| cmd.create_file_for_arg(a)).collect();
                 open_paths(app, targets, select);
             }
+            Ok(Request::Look { paths, at, from, output }) => {
+                let files = paths.iter().map(|a| cmd.create_file_for_arg(a)).collect();
+                look::hand(app, cmd.clone(), files, at, from, output.as_deref());
+            }
             Err(message) => {
                 eprintln!("digit-files: {message}");
                 return glib::ExitCode::FAILURE;
@@ -1998,5 +2023,15 @@ mod command_tests {
     fn paths_and_select_parse() {
         assert_eq!(request(&["--select".into(), "/tmp/a b".into()]), Ok(Request::Open { paths: vec!["/tmp/a b".into()], select: true }));
         assert_eq!(request(&["--".into(), "--select".into()]), Ok(Request::Open { paths: vec!["--select".into()], select: false }));
+    }
+
+    #[test]
+    fn quick_look_takes_its_files_start_icon_and_screen() {
+        let args: Vec<String> = ["--look", "--at", "1", "--from", "10,20,64,64.5", "--output", "DP-1", "--", "/d/a", "/d/--b"].map(String::from).into();
+        assert_eq!(request(&args), Ok(Request::Look { paths: vec!["/d/a".into(), "/d/--b".into()], at: 1, from: Some([10.0, 20.0, 64.0, 64.5]), output: Some("DP-1".into()) }));
+        let args: Vec<String> = ["--look", "/d/a"].map(String::from).into();
+        assert_eq!(request(&args), Ok(Request::Look { paths: vec!["/d/a".into()], at: 0, from: None, output: None }));
+        assert!(request(&["--look".into(), "--from".into(), "1,2,3".into()]).is_err(), "a rect needs four numbers");
+        assert!(request(&["--look".into(), "--at".into(), "x".into()]).is_err());
     }
 }

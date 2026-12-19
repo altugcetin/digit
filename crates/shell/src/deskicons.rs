@@ -1582,6 +1582,47 @@ fn show_files(path: &Path) {
         eprintln!("digit: open Files: {e}");
     }
 }
+/// Quick Look in Files for the selection, grown out of its icon. With one file selected the
+/// card steps on to the others on this screen too, in reading order. Once it closes, the
+/// desktop takes the keyboard back for the selection.
+fn quick_look(d: &Rc<RefCell<Desktop>>) {
+    let (paths, at, from, output) = {
+        let state = d.borrow();
+        let now = glib::monotonic_time();
+        let mut shown: Vec<_> = state.items.iter().filter(|i| state.visible(i)).map(|i| (i.rect(now), i)).collect();
+        shown.sort_by(|(a, _), (b, _)| a.y.total_cmp(&b.y).then(a.x.total_cmp(&b.x)));
+        if state.selected.len() > 1 {
+            shown.retain(|(_, i)| state.selected.contains(&i.data.name));
+        }
+        let Some(at) = shown.iter().position(|(_, i)| state.selected.contains(&i.data.name)) else {
+            return;
+        };
+        let r = shown[at].0;
+        let from = format!("{},{},{ICON},{ICON}", r.x + f64::from(CELL_W - ICON) / 2.0, r.y);
+        let paths: Vec<PathBuf> = shown.iter().map(|(_, i)| i.data.path.clone()).collect();
+        (paths, at.to_string(), from, state.monitor.connector())
+    };
+    let mut argv: Vec<&std::ffi::OsStr> = vec!["digit-files".as_ref(), "--look".as_ref(), "--at".as_ref(), at.as_ref(), "--from".as_ref(), from.as_ref()];
+    if let Some(output) = output.as_deref() {
+        argv.extend::<[&std::ffi::OsStr; 2]>(["--output".as_ref(), output.as_ref()]);
+    }
+    argv.push("--".as_ref());
+    argv.extend(paths.iter().map(|p| p.as_os_str()));
+    match gio::Subprocess::newv(&argv, gio::SubprocessFlags::NONE) {
+        // Files keeps this process waiting until the card closes.
+        Ok(look) => {
+            let weak = Rc::downgrade(d);
+            look.wait_async(gio::Cancellable::NONE, move |_| {
+                if let Some(d) = weak.upgrade()
+                    && !d.borrow().closed
+                {
+                    reclaim_keyboard(&d);
+                }
+            });
+        }
+        Err(e) => eprintln!("digit: Quick Look: {e}"),
+    }
+}
 fn reveal_file(path: &Path) {
     let argv: [&std::ffi::OsStr; 3] = [
         "digit-files".as_ref(),
@@ -1972,6 +2013,7 @@ fn controllers(d: &Rc<RefCell<Desktop>>, paint: &Paint) {
                 trash(&d, selected_files(&d).into_iter().map(|f| f.path).collect());
             }
             gdk::Key::F2 => rename(&d),
+            gdk::Key::space if !mods.intersects(gdk::ModifierType::CONTROL_MASK | gdk::ModifierType::ALT_MASK) => quick_look(&d),
             gdk::Key::z | gdk::Key::Z if mods.contains(gdk::ModifierType::CONTROL_MASK) => undo_trash(&d),
             gdk::Key::c | gdk::Key::C if mods.contains(gdk::ModifierType::CONTROL_MASK) => {
                 let paint = d.borrow().paint.clone();

@@ -1078,10 +1078,10 @@ fn menus_follow_files_order_and_undo_shows_only_when_possible() {
     assert_eq!(&empty[..3], &[NewFolder, Paste, SelectAll]);
     assert!(!empty.contains(&Undo));
     assert!(menu_entries(false, 3, true, false).contains(&Undo));
-    assert_eq!(menu_entries(true, 1, true, false), vec![Open, Reveal, Separator, Cut, Copy, CopyPath, Separator, Rename, Duplicate, Separator, Trash]);
-    assert_eq!(menu_entries(true, 1, false, true)[..3], [Open, AllowLaunching, Reveal]);
+    assert_eq!(menu_entries(true, 1, true, false), vec![Open, QuickLook, Reveal, Separator, Cut, Copy, CopyPath, Separator, Rename, Duplicate, Separator, Trash]);
+    assert_eq!(menu_entries(true, 1, false, true)[..4], [Open, QuickLook, AllowLaunching, Reveal]);
     for count in [2, 20] {
-        assert_eq!(menu_entries(true, count, false, false), vec![Open, Separator, Cut, Copy, Duplicate, Separator, Trash]);
+        assert_eq!(menu_entries(true, count, false, false), vec![Open, QuickLook, Separator, Cut, Copy, Duplicate, Separator, Trash]);
     }
     for action in menu_entries(true, 1, false, true).into_iter().chain(menu_entries(false, 0, true, false)) {
         assert_eq!(action.glyph().is_empty(), action == Separator);

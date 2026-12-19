@@ -31,8 +31,145 @@ struct Look {
     busy: RefCell<Option<Arc<AtomicBool>>>,
 }
 
+/// Files another program handed over to look at, as the desktop does with its icons: the card
+/// shows on a layer of its own over that screen and steps through them by itself.
+struct Handed {
+    files: Vec<gio::File>,
+    at: Cell<usize>,
+    /// The icon the card grows out of, in the layer's coordinates, and which file it stands for.
+    from: Option<(gtk::graphene::Rect, usize)>,
+    window: gtk::Window,
+    layer: gtk::Overlay,
+    /// The screen's size: the layer has none until it's shown.
+    room: (i32, i32),
+    /// Held while the card shows: the program that asked waits until it closes.
+    _asker: gio::ApplicationCommandLine,
+}
+
 thread_local! {
     static LOOK: RefCell<Option<std::rc::Rc<Look>>> = const { RefCell::new(None) };
+    static HANDED: RefCell<Option<std::rc::Rc<Handed>>> = const { RefCell::new(None) };
+}
+
+fn handed() -> Option<std::rc::Rc<Handed>> {
+    HANDED.with(|h| h.borrow().clone())
+}
+
+/// Shows `files` from another program, starting at `at`, on `output` (a connector name), grown
+/// out of `from` (x, y, width, height on that screen) when given. `asker` waits until it closes.
+pub fn hand(app: &gtk::Application, asker: gio::ApplicationCommandLine, files: Vec<gio::File>, at: usize, from: Option<[f32; 4]>, output: Option<&str>) {
+    use gtk4_layer_shell::{Edge, KeyboardMode, Layer, LayerShell};
+    if files.is_empty() {
+        return;
+    }
+    // One card at a time: a newer one replaces it at once.
+    if let Some(look) = LOOK.with(|l| l.borrow_mut().take()) {
+        cancel(&look);
+        remove(&look.root, HANDED.with(|h| h.borrow_mut().take()));
+    }
+    let display = gdk::Display::default();
+    let monitor = display.as_ref().and_then(|d| {
+        let monitors: Vec<gdk::Monitor> = d.monitors().iter::<gdk::Monitor>().filter_map(Result::ok).collect();
+        monitors.iter().find(|m| output.is_some_and(|o| m.connector().as_deref() == Some(o))).or(monitors.first()).cloned()
+    });
+    let window = gtk::Window::new();
+    window.set_application(Some(app));
+    window.init_layer_shell();
+    window.set_namespace(Some("digit-look"));
+    window.set_layer(Layer::Overlay);
+    window.set_keyboard_mode(KeyboardMode::Exclusive);
+    window.set_exclusive_zone(-1);
+    for edge in [Edge::Top, Edge::Bottom, Edge::Left, Edge::Right] {
+        window.set_anchor(edge, true);
+    }
+    window.set_monitor(monitor.as_ref());
+    window.add_css_class("look-layer");
+    let layer = gtk::Overlay::new();
+    let under = gtk::Box::new(gtk::Orientation::Vertical, 0);
+    under.set_hexpand(true);
+    under.set_vexpand(true);
+    layer.set_child(Some(&under));
+    window.set_child(Some(&layer));
+    let keys = gtk::EventControllerKey::new();
+    keys.set_propagation_phase(gtk::PropagationPhase::Capture);
+    keys.connect_key_pressed(|_, key, _, _| {
+        match key {
+            gdk::Key::Escape | gdk::Key::space => close(),
+            gdk::Key::Left | gdk::Key::Up => step(-1),
+            gdk::Key::Right | gdk::Key::Down => step(1),
+            gdk::Key::Return | gdk::Key::KP_Enter => open_shown(),
+            _ => return glib::Propagation::Proceed,
+        }
+        glib::Propagation::Stop
+    });
+    window.add_controller(keys);
+    let room = monitor.map(|m| (m.geometry().width(), m.geometry().height())).unwrap_or((1280, 800));
+    let at = at.min(files.len() - 1);
+    let from = from.map(|[x, y, w, h]| (gtk::graphene::Rect::new(x, y, w, h), at));
+    HANDED.with(|h| *h.borrow_mut() = Some(std::rc::Rc::new(Handed { files, at: Cell::new(at), from, window: window.clone(), layer, room, _asker: asker })));
+    window.present();
+    show();
+}
+
+/// Moves a handed-over card to the file `by` before or after the one it shows.
+fn step(by: isize) {
+    let Some(h) = handed() else { return };
+    let at = h.at.get().saturating_add_signed(by).min(h.files.len() - 1);
+    if at != h.at.get() {
+        h.at.set(at);
+        update();
+    }
+}
+
+/// The file the card shows, with what the view knows of it, and where it is in the view's order.
+fn current() -> Option<(gio::FileInfo, Option<u32>)> {
+    if let Some(h) = handed() {
+        let file = h.files.get(h.at.get())?.clone();
+        let info = file.query_info(crate::pane::ATTRS, gio::FileQueryInfoFlags::NONE, gio::Cancellable::NONE).ok()?;
+        info.set_attribute_object("standard::file", &file);
+        return Some((info, Some(h.at.get() as u32)));
+    }
+    let p = crate::active()?;
+    let info = p.selected().first()?.clone();
+    Some((info, p.selected_position()))
+}
+
+/// Opens what the card shows, and closes it.
+fn open_shown() {
+    match handed() {
+        Some(h) => {
+            if let Some(file) = h.files.get(h.at.get()) {
+                match file.query_file_type(gio::FileQueryInfoFlags::NONE, gio::Cancellable::NONE) {
+                    gio::FileType::Directory | gio::FileType::Mountable => crate::open_folder(file),
+                    _ => crate::ops::open(std::slice::from_ref(file)),
+                }
+            }
+        }
+        None => {
+            if let Some(p) = crate::active() {
+                p.open_selected();
+            }
+        }
+    }
+    close();
+}
+
+/// Stops what the card was still loading.
+fn cancel(look: &Look) {
+    if let Some(b) = look.busy.borrow_mut().take() {
+        b.store(true, std::sync::atomic::Ordering::Relaxed);
+    }
+}
+
+/// Takes the card away: from its window, or with the layer it was handed over on.
+fn remove(root: &gtk::Box, handed: Option<std::rc::Rc<Handed>>) {
+    match handed {
+        Some(h) => {
+            h.layer.remove_overlay(root);
+            h.window.destroy();
+        }
+        None => crate::overlay_remove(root),
+    }
 }
 
 pub fn open() -> bool {
@@ -50,18 +187,18 @@ pub fn toggle() {
 pub fn close() {
     let look = LOOK.with(|l| l.borrow_mut().take());
     if let Some(l) = look {
-        if let Some(b) = l.busy.borrow_mut().take() {
-            b.store(true, std::sync::atomic::Ordering::Relaxed);
-        }
+        cancel(&l);
         l.root.set_can_target(false);
+        let spot = spot();
+        let handed = HANDED.with(|h| h.borrow_mut().take());
         let (root, stage) = (l.root.clone(), l.stage.clone());
         let done = move || {
             kit::ui::clear(&stage);
-            crate::overlay_remove(&root);
+            remove(&root, handed);
             kit::app::trim_later(600);
         };
         // Back into the file it shows, while that shows in the view; else as every dialog goes.
-        match spot() {
+        match spot {
             Some(spot) if !kit::motion::reduced() => {
                 l.zoom.grow_from(Some((spot.0, &spot.1)));
                 grow(&l, false, done);
@@ -71,8 +208,12 @@ pub fn close() {
     }
 }
 
-/// Where the selected file's picture is in the window, while it shows in the view.
+/// Where the selected file's picture is in the window, while it shows in the view; for files
+/// handed over, the icon given, while the card shows the file it stands for.
 fn spot() -> Option<(gtk::graphene::Rect, gtk::Widget)> {
+    if let Some(h) = handed() {
+        return h.from.filter(|(_, at)| *at == h.at.get()).map(|(rect, _)| (rect, h.layer.clone().upcast()));
+    }
     let window = crate::window()?;
     let rect = crate::active()?.selected_spot(&window)?;
     Some((rect, window.upcast()))
@@ -192,12 +333,7 @@ fn show() {
     tools.set_visible(false);
     head.append(&tools);
     let openb = kit::ui::button("Open", "accent");
-    openb.connect_clicked(|_| {
-        if let Some(p) = crate::active() {
-            p.open_selected();
-        }
-        close();
-    });
+    openb.connect_clicked(|_| open_shown());
     head.append(&openb);
     let x = kit::app::control("close", "");
     x.connect_clicked(|_| close());
@@ -229,7 +365,10 @@ fn show() {
     root.set_opacity(0.0);
     let look = std::rc::Rc::new(Look { root: root.clone(), card: card.clone(), zoom, stage, shift, at: Cell::new(None), moves: std::rc::Rc::default(), calm: Cell::new(0), tools, title, sub, shown: RefCell::new(None), busy: RefCell::new(None) });
     LOOK.with(|l| *l.borrow_mut() = Some(look.clone()));
-    crate::overlay_add(&root);
+    match handed() {
+        Some(h) => h.layer.add_overlay(&root),
+        None => crate::overlay_add(&root),
+    }
     match from {
         Some((rect, of)) => {
             look.zoom.grow_from(Some((rect, &of)));
@@ -257,9 +396,7 @@ fn showing(stage: &gtk::Box, uri: &str) -> bool {
 
 pub fn update() {
     let Some(look) = LOOK.with(|l| l.borrow().clone()) else { return };
-    let Some(p) = crate::active() else { return };
-    let infos = p.selected();
-    let Some(info) = infos.first().cloned() else {
+    let Some((info, now_at)) = current() else {
         close();
         return;
     };
@@ -270,16 +407,13 @@ pub fn update() {
     }
     let before = look.shown.replace(Some(uri.clone()));
     // Moved to another file while open: its preview comes in from that side.
-    let now_at = p.selected_position();
     if let (Some(_), Some(was), Some(at)) = (before, look.at.replace(now_at), now_at)
         && was != at
         && !kit::motion::reduced()
     {
         slide_in(&look, at > was);
     }
-    if let Some(b) = look.busy.borrow_mut().take() {
-        b.store(true, std::sync::atomic::Ordering::Relaxed);
-    }
+    cancel(&look);
     kit::ui::clear(&look.stage);
     kit::ui::clear(&look.tools);
     look.tools.set_visible(false);
@@ -287,7 +421,10 @@ pub fn update() {
     let size = if is_dir(&info) { String::new() } else { format!(" · {}", size_text(info.size().max(0) as u64)) };
     look.sub.set_text(&format!("{}{size}", kind(&info)));
     let ct = info.attribute_string("standard::fast-content-type").map(|s| s.to_string()).unwrap_or_default();
-    let (w, h) = crate::window().map(|w| (w.width(), w.height())).unwrap_or((1000, 700));
+    let (w, h) = match handed() {
+        Some(h) => h.room,
+        None => crate::window().map(|w| (w.width(), w.height())).unwrap_or((1000, 700)),
+    };
     let (maxw, maxh) = ((w as f64 * 0.78) as i32, (h as f64 * 0.70) as i32);
     if is_dir(&info) {
         let img = gtk::Image::new();
