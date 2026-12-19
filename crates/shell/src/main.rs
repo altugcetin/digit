@@ -144,6 +144,50 @@ fn outlive_terminal() {
     }
 }
 
+/// Started from the compositor, digit's stderr is /dev/null and GTK's warnings are lost; then they
+/// also go to ~/.cache/digit/shell.log, with when they came, so drawing faults leave a trace.
+/// Through GLib's log writer rather than fd 2, so apps digit starts keep their quiet stderr.
+/// The log starts over (keeping one old copy) once it passes a megabyte, and a session that
+/// fills it past four stops writing.
+fn log_to_file() {
+    use std::io::{IsTerminal, Write};
+    if std::io::stderr().is_terminal() {
+        return;
+    }
+    let dir = glib::user_cache_dir().join("digit");
+    let _ = std::fs::create_dir_all(&dir);
+    let path = dir.join("shell.log");
+    if std::fs::metadata(&path).is_ok_and(|m| m.len() > 1 << 20) {
+        let _ = std::fs::rename(&path, dir.join("shell.log.old"));
+    }
+    let Ok(mut file) = std::fs::OpenOptions::new().create(true).append(true).open(&path) else { return };
+    let stamp = || glib::DateTime::now_local().ok().and_then(|d| d.format("%F %T").ok()).map(|s| s.to_string()).unwrap_or_default();
+    let env = |key| std::env::var(key).unwrap_or_default();
+    let _ = writeln!(file, "\n{} digit {} started: GSK_RENDERER={} GDK_DISABLE={}", stamp(), env!("CARGO_PKG_VERSION"), env("GSK_RENDERER"), env("GDK_DISABLE"));
+    let file = std::sync::Arc::new(std::sync::Mutex::new((file, 0usize)));
+    let out = file.clone();
+    glib::log_set_writer_func(move |level, fields| {
+        if !matches!(level, glib::LogLevel::Debug | glib::LogLevel::Info) {
+            let field = |key: &str| fields.iter().find(|f| f.key() == key).and_then(|f| f.value_str()).unwrap_or("");
+            let line = format!("{} {}-{:?}: {}\n", stamp(), field("GLIB_DOMAIN"), level, field("MESSAGE"));
+            // GDK warns of this every few seconds on NVIDIA; it says nothing.
+            let noise = field("MESSAGE").contains("gdk_frame_timings_throttling_hint");
+            if !noise && let Ok(mut f) = out.lock() && f.1 < 4 << 20 {
+                f.1 += line.len();
+                let _ = f.0.write_all(line.as_bytes());
+            }
+        }
+        glib::log_writer_default(level, fields)
+    });
+    let previous = std::panic::take_hook();
+    std::panic::set_hook(Box::new(move |info| {
+        if let Ok(mut f) = file.lock() {
+            let _ = writeln!(f.0, "{} panic: {info}", stamp());
+        }
+        previous(info);
+    }));
+}
+
 fn run() {
     if ipc::running() {
         eprintln!("digit is already running");
@@ -161,6 +205,7 @@ fn run() {
     }
     kit::app::tune_malloc();
     gpu::prepare();
+    log_to_file();
     gtk::init().expect("digit: no display");
     let css = gtk::CssProvider::new();
     css.load_from_string("window.digit { background: transparent; } window.digit-wallpaper { background: black; } window.digit:drop(active), window.digit *:drop(active), window.digit *:drop(active):focus { box-shadow: none; outline: none; border-color: transparent; }");
