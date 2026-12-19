@@ -294,6 +294,14 @@ pub(super) fn menu(d: &Rc<RefCell<Desktop>>, on_icon: bool, x: f64, y: f64, widg
     }
     // The shared menu uses an Overlay surface with Exclusive keyboard mode and
     // a Top-layer outside-click scrim: no popup grab from the Bottom desktop.
+    // However it closes, the desktop takes the keyboard back: the selection stays, and
+    // Delete or Ctrl+V should still reach it. What a row opens next takes it again.
+    let weak = Rc::downgrade(d);
+    popmenu::then(move || {
+        if let Some(d) = weak.upgrade() {
+            reclaim_keyboard(&d);
+        }
+    });
     popmenu::show_desktop(&app, Some(monitor), x, y, rows);
 }
 pub(super) fn folder_names() -> impl Iterator<Item = String> {

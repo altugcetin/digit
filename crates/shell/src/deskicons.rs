@@ -419,6 +419,8 @@ thread_local! {
     // One serial writer across surface replacements; the newest queued state wins.
     static FOCUS_GENERATION: Cell<u64> = const { Cell::new(0) };
     static WRITING: Cell<bool> = const { Cell::new(false) };
+    /// Until when focus moving to a window is the compositor's doing, see `reclaim_keyboard`.
+    static QUIET_UNTIL: Cell<i64> = const { Cell::new(0) };
     static TO_WRITE: RefCell<Option<(Positions, BTreeMap<String, String>)>> = const { RefCell::new(None) };
 }
 
@@ -509,6 +511,9 @@ fn needs_focus_correction(opened: u64, previous: Option<u64>, current: Option<u6
 }
 
 pub fn window_focus(opened: Option<u64>) {
+    if opened.is_none() && glib::monotonic_time() < QUIET_UNTIL.get() {
+        return;
+    }
     let current = surfaces();
     if !current.iter().any(|d| d.borrow().keyboard) {
         return;
@@ -557,6 +562,16 @@ fn defer_release_keyboard() {
             release_keyboard();
         }
     });
+}
+
+/// Takes the keyboard back once one of the desktop's own overlays, its menu or the rename
+/// field, has closed: they took it, and the selection under them still wants it.
+/// As such an overlay goes, Hyprland gives focus back to the last window. That isn't the
+/// user's choice, so window focus is ignored for a moment, until the desktop has it again.
+fn reclaim_keyboard(d: &Rc<RefCell<Desktop>>) {
+    QUIET_UNTIL.set(glib::monotonic_time() + 400_000);
+    focus_desktop(d, true);
+    acquire_after_release(d);
 }
 
 fn focus_selection(d: &Rc<RefCell<Desktop>>) {

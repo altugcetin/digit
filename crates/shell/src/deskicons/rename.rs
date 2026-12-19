@@ -199,6 +199,7 @@ pub(super) fn rename(d: &Rc<RefCell<Desktop>>) {
         match rename_name_changed(&name, &filename) {
             Ok(false) => {
                 close_rename(&d, Some(&window));
+                reclaim_keyboard(&d);
                 return;
             }
             Err(text) => {
@@ -270,6 +271,7 @@ pub(super) fn rename(d: &Rc<RefCell<Desktop>>) {
                     }
                     save(&d);
                     refresh(&d);
+                    reclaim_keyboard(&d);
                 }
                 Err(reason) => {
                     busy.set(false);
@@ -314,6 +316,7 @@ pub(super) fn rename(d: &Rc<RefCell<Desktop>>) {
         if key == gdk::Key::Escape {
             if let (Some(d), Some(window)) = (weak.upgrade(), w.upgrade()) {
                 close_rename(&d, Some(&window));
+                reclaim_keyboard(&d);
             }
             glib::Propagation::Stop
         } else {
