@@ -707,6 +707,25 @@ fn in_view() -> bool {
     !(focus.is::<gtk::Text>() || focus.ancestor(gtk::Entry::static_type()).is_some() || focus.ancestor(gtk::SearchEntry::static_type()).is_some() || focus.is::<gtk::TextView>())
 }
 
+/// Hands an editing key the window's shortcuts caught back to the focused text field:
+/// `name` is one of its actions, such as `clipboard.paste`.
+fn to_field(name: &str) {
+    if let Some(focus) = files().and_then(|f| gtk::prelude::GtkWindowExt::focus(&f.window))
+        && (focus.is::<gtk::Text>() || focus.is::<gtk::TextView>())
+    {
+        let _ = focus.activate_action(name, None);
+    }
+}
+
+/// Delete in a text field: the selection, or the character after the cursor.
+fn delete_in_field() {
+    if let Some(focus) = files().and_then(|f| gtk::prelude::GtkWindowExt::focus(&f.window))
+        && (focus.is::<gtk::Text>() || focus.is::<gtk::TextView>())
+    {
+        focus.emit_by_name::<()>("delete-from-cursor", &[&gtk::DeleteType::Chars, &1i32]);
+    }
+}
+
 fn action(window: &gtk::ApplicationWindow, name: &str, f: impl Fn() + 'static) {
     let a = gio::SimpleAction::new(name, None);
     a.connect_activate(move |_, _| f());
@@ -776,24 +795,24 @@ fn actions(window: &gtk::ApplicationWindow) {
         }
     });
     action(window, "copy", || {
-        if in_view() {
-            if let Some(p) = active() {
-                ops::clip(&p.selected_files(), false);
-            }
+        if !in_view() {
+            to_field("clipboard.copy");
+        } else if let Some(p) = active() {
+            ops::clip(&p.selected_files(), false);
         }
     });
     action(window, "cut", || {
-        if in_view() {
-            if let Some(p) = active() {
-                ops::clip(&p.selected_files(), true);
-            }
+        if !in_view() {
+            to_field("clipboard.cut");
+        } else if let Some(p) = active() {
+            ops::clip(&p.selected_files(), true);
         }
     });
     action(window, "paste", || {
-        if in_view() {
-            if let Some(p) = active() {
-                ops::paste(p.location());
-            }
+        if !in_view() {
+            to_field("clipboard.paste");
+        } else if let Some(p) = active() {
+            ops::paste(p.location());
         }
     });
     action(window, "paste-into", || {
@@ -819,21 +838,22 @@ fn actions(window: &gtk::ApplicationWindow) {
         }
     });
     action(window, "trash", || {
-        if in_view() {
-            if let Some(p) = active() {
-                if ops::pane_of_trash(&p) {
-                    ops::delete(p.selected_files());
-                } else {
-                    ops::trash(p.selected_files());
-                }
+        if !in_view() {
+            delete_in_field();
+        } else if let Some(p) = active() {
+            if ops::pane_of_trash(&p) {
+                ops::delete(p.selected_files());
+            } else {
+                ops::trash(p.selected_files());
             }
         }
     });
     action(window, "delete", || {
-        if in_view() {
-            if let Some(p) = active() {
-                ops::delete(p.selected_files());
-            }
+        // Shift+Delete cuts in a text field.
+        if !in_view() {
+            to_field("clipboard.cut");
+        } else if let Some(p) = active() {
+            ops::delete(p.selected_files());
         }
     });
     action(window, "restore", || {
@@ -891,6 +911,8 @@ fn actions(window: &gtk::ApplicationWindow) {
     action(window, "undo", || {
         if in_view() {
             ops::undo();
+        } else {
+            to_field("text.undo");
         }
     });
     action(window, "terminal", || {
