@@ -475,6 +475,22 @@ fn drag_end_waits_for_transfer_and_finishes_once_in_either_signal_order() {
     }
 }
 #[test]
+fn a_drag_refused_as_it_started_is_dropped_where_it_was_let_go() {
+    use gdk::DragCancelReason::*;
+    assert!(refused(Error, DragEnd::Active, 6_000), "a quick flick: the button was up before the drag reached Hyprland");
+    assert!(!refused(UserCancelled, DragEnd::Active, 6_000), "Escape puts the icons back");
+    assert!(!refused(NoTarget, DragEnd::Active, 6_000), "a drop nothing took puts them back");
+    assert!(!refused(Error, DragEnd::Local, 6_000), "already dropped here");
+    assert!(!refused(Error, DragEnd::Active, 2_000_000), "long after it started: a real failure");
+}
+
+#[test]
+fn a_flick_past_the_threshold_is_a_drag_and_a_wobble_is_a_click() {
+    assert!(flicked((100.0, 100.0), (160.0, 130.0), 8.0));
+    assert!(!flicked((100.0, 100.0), (104.0, 103.0), 8.0));
+}
+
+#[test]
 fn local_drop_can_precede_or_follow_performed_and_is_never_an_external_move() {
     for performed_first in [false, true] {
         for cancelled in [false, true] {

@@ -120,6 +120,7 @@ pub(super) fn arm_drag(d: &Rc<RefCell<Desktop>>, x: f64, y: f64) {
         pointer: (x, y),
         end: DragEnd::Active,
         system: None,
+        started: 0,
     };
     {
         let mut state = d.borrow_mut();
@@ -533,6 +534,16 @@ pub(super) fn drag_event(d: &Rc<RefCell<Desktop>>, system: &gdk::Drag, event: Dr
         acquire_after_release(&surface);
     }
     refresh(d);
+}
+
+/// Ends a drag the compositor never carried, let go at `x, y` on this desktop, as a move there.
+pub(super) fn drop_here(d: &Rc<RefCell<Desktop>>, x: f64, y: f64) {
+    finish_drag(d, x, y);
+    let drag = d.borrow_mut().drag.take();
+    // GTK objects finalize unborrowed.
+    drop(drag);
+    clear_drag_surfaces(d);
+    animate(d);
 }
 
 pub(super) fn finish_drag(d: &Rc<RefCell<Desktop>>, x: f64, y: f64) {

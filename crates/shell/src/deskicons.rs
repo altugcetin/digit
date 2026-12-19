@@ -183,6 +183,8 @@ struct DesktopDrag {
     pointer: (f64, f64),
     end: DragEnd,
     system: Option<gdk::Drag>,
+    /// When GTK handed the drag to the compositor.
+    started: i64,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -1623,6 +1625,18 @@ fn quick_look(d: &Rc<RefCell<Desktop>>) {
         Err(e) => eprintln!("digit: Quick Look: {e}"),
     }
 }
+/// Whether the pointer went from `start` to `end` far enough to be a drag, not a click.
+fn flicked(start: (f64, f64), end: (f64, f64), threshold: f64) -> bool {
+    (end.0 - start.0).hypot(end.1 - start.1) >= threshold
+}
+
+/// Whether the compositor's cancel, `since` microseconds after the drag started, refused it
+/// for starting late: in a quick flick the button is already up when GTK hands the drag over,
+/// and Hyprland cancels it at once with an error. Escape and drops nothing takes give other
+/// reasons, and a drop already made here keeps its place anyway.
+fn refused(reason: gdk::DragCancelReason, end: DragEnd, since: i64) -> bool {
+    reason == gdk::DragCancelReason::Error && end == DragEnd::Active && since < 500_000
+}
 fn reveal_file(path: &Path) {
     let argv: [&std::ffi::OsStr; 3] = [
         "digit-files".as_ref(),
@@ -1758,6 +1772,16 @@ fn controllers(d: &Rc<RefCell<Desktop>>, paint: &Paint) {
             && let Some(d) = weak.upgrade()
         {
             d.borrow_mut().pointer_down = false;
+            // Let go before GTK handed the drag over: a quick flick still moves the icons.
+            if let Some((x, y)) = event.position() {
+                let moved = d.borrow().drag.as_ref().is_some_and(|drag| {
+                    let threshold = gtk::Settings::default().map_or(8, |s| s.gtk_dnd_drag_threshold()) as f64;
+                    drag.system.is_none() && flicked(drag.movement.start, (x, y), threshold)
+                });
+                if moved {
+                    drop_here(&d, x, y);
+                }
+            }
             cancel_pending_drag(&d);
             acquire_after_release(&d);
         }
@@ -1873,6 +1897,7 @@ fn controllers(d: &Rc<RefCell<Desktop>>, paint: &Paint) {
                 return;
             };
             drag.system = Some(system.clone());
+            drag.started = glib::monotonic_time();
             // A drag starts over the desktop: keep drawing the items here from the first
             // frame, instead of hiding them until the drop target's enter arrives a frame
             // or two later and showing them again, which blinked every dragged icon.
@@ -1913,8 +1938,19 @@ fn controllers(d: &Rc<RefCell<Desktop>>, paint: &Paint) {
             }
         });
         let weak = Rc::downgrade(&d);
-        system.connect_cancel(move |system, _| {
+        system.connect_cancel(move |system, reason| {
             if let Some(d) = weak.upgrade() {
+                // Refused as it started: the button was already up when the drag reached
+                // the compositor. The icons stay where they were let go, not where they began.
+                let refused = {
+                    let state = d.borrow();
+                    state.drag.as_ref().filter(|drag| drag.system.as_ref() == Some(system)).and_then(|drag| {
+                        refused(reason, drag.end, glib::monotonic_time() - drag.started).then_some(drag.pointer)
+                    })
+                };
+                if let Some((x, y)) = refused {
+                    finish_drag(&d, x, y);
+                }
                 drag_event(&d, system, DragEvent::Cancel);
             }
         });
