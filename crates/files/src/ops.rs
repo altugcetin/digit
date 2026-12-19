@@ -83,6 +83,29 @@ pub enum Plan {
 thread_local! {
     static UNDO: RefCell<Vec<Undo>> = const { RefCell::new(Vec::new()) };
     static ASKING: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    /// Keeps Files running while the clipboard holds what it copied, see `keep_clipboard`.
+    static KEEP: RefCell<Option<gio::ApplicationHoldGuard>> = const { RefCell::new(None) };
+    static WATCHED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// On Wayland a copy lives in the app it came from: Files quitting took the files it copied
+/// along, and nothing was left to paste. So Files keeps running, with no window, while the
+/// clipboard holds its copy, and quits once something else is copied or a cut is pasted.
+fn keep_clipboard(clipboard: &gdk::Clipboard) {
+    let Some(app) = gio::Application::default() else { return };
+    KEEP.with(|k| *k.borrow_mut() = Some(app.hold()));
+    if !WATCHED.replace(true) {
+        clipboard.connect_local_notify(|c| {
+            if !c.is_local() {
+                KEEP.take();
+            }
+        });
+        clipboard.connect_content_notify(|c| {
+            if c.content().is_none() {
+                KEEP.take();
+            }
+        });
+    }
 }
 
 fn push_undo(u: Undo) {
@@ -861,7 +884,10 @@ pub fn clip(files: &[gio::File], cut: bool) {
         gdk::ContentProvider::for_bytes("text/uri-list", &glib::Bytes::from_owned(format!("{}\r\n", uris.join("\r\n")).into_bytes())),
         gdk::ContentProvider::for_bytes("text/plain;charset=utf-8", &glib::Bytes::from_owned(text.into_bytes())),
     ]);
-    let _ = display.clipboard().set_content(Some(&provider));
+    let clipboard = display.clipboard();
+    if clipboard.set_content(Some(&provider)).is_ok() {
+        keep_clipboard(&clipboard);
+    }
     crate::set_cut(if cut { uris } else { Vec::new() });
 }
 
@@ -1386,6 +1412,7 @@ pub fn copy_paths(files: &[gio::File]) {
     let text = files.iter().map(|f| f.path().map(|p| p.to_string_lossy().into_owned()).unwrap_or_else(|| f.uri().to_string())).collect::<Vec<_>>().join("\n");
     if let Some(d) = gdk::Display::default() {
         d.clipboard().set_text(&text);
+        keep_clipboard(&d.clipboard());
         crate::toast(if files.len() == 1 { "Path copied" } else { "Paths copied" });
     }
 }
