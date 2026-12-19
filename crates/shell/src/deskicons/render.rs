@@ -8,9 +8,34 @@ pub(super) struct ItemFrame {
     pub(super) rect: Rect,
     pub(super) selected: f64,
     pub(super) editing: bool,
+    /// How far in it has grown, 0 to 1.
+    pub(super) appear: f64,
+}
+
+/// How large an icon growing in is drawn, `appear` of the way in.
+pub(super) fn appear_scale(appear: f64) -> f64 {
+    0.6 + 0.4 * appear.clamp(0.0, 1.0)
 }
 
 pub(super) fn draw_item(s: &gtk::Snapshot, app: &App, item: &ItemFrame) {
+    if item.appear >= 1.0 {
+        draw_icon(s, app, item);
+        return;
+    }
+    // Grown out of the middle of its icon, fading in as it comes.
+    let (cx, cy) = (item.rect.x.round() + CELL_W as f64 / 2.0, item.rect.y.round() + ICON as f64 / 2.0);
+    let k = appear_scale(item.appear) as f32;
+    s.save();
+    s.translate(&graphene::Point::new(cx as f32, cy as f32));
+    s.scale(k, k);
+    s.translate(&graphene::Point::new(-cx as f32, -cy as f32));
+    s.push_opacity(item.appear.max(0.0));
+    draw_icon(s, app, item);
+    s.pop();
+    s.restore();
+}
+
+fn draw_icon(s: &gtk::Snapshot, app: &App, item: &ItemFrame) {
     let ItemFrame {
         icon,
         rect: r,
@@ -71,7 +96,7 @@ pub(super) fn draw_labels(s: &gtk::Snapshot, app: &App, pal: &kit::palette::Pale
     }
     for item in &shown {
         // Never fully transparent: GTK drops a clear text node, and the group would change.
-        place(s, item, Rgb::new(1.0, 1.0, 1.0).alpha((1.0 - item.selected).max(0.004)));
+        place(s, item, Rgb::new(1.0, 1.0, 1.0).alpha(((1.0 - item.selected) * item.appear).max(0.004)));
     }
     if shadow {
         s.pop();
@@ -80,7 +105,7 @@ pub(super) fn draw_labels(s: &gtk::Snapshot, app: &App, pal: &kit::palette::Pale
         let (w, h) = item.label.pixel_size();
         let (w, h) = (w as f64, h as f64);
         let (x, y) = (item.rect.x.round(), item.rect.y.round() + ICON as f64 + 6.0);
-        s.push_opacity(item.selected);
+        s.push_opacity(item.selected * item.appear);
         draw::fill(s, &draw::round(x + (CELL_W as f64 - w) / 2.0 - 6.0, y - 1.0, w + 12.0, h + 2.0, 6.0 * app.round()), pal.accent);
         place(s, item, pal.on_accent);
         s.pop();
@@ -113,6 +138,7 @@ pub(super) fn draw_desktop(d: &Rc<RefCell<Desktop>>, s: &gtk::Snapshot) {
                 rect: i.rect(now),
                 selected: i.selected.value(now),
                 editing: state.renaming.as_ref() == Some(&i.data.name),
+                appear: i.appear.value(now),
             })
             .collect();
         (

@@ -40,6 +40,7 @@ pub(super) fn make_preview(
                 },
                 selected: i.selected.value(now),
                 editing: false,
+                appear: 1.0,
             })
             .collect();
         let origins = drag.movement.at(drag.pointer.0, drag.pointer.1);

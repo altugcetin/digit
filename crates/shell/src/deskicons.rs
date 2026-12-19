@@ -96,6 +96,8 @@ struct Item {
     x: Tween,
     y: Tween,
     selected: Tween,
+    /// How far in it has come, 0 to 1: a file that turns up on the desktop grows in.
+    appear: Tween,
 }
 impl Item {
     fn rect(&self, now: i64) -> Rect {
@@ -416,6 +418,8 @@ struct Desktop {
     closed: bool,
     rename_window: Option<gtk::Window>,
     rename_pending: Option<String>,
+    /// Whether the folder has been read once: what turns up after that grows in.
+    scanned: bool,
 }
 thread_local! {
     static DESKTOPS: RefCell<Vec<Rc<RefCell<Desktop>>>> = const { RefCell::new(Vec::new()) };
@@ -961,6 +965,7 @@ fn create_surface(
         hover: None,
         last_click: None,
         retiring: None,
+        scanned: false,
         theme: None,
         baseline: Positions::new(),
         incoming: None,
@@ -1194,7 +1199,7 @@ fn animate_surface(d: &Rc<RefCell<Desktop>>) {
             let busy = !d.closed
                 && d.items
                     .iter()
-                    .any(|i| !i.x.settled(now) || !i.y.settled(now) || !i.selected.settled(now));
+                    .any(|i| !i.x.settled(now) || !i.y.settled(now) || !i.selected.settled(now) || !i.appear.settled(now));
             if !busy {
                 d.ticking = false;
             }
@@ -1443,6 +1448,7 @@ async fn materialize(d: Rc<RefCell<Desktop>>, files: Vec<FileData>) {
             x: Tween::still(0.0),
             y: Tween::still(0.0),
             selected: Tween::still(0.0),
+            appear: Tween::still(1.0),
         });
         if n % 24 == 23 {
             glib::timeout_future(Duration::from_millis(1)).await;
@@ -1471,13 +1477,22 @@ async fn materialize(d: Rc<RefCell<Desktop>>, files: Vec<FileData>) {
                 .collect();
             // Positions carry over too, with any glide in flight: the rescan that follows a
             // drop must not cut the icon's move beside a widget short.
-            let motion: BTreeMap<_, _> = state.items.iter().map(|i| (i.data.name.clone(), (i.x, i.y))).collect();
+            let carried: BTreeMap<_, _> = state.items.iter().map(|i| (i.data.name.clone(), (i.x, i.y, i.appear))).collect();
+            // A file new since the last read (copied, pasted, made, put back) grows in where
+            // it lands; what the first read finds is simply there.
+            let grow = std::mem::replace(&mut state.scanned, true) && !motion::reduced();
+            let now = glib::monotonic_time();
             for item in &mut items {
                 if let Some(selected) = selection.get(&item.data.name) {
                     item.selected = *selected;
                 }
-                if let Some(&(x, y)) = motion.get(&item.data.name) {
-                    (item.x, item.y) = (x, y);
+                match carried.get(&item.data.name) {
+                    Some(&(x, y, appear)) => (item.x, item.y, item.appear) = (x, y, appear),
+                    None if grow => {
+                        item.appear = Tween::still(0.0);
+                        item.appear.go(1.0, now, 420, motion::SETTLE);
+                    }
+                    None => {}
                 }
             }
             // Keep the icon an unchanged item already shows: a fresh themed icon loads on

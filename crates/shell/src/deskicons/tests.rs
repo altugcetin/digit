@@ -1154,3 +1154,11 @@ fn new_folder_uses_a_free_name() {
     assert_eq!(new_folder(&dir).unwrap(), dir.join("New Folder 4"));
     std::fs::remove_dir_all(dir).unwrap();
 }
+
+#[test]
+fn a_new_icon_grows_from_six_tenths_to_its_size() {
+    assert_eq!(appear_scale(0.0), 0.6);
+    assert_eq!(appear_scale(1.0), 1.0);
+    assert_eq!(appear_scale(-1.0), 0.6, "an early frame never draws it smaller");
+    assert_eq!(appear_scale(2.0), 1.0, "nor larger than it is");
+}
