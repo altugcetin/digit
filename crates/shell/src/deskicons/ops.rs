@@ -250,3 +250,10 @@ pub(super) fn screen_middle(d: &Rc<RefCell<Desktop>>) -> (f64, f64) {
     let state = d.borrow();
     (state.grid.width as f64 / 2.0, state.geometry.1 as f64 / 2.0)
 }
+
+/// Where a paste from the keyboard lands: under the pointer while it's on this desktop,
+/// else in the middle of the screen.
+pub(super) fn paste_spot(d: &Rc<RefCell<Desktop>>) -> (f64, f64) {
+    let hover = d.borrow().hover;
+    hover.unwrap_or_else(|| screen_middle(d))
+}

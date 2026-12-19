@@ -388,6 +388,8 @@ struct Desktop {
     keyboard: bool,
     acquiring: bool,
     pointer_down: bool,
+    /// Where the pointer is while it's over this desktop.
+    hover: Option<(f64, f64)>,
     last_click: Option<ClickRecord>,
     retiring: Option<gtk::Window>,
     theme: Option<(gtk::IconTheme, glib::SignalHandlerId)>,
@@ -956,6 +958,7 @@ fn create_surface(
         keyboard: false,
         acquiring: false,
         pointer_down: false,
+        hover: None,
         last_click: None,
         retiring: None,
         theme: None,
@@ -1743,6 +1746,9 @@ fn controllers(d: &Rc<RefCell<Desktop>>, paint: &Paint) {
     let weak = Rc::downgrade(d);
     motion.connect_motion(move |controller, x, y| {
         let Some(d) = weak.upgrade() else { return };
+        if let Ok(mut state) = d.try_borrow_mut() {
+            state.hover = Some((x, y));
+        }
         if !controller
             .current_event_state()
             .contains(gdk::ModifierType::BUTTON1_MASK)
@@ -1757,6 +1763,14 @@ fn controllers(d: &Rc<RefCell<Desktop>>, paint: &Paint) {
             .is_some_and(|drag| drag.system.is_none());
         if pending {
             move_drag(&d, x, y);
+        }
+    });
+    let weak = Rc::downgrade(d);
+    motion.connect_leave(move |_| {
+        if let Some(d) = weak.upgrade()
+            && let Ok(mut state) = d.try_borrow_mut()
+        {
+            state.hover = None;
         }
     });
     paint.add_controller(motion);
@@ -2060,8 +2074,8 @@ fn controllers(d: &Rc<RefCell<Desktop>>, paint: &Paint) {
                 clip(&paint, &selected_files(&d), true);
             }
             gdk::Key::v | gdk::Key::V if mods.contains(gdk::ModifierType::CONTROL_MASK) => {
-                let middle = screen_middle(&d);
-                paste(&d, middle);
+                let at = paste_spot(&d);
+                paste(&d, at);
             }
             gdk::Key::Escape => {
                 cancel_drag(&d);
