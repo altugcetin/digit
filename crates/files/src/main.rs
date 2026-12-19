@@ -1,7 +1,6 @@
 mod ark;
 mod art;
 mod audio;
-mod columns;
 mod fx;
 mod info;
 mod listing;
@@ -266,13 +265,10 @@ pub fn rename_later(file: &gio::File) {
     }
 }
 
-/// Goes to a place picked in the sidebar, where the columns then start.
+/// Goes to a place picked in the sidebar.
 pub fn go(file: &gio::File) {
     if let Some(p) = active() {
-        p.set_columns_root(file);
         p.go(file, true);
-        // Already there, the columns still start from it now.
-        p.sync_columns();
         p.focus();
     }
 }
@@ -368,10 +364,9 @@ fn sync() {
     let (glyph, name) = match next_view(p.view()) {
         View::Grid => ("grid_view", "Grid"),
         View::List => ("view_list", "List"),
-        View::Columns => ("view_column", "Columns"),
     };
     f.view_btn.set_child(Some(&kit::ui::sym(glyph)));
-    f.view_btn.set_tooltip_text(Some(&format!("{name} (Ctrl+1, Ctrl+2, Ctrl+3)")));
+    f.view_btn.set_tooltip_text(Some(&format!("{name} (Ctrl+1, Ctrl+2)")));
     crumbs(&f, &p.location());
     f.side.mark(&p.location());
     let trash = ops::pane_of_trash(&p);
@@ -768,7 +763,6 @@ fn actions(window: &gtk::ApplicationWindow) {
     });
     action(window, "view-grid", || set_view(View::Grid));
     action(window, "view-list", || set_view(View::List));
-    action(window, "view-columns", || set_view(View::Columns));
     action(window, "view-toggle", || set_view(next_view(active().map_or(View::Grid, |p| p.view()))));
     action(window, "zoom-in", || active().inspect(|p| p.zoom_by(1)).map(|_| ()).unwrap_or(()));
     action(window, "zoom-out", || active().inspect(|p| p.zoom_by(-1)).map(|_| ()).unwrap_or(()));
@@ -1030,8 +1024,7 @@ fn apply_sort(v: &str) {
 fn next_view(v: View) -> View {
     match v {
         View::Grid => View::List,
-        View::List => View::Columns,
-        View::Columns => View::Grid,
+        View::List => View::Grid,
     }
 }
 
@@ -1041,7 +1034,6 @@ fn set_view(v: View) {
         let name = match v {
             View::Grid => "grid",
             View::List => "list",
-            View::Columns => "columns",
         };
         let _ = kit::prefs::set("files_view", toml::Value::String(name.into()));
         p.focus();
@@ -1065,7 +1057,6 @@ fn accels(app: &gtk::Application) {
         ("win.search", &["<Control>f"]),
         ("win.view-grid", &["<Control>1"]),
         ("win.view-list", &["<Control>2"]),
-        ("win.view-columns", &["<Control>3"]),
         ("win.zoom-in", &["<Control>plus", "<Control>equal", "<Control>KP_Add"]),
         ("win.zoom-out", &["<Control>minus", "<Control>KP_Subtract"]),
         ("win.reload", &["F5", "<Control>r"]),
@@ -1488,18 +1479,6 @@ list.places row:drop(active) {{ background: alpha({accent}, 0.18); color: {main}
 button.crumb:drop(active) {{ background: alpha({accent}, 0.20); color: {main}; }}
 .pane:drop(active), scrolledwindow:drop(active) {{ box-shadow: inset 0 0 0 1.5px alpha({accent}, 0.40); }}
 rubberband {{ background: alpha({accent}, 0.18); border: 1px solid alpha({accent}, 0.6); border-radius: 6px; }}
-.millers {{ padding-left: 6px; }}
-.millers > overlay {{ margin: 6px 0; }}
-.miller-col {{ margin-right: 6px; }}
-listview.miller {{ background: transparent; color: {main}; }}
-listview.miller > row {{ border-radius: 8px; margin: 1px 14px 1px 4px; padding: 4px 8px; }}
-listview.miller > row:hover {{ background: alpha({main}, 0.05); }}
-listview.miller > row:selected {{ background: alpha({main}, 0.07); color: {main}; }}
-listview.miller.current > row:selected {{ background: alpha({main}, 0.14); }}
-.miller-chevron {{ font-size: 16px; color: {meta}; }}
-.miller-preview {{ padding: 28px 18px; color: {main}; }}
-.miller-preview label.dim {{ color: {meta}; font-size: 12.5px; }}
-.miller-name {{ font-size: 14px; font-weight: 600; color: {main}; margin-bottom: 4px; }}
 columnview.list expander {{ color: {meta}; }}
 .status-bar {{ padding: 2px 8px 4px 14px; min-height: 30px; }}
 .status {{ color: {meta}; font-size: 12px; }}
