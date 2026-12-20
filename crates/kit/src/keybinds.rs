@@ -581,6 +581,9 @@ pub fn label(keys: &str) -> String {
             "ALT" => "Alt".into(),
             "SHIFT" => "Shift".into(),
             "MOUSE_UP" => "Scroll up".into(),
+            "MOUSE:272" => "Left button".into(),
+            "MOUSE:273" => "Right button".into(),
+            "MOUSE:274" => "Middle button".into(),
             "MOUSE_DOWN" => "Scroll down".into(),
             "COMMA" => ",".into(),
             "PERIOD" => ".".into(),
@@ -911,5 +914,11 @@ mod tests {
     fn wheel_labels_use_readable_directions() {
         assert_eq!(label("SUPER + SHIFT + mouse_up"), "Super+Shift+Scroll up");
         assert_eq!(label("CTRL + mouse_down"), "Ctrl+Scroll down");
+    }
+
+    #[test]
+    fn mouse_buttons_read_as_buttons() {
+        assert_eq!(label("SUPER + mouse:272"), "Super+Left button");
+        assert_eq!(label("SUPER + mouse:273"), "Super+Right button");
     }
 }
