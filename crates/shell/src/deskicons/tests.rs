@@ -491,6 +491,15 @@ fn a_flick_past_the_threshold_is_a_drag_and_a_wobble_is_a_click() {
 }
 
 #[test]
+fn a_flick_let_go_past_the_screen_edge_does_not_drop_there() {
+    let screen = (1920, 1080, 0);
+    assert!(on_screen((1919.0, 500.0), screen));
+    assert!(!on_screen((1930.0, 500.0), screen), "toward the next monitor");
+    assert!(!on_screen((-4.0, 500.0), screen));
+    assert!(!on_screen((800.0, 1080.0), screen));
+}
+
+#[test]
 fn local_drop_can_precede_or_follow_performed_and_is_never_an_external_move() {
     for performed_first in [false, true] {
         for cancelled in [false, true] {

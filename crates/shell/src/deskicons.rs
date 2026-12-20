@@ -1691,6 +1691,12 @@ fn look_said(d: std::rc::Weak<RefCell<Desktop>>, out: gio::DataInputStream, told
     });
 }
 
+/// Whether `at` is on a screen of `geometry` (width, height, …): a release under the button's
+/// grab can come from past its edge.
+fn on_screen(at: (f64, f64), geometry: (i32, i32, i32)) -> bool {
+    (0.0..f64::from(geometry.0)).contains(&at.0) && (0.0..f64::from(geometry.1)).contains(&at.1)
+}
+
 /// Whether the pointer went from `start` to `end` far enough to be a drag, not a click.
 fn flicked(start: (f64, f64), end: (f64, f64), threshold: f64) -> bool {
     (end.0 - start.0).hypot(end.1 - start.1) >= threshold
@@ -1849,12 +1855,13 @@ fn controllers(d: &Rc<RefCell<Desktop>>, paint: &Paint) {
             && let Some(d) = weak.upgrade()
         {
             d.borrow_mut().pointer_down = false;
-            // Let go before GTK handed the drag over: a quick flick still moves the icons.
+            // Let go before GTK handed the drag over: a quick flick still moves the icons, when
+            // it ends on this screen. Past its edge, they stay where they were.
             if let Some((x, y)) = event.position() {
                 let moved = d.borrow().drag.as_ref().is_some_and(|drag| {
                     let threshold = gtk::Settings::default().map_or(8, |s| s.gtk_dnd_drag_threshold()) as f64;
                     drag.system.is_none() && flicked(drag.movement.start, (x, y), threshold)
-                });
+                }) && on_screen((x, y), d.borrow().geometry);
                 if moved {
                     drop_here(&d, x, y);
                 }
