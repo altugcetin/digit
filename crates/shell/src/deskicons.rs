@@ -1650,25 +1650,45 @@ fn quick_look(d: &Rc<RefCell<Desktop>>) {
     }
     argv.push("--".as_ref());
     argv.extend(paths.iter().map(|p| p.as_os_str()));
-    match gio::Subprocess::newv(&argv, gio::SubprocessFlags::NONE) {
-        // Files keeps this process waiting until the card closes, and ends it with how the card
-        // went: 10 when it opened what it showed, which takes the keyboard itself, 11 when a newer
-        // card took its place. Anything else, a crash too, leaves the desktop to take it back.
+    match gio::Subprocess::newv(&argv, gio::SubprocessFlags::STDOUT_PIPE) {
+        // Files tells how the card went (see `reclaims_after_look`) as it closes: as this
+        // process's exit status when Files was running already, or, when this process became
+        // Files and stays on for its windows, as a line on its output. Whichever comes first.
         Ok(look) => {
             let weak = Rc::downgrade(d);
-            let ended = look.clone();
-            look.wait_async(gio::Cancellable::NONE, move |_| {
-                let went = ended.has_exited().then(|| ended.exit_status());
-                if !matches!(went, Some(10 | 11))
+            let told = Cell::new(false);
+            let went: Rc<dyn Fn(Option<i32>)> = Rc::new(move |status| {
+                if !told.replace(true)
+                    && reclaims_after_look(status)
                     && let Some(d) = weak.upgrade()
                     && !d.borrow().closed
                 {
                     reclaim_keyboard(&d);
                 }
             });
+            if let Some(out) = look.stdout_pipe() {
+                let lines = gio::DataInputStream::new(&out);
+                let went = went.clone();
+                lines.read_line_utf8_async(glib::Priority::DEFAULT, gio::Cancellable::NONE, glib::clone!(#[strong] lines, move |line| {
+                    if let Some(status) = line.ok().flatten().and_then(|l| l.trim().parse().ok()) {
+                        went(Some(status));
+                    }
+                    // Nothing more is read: Files writes nothing else there.
+                    let _ = lines.close(gio::Cancellable::NONE);
+                }));
+            }
+            let ended = look.clone();
+            look.wait_async(gio::Cancellable::NONE, move |_| went(ended.has_exited().then(|| ended.exit_status())));
         }
         Err(e) => eprintln!("digit: Quick Look: {e}"),
     }
+}
+
+/// Whether the desktop takes the keyboard back after Quick Look went as `status`: not when
+/// the card opened what it showed (10), which takes the keyboard itself, or when a newer card
+/// took its place (11). A close (0), and a crash too, leave it to the desktop.
+fn reclaims_after_look(status: Option<i32>) -> bool {
+    !matches!(status, Some(10 | 11))
 }
 
 /// Whether `at` is on a screen of `geometry` (width, height, …): a release under the button's

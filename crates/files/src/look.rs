@@ -49,8 +49,9 @@ struct Handed {
 }
 
 /// How a handed-over card went, which the program that asked is told as the exit status of the
-/// `digit-files` it ran: a remote one ends with the card; this process, when the card was its
-/// own command line, with the app (see `exit_status`).
+/// `digit-files` it ran: a remote one ends with the card. This process, when the card was its own
+/// command line, ends with the app (see `exit_status`), which its windows can keep open long
+/// after: it also writes the status on a line of its output as the card goes (see `take_output`).
 #[derive(Clone, Copy)]
 enum Went {
     Closed,
@@ -60,16 +61,25 @@ enum Went {
 }
 
 impl Went {
-    fn tell(self, asker: &gio::ApplicationCommandLine) {
-        let status = match self {
+    fn status(self) -> u8 {
+        match self {
             Went::Closed => 0,
             Went::Opened => 10,
             Went::Replaced => 11,
-        };
+        }
+    }
+
+    fn tell(self, asker: &gio::ApplicationCommandLine) {
+        use std::io::Write;
+        let status = self.status();
         if asker.is_remote() {
             asker.set_exit_code(glib::ExitCode::from(status));
         } else {
             OWN.with(|o| o.set(Some(status)));
+            // Closed once written: the program reading it then knows there's nothing more.
+            if let Some(mut out) = OUT.with(|o| o.borrow_mut().take()) {
+                let _ = writeln!(out, "{status}");
+            }
         }
     }
 }
@@ -82,8 +92,28 @@ pub fn exit_status() -> Option<u8> {
 thread_local! {
     /// How the card this process was started with went.
     static OWN: Cell<Option<u8>> = const { Cell::new(None) };
+    /// Where this process's output went when it started, kept for that card's line alone.
+    static OUT: RefCell<Option<std::fs::File>> = const { RefCell::new(None) };
     static LOOK: RefCell<Option<std::rc::Rc<Look>>> = const { RefCell::new(None) };
     static HANDED: RefCell<Option<std::rc::Rc<Handed>>> = const { RefCell::new(None) };
+}
+
+/// Keeps this process's output, which the program that started it to show a card reads how it
+/// went from, for that alone: the output itself turns to /dev/null, so nothing this process
+/// prints, or opens and leaves its output to, holds that program's pipe or writes into it.
+fn take_output() {
+    use std::os::fd::{AsFd, AsRawFd};
+    let stdout = std::io::stdout();
+    let lock = stdout.lock();
+    let Ok(out) = lock.as_fd().try_clone_to_owned() else { return };
+    if let Ok(null) = std::fs::OpenOptions::new().write(true).open("/dev/null") {
+        // SAFETY: both descriptors are open for the call: `null` is owned here, and 1 is this
+        // process's stdout, whose lock is held so nothing writes to it meanwhile. dup2 only
+        // points 1 at /dev/null; std's handle keeps writing to 1.
+        unsafe { libc::dup2(null.as_raw_fd(), 1) };
+    }
+    drop(lock);
+    OUT.with(|o| *o.borrow_mut() = Some(std::fs::File::from(out)));
 }
 
 fn handed() -> Option<std::rc::Rc<Handed>> {
@@ -96,6 +126,9 @@ pub fn hand(app: &gtk::Application, asker: gio::ApplicationCommandLine, files: V
     use gtk4_layer_shell::{Edge, KeyboardMode, Layer, LayerShell};
     if files.is_empty() {
         return;
+    }
+    if !asker.is_remote() {
+        take_output();
     }
     // One card at a time: a newer one replaces it at once.
     if let Some(look) = LOOK.with(|l| l.borrow_mut().take()) {

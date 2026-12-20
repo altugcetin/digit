@@ -1171,3 +1171,12 @@ fn a_new_icon_grows_from_six_tenths_to_its_size() {
     assert_eq!(appear_scale(-1.0), 0.6, "an early frame never draws it smaller");
     assert_eq!(appear_scale(2.0), 1.0, "nor larger than it is");
 }
+
+#[test]
+fn the_desktop_takes_the_keyboard_back_after_quick_look_unless_something_else_took_it() {
+    assert!(reclaims_after_look(Some(0)));
+    assert!(!reclaims_after_look(Some(10)), "the card opened the file, which takes the keyboard");
+    assert!(!reclaims_after_look(Some(11)), "a newer card took its place");
+    assert!(reclaims_after_look(None), "Files was killed");
+    assert!(reclaims_after_look(Some(1)));
+}
