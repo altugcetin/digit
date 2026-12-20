@@ -226,8 +226,17 @@ fn render_keybinds_with(binds: &[Bind], across: bool) -> String {
         if b.opts.mouse {
             opts.push("mouse = true");
         }
+        // Super by itself: either Super key let go, which Hyprland skips when it was held for
+        // something else.
+        if keybinds::super_alone(&b.keys) {
+            opts.push("release = true");
+        }
         let opts = if opts.is_empty() { String::new() } else { format!(", {{ {} }}", opts.join(", ")) };
-        out.push_str(&format!("bind({}, {}{opts}) -- {}\n", lua_str(&b.keys), action(b, across).unwrap(), b.label));
+        let act = action(b, across).unwrap();
+        let keys: &[&str] = if keybinds::super_alone(&b.keys) { &["Super_L", "Super_R"] } else { &[b.keys.as_str()] };
+        for keys in keys {
+            out.push_str(&format!("bind({}, {act}{opts}) -- {}\n", lua_str(keys), b.label));
+        }
     }
     out
 }
@@ -643,6 +652,20 @@ mod tests {
     fn qt_environment_is_opt_in() {
         assert!(!base_with(&toml::Table::new(), "").contains("QT_QPA_PLATFORMTHEME"));
         assert!(base_with(&"theme_qt = true".parse().unwrap(), "").contains("hl.env(\"QT_QPA_PLATFORMTHEME\", \"qt6ct\")"));
+    }
+
+    #[test]
+    fn super_alone_binds_either_super_key_on_release_and_niri_leaves_it_out() {
+        let mut launcher = keybinds::defaults().into_iter().find(|b| b.id == "launcher").unwrap();
+        launcher.id = "custom-0".into();
+        launcher.keys = "SUPER".into();
+        let rendered = render_keybinds_with(std::slice::from_ref(&launcher), false);
+        let lines: Vec<&str> = rendered.lines().filter(|l| l.starts_with("bind(")).collect();
+        assert_eq!(lines.len(), 2);
+        for (line, key) in lines.iter().zip(["Super_L", "Super_R"]) {
+            assert!(line.starts_with(&format!("bind(\"{key}\", ")) && line.ends_with(", { release = true }) -- Spotlight"), "{line}");
+        }
+        assert!(!crate::niriconf::render_keybinds(std::slice::from_ref(&launcher)).contains("launcher"));
     }
 
     #[test]

@@ -151,7 +151,8 @@ pub fn render_keybinds(binds: &[Bind]) -> String {
     let mut placed: Vec<String> = Vec::new();
     let mut group = "";
     for b in binds {
-        if b.keys.trim().is_empty() { continue; }
+        // niri can't bind Super by itself yet; such a shortcut stays unbound there.
+        if b.keys.trim().is_empty() || keybinds::super_alone(&b.keys) { continue; }
         let Some(act) = action(b) else { continue };
         let k = keybinds::normalize(&b.keys);
         let own = keybinds::changed(&b.id) || b.id.starts_with("custom-");

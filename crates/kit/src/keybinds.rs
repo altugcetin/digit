@@ -478,6 +478,15 @@ pub fn effective() -> Vec<Bind> {
     out
 }
 
+/// The one key that can be a shortcut on its own, pressed and let go with nothing else.
+pub const SUPER_ALONE: &str = "SUPER";
+
+/// Whether `keys` is Super by itself (see [`SUPER_ALONE`]): Hyprland binds it as Super let go
+/// with nothing else pressed; niri can't yet.
+pub fn super_alone(keys: &str) -> bool {
+    normalize(keys) == SUPER_ALONE
+}
+
 /// Keys in one spelling, so "super+shift + e" and "SHIFT + SUPER + E" compare equal.
 pub fn normalize(keys: &str) -> String {
     const MODS: [&str; 6] = ["SUPER", "CTRL", "ALT", "SHIFT", "MOD3", "MOD5"];
@@ -945,6 +954,17 @@ mod tests {
     fn wheel_labels_use_readable_directions() {
         assert_eq!(label("SUPER + SHIFT + mouse_up"), "Super+Shift+Scroll up");
         assert_eq!(label("CTRL + mouse_down"), "Ctrl+Scroll down");
+    }
+
+    #[test]
+    fn super_alone_is_super_in_any_spelling_and_nothing_with_it() {
+        for keys in ["SUPER", "super", " Super ", "WIN", "mod4"] {
+            assert!(super_alone(keys), "{keys}");
+        }
+        for keys in ["SUPER + K", "ALT", "SUPER + SHIFT", ""] {
+            assert!(!super_alone(keys), "{keys}");
+        }
+        assert_eq!(label(SUPER_ALONE), "Super");
     }
 
     #[test]

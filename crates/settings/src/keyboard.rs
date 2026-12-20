@@ -509,7 +509,9 @@ fn record(anchor: &gtk::Widget, current: &str, clear: Option<&str>, done: impl F
     let listen = gtk::Box::new(gtk::Orientation::Vertical, 4);
     listen.add_css_class("pop-panel");
     listen.append(&ui::text("Press the new keys", "name"));
-    listen.append(&ui::text("Esc cancels", "sub"));
+    // Super by itself is let go with nothing else pressed; niri can't bind it yet.
+    let alone = kit::setup::kind() == Some(kit::setup::Kind::Hyprland);
+    listen.append(&ui::text(if alone { "Tap Super for Super alone · Esc cancels" } else { "Esc cancels" }, "sub"));
     stack.add_named(&listen, Some("keys"));
 
     let form = gtk::Box::new(gtk::Orientation::Vertical, 10);
@@ -595,18 +597,29 @@ fn record(anchor: &gtk::Widget, current: &str, clear: Option<&str>, done: impl F
     }
     let keys = gtk::EventControllerKey::new();
     keys.set_propagation_phase(gtk::PropagationPhase::Capture);
+    // A Super key went down with nothing else, and nothing else has since.
+    let lone = Rc::new(Cell::new(false));
     {
-        let (stack, pop, pick) = (stack.clone(), pop.clone(), pick.clone());
+        let (stack, pop, pick, lone) = (stack.clone(), pop.clone(), pick.clone(), lone.clone());
         keys.connect_key_pressed(move |_, key, _, mods| {
             // Only the "Record keys" step listens; the menu and the form keep normal keyboard use.
             if stack.visible_child_name().as_deref() != Some("keys") { return glib::Propagation::Proceed; }
             let plain = !mods.intersects(gtk::gdk::ModifierType::SUPER_MASK | gtk::gdk::ModifierType::CONTROL_MASK | gtk::gdk::ModifierType::ALT_MASK | gtk::gdk::ModifierType::SHIFT_MASK);
+            lone.set(alone && starts_super_alone(key, mods));
             if key == gtk::gdk::Key::Escape && plain {
                 pop.popdown();
                 return glib::Propagation::Stop;
             }
             if let Some(k) = keybinds::from_press(key, mods) { pick(k); }
             glib::Propagation::Stop
+        });
+    }
+    {
+        let (stack, pick) = (stack.clone(), pick.clone());
+        keys.connect_key_released(move |_, key, _, _| {
+            if stack.visible_child_name().as_deref() == Some("keys") && is_super(key) && lone.replace(false) {
+                pick(keybinds::SUPER_ALONE.into());
+            }
         });
     }
     pop.add_controller(keys);
@@ -617,9 +630,31 @@ fn record(anchor: &gtk::Widget, current: &str, clear: Option<&str>, done: impl F
     pop.popup();
 }
 
+fn is_super(key: gtk::gdk::Key) -> bool {
+    matches!(key, gtk::gdk::Key::Super_L | gtk::gdk::Key::Super_R)
+}
+
+/// Whether pressing `key` with `mods` already down can be the start of Super by itself: a Super
+/// key with no other modifier held.
+fn starts_super_alone(key: gtk::gdk::Key, mods: gtk::gdk::ModifierType) -> bool {
+    use gtk::gdk::ModifierType as M;
+    is_super(key) && !mods.intersects(M::CONTROL_MASK | M::ALT_MASK | M::SHIFT_MASK)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_a_super_key_with_no_other_modifier_starts_super_alone() {
+        use gtk::gdk::{Key, ModifierType as M};
+        assert!(starts_super_alone(Key::Super_L, M::empty()));
+        assert!(starts_super_alone(Key::Super_R, M::SUPER_MASK), "the other Super already down");
+        assert!(!starts_super_alone(Key::Super_L, M::SHIFT_MASK));
+        assert!(!starts_super_alone(Key::Alt_L, M::empty()), "only Super, not Alt, Ctrl or Shift");
+        assert!(!starts_super_alone(Key::Control_L, M::empty()));
+        assert!(!starts_super_alone(Key::k, M::SUPER_MASK));
+    }
 
     #[test]
     fn wheel_keys_use_canonical_modifier_order_and_direction() {
