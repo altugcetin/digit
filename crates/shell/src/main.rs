@@ -224,6 +224,15 @@ impl Log {
 }
 
 #[cfg(test)]
+mod restart_tests {
+    #[test]
+    fn the_restart_waits_for_this_shell_and_quotes_its_path() {
+        let script = super::restart_script(42, std::path::Path::new("/home/a b/it's/digit"));
+        assert_eq!(script, "while kill -0 42 2>/dev/null; do sleep 0.05; done; exec '/home/a b/it'\\''s/digit'");
+    }
+}
+
+#[cfg(test)]
 mod log_tests {
     use super::Log;
 
@@ -419,6 +428,7 @@ fn run() {
 
     outlive_terminal();
     let main_loop = glib::MainLoop::new(None, false);
+    MAIN_LOOP.with(|m| *m.borrow_mut() = Some(main_loop.clone()));
     for signal in [libc_signal::TERM, libc_signal::INT] {
         let main_loop = main_loop.clone();
         glib_unix::unix_signal_add_local(signal, move || {
@@ -442,6 +452,37 @@ fn run() {
         n.destroy();
     }
     app.wallpapers.destroy();
+    if RESTART.get() {
+        start_again();
+    }
+}
+
+thread_local! {
+    static MAIN_LOOP: std::cell::RefCell<Option<glib::MainLoop>> = const { std::cell::RefCell::new(None) };
+    static RESTART: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Ends the shell as it ends on SIGTERM, and starts it again once this one is gone.
+pub fn restart() {
+    RESTART.set(true);
+    MAIN_LOOP.with(|m| m.borrow().as_ref().map(glib::MainLoop::quit));
+}
+
+/// What starts the shell again: waits for this process to exit, then runs the program it was
+/// started from (installed anew, perhaps, which is what a restart is often for).
+fn restart_script(pid: u32, program: &std::path::Path) -> String {
+    let quoted = format!("'{}'", program.display().to_string().replace('\'', "'\\''"));
+    format!("while kill -0 {pid} 2>/dev/null; do sleep 0.05; done; exec {quoted}")
+}
+
+fn start_again() {
+    // A binary replaced while running reads as "digit (deleted)"; its folder is the same.
+    let dir = std::env::current_exe().ok().and_then(|p| p.parent().map(std::path::Path::to_path_buf));
+    let program = dir.map_or_else(|| std::path::PathBuf::from("digit"), |d| d.join("digit"));
+    let script = restart_script(std::process::id(), &program);
+    if !kit::wm::spawn_sh(&script) && let Err(e) = std::process::Command::new("sh").args(["-c", &script]).spawn() {
+        eprintln!("digit: could not start again: {e}");
+    }
 }
 
 mod libc_signal {

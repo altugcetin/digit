@@ -693,6 +693,16 @@ pub fn window_act(id: u64, act: WinAct) -> bool {
     }
 }
 
+/// Runs `script` with sh through the compositor, so it gets the session's environment and lives
+/// on after whatever asked; false when there's no compositor to ask.
+pub fn spawn_sh(script: &str) -> bool {
+    match which() {
+        Wm::Niri => niri(json!({ "Action": { "Spawn": { "command": ["sh", "-c", script] } } })).is_some(),
+        Wm::Hyprland => hypr_dispatch(&format!("exec {script}"), &format!("hl.dsp.exec_cmd({})", crate::hyprconf::lua_str(script))),
+        Wm::Other => false,
+    }
+}
+
 pub fn quit() -> bool {
     match which() {
         Wm::Niri => niri(json!({ "Action": { "Quit": { "skip_confirmation": true } } })).is_some(),

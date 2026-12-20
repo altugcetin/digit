@@ -71,6 +71,8 @@ struct Menu {
     hover: Option<usize>,
     pick: Option<usize>,
     pending: Option<(usize, i64)>,
+    /// The pointer is on "Restart shell".
+    shell: bool,
     fade: Tween,
     closing: bool,
     who: String,
@@ -83,7 +85,14 @@ struct Menu {
 enum Part {
     Button(usize),
     Ring(usize),
+    /// "Restart shell", the quiet line under everything.
+    Shell,
 }
+
+/// "Restart shell", at the bottom of the screen: its top above the screen's bottom edge, and
+/// its size to point at.
+const SHELL_UP: f64 = 40.0;
+const SHELL_HIT: (f64, f64) = (150.0, 30.0);
 
 thread_local! {
     static OPEN: RefCell<Option<Rc<RefCell<Menu>>>> = const { RefCell::new(None) };
@@ -124,6 +133,13 @@ impl Menu {
         }
         let cx = x0 + (i + 0.5) * CELL;
         ((x - cx).powi(2) + (y - cy).powi(2) <= (DISC / 2.0 + 10.0).powi(2) || (y > cy && y < cy + DISC / 2.0 + 34.0 && (x - cx).abs() < CELL / 2.0 - 6.0)).then_some(i as usize)
+    }
+
+    /// Whether (x, y) is on "Restart shell".
+    fn on_shell(&self, x: f64, y: f64) -> bool {
+        let cx = self.paint.width() as f64 / 2.0;
+        let cy = self.paint.height() as f64 - SHELL_UP + 8.0;
+        (x - cx).abs() <= SHELL_HIT.0 / 2.0 && (y - cy).abs() <= SHELL_HIT.1 / 2.0
     }
 
     fn draw(&self, s: &gtk::Snapshot) {
@@ -185,6 +201,8 @@ impl Menu {
         }
         let hint = if self.pending.is_some() { "Esc to cancel · Enter to go now" } else { "Esc to close" };
         draw::text(s, &self.paint, cfg, hint, 13.0, Face::Text(450), white.alpha(0.5), 0.0, cy + DISC / 2.0 + 86.0, w, pango::Alignment::Center);
+        let shell = self.feel.glow(Part::Shell, now);
+        draw::text(s, &self.paint, cfg, "Restart shell", 12.5, Face::Text(500), white.alpha(0.3 + 0.45 * shell), 0.0, h - SHELL_UP, w, pango::Alignment::Center);
         s.restore();
         s.pop();
     }
@@ -282,7 +300,7 @@ pub fn toggle(app: &Rc<App>) {
     window.set_child(Some(&paint));
     let mut fade = Tween::still(0.0);
     fade.go(1.0, glib::monotonic_time(), 220, motion::STANDARD);
-    let menu = Rc::new(RefCell::new(Menu { app: app.clone(), window: window.clone(), paint: paint.clone(), hover: None, pick: None, pending: None, fade, closing: false, who: real_name(), feel: Feel::default(), ticking: Rc::default() }));
+    let menu = Rc::new(RefCell::new(Menu { app: app.clone(), window: window.clone(), paint: paint.clone(), hover: None, pick: None, pending: None, shell: false, fade, closing: false, who: real_name(), feel: Feel::default(), ticking: Rc::default() }));
     let weak = Rc::downgrade(&menu);
     paint.on_draw(move |s| {
         if let Some(m) = weak.upgrade() {
@@ -301,12 +319,14 @@ pub fn toggle(app: &Rc<App>) {
         let Some(m) = weak.upgrade() else { return };
         let changed = m.try_borrow_mut().is_ok_and(|mut mm| {
             let at = mm.at(x, y);
-            let changed = at != mm.hover;
+            let shell = mm.on_shell(x, y);
+            let changed = at != mm.hover || shell != mm.shell;
             if changed {
                 mm.hover = at;
-                let keys: Vec<Part> = at.into_iter().map(Part::Button).collect();
+                mm.shell = shell;
+                let keys: Vec<Part> = at.map(Part::Button).into_iter().chain(shell.then_some(Part::Shell)).collect();
                 mm.feel.hover(&keys, glib::monotonic_time());
-                mm.paint.set_cursor_from_name(at.map(|_| "pointer"));
+                mm.paint.set_cursor_from_name((at.is_some() || shell).then_some("pointer"));
             }
             changed
         });
@@ -333,9 +353,13 @@ pub fn toggle(app: &Rc<App>) {
     let weak = Rc::downgrade(&menu);
     click.connect_released(move |_, _, x, y| {
         let Some(m) = weak.upgrade() else { return };
-        let at = m.borrow().at(x, y);
+        let (at, shell) = { let mm = m.borrow(); (mm.at(x, y), mm.on_shell(x, y)) };
         match at {
             Some(i) => choose(&m, i),
+            None if shell => {
+                close();
+                glib::timeout_add_local_once(std::time::Duration::from_millis(180), crate::restart);
+            }
             None => close(),
         }
     });
