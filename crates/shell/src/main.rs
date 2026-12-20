@@ -199,9 +199,16 @@ impl Log {
 
     fn write(&mut self, line: &str) {
         use std::io::Write;
-        if self.size > Self::MAX && self.file.is_some() {
-            let _ = std::fs::rename(&self.path, self.path.with_extension("log.old"));
-            self.file = None;
+        if self.size > Self::MAX
+            && let Some(file) = &self.file
+        {
+            if std::fs::rename(&self.path, self.path.with_extension("log.old")).is_ok() {
+                self.file = None;
+            } else {
+                // No room for the old copy: start over in place, and only try again a megabyte on.
+                let _ = file.set_len(0);
+                self.size = 0;
+            }
         }
         // Opened again after starting over, and tried again with each line while that fails.
         if self.file.is_none() {
@@ -232,6 +239,43 @@ mod log_tests {
         log.write("fresh\n");
         assert_eq!(std::fs::read_to_string(&path).unwrap(), "fresh\n");
         assert_eq!(std::fs::metadata(dir.join("shell.log.old")).unwrap().len(), Log::MAX + 5);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn the_log_comes_back_once_it_can_be_opened_again() {
+        let dir = std::env::temp_dir().join(format!("digit-log-back-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let path = dir.join("shell.log");
+        let mut log = Log { path: path.clone(), file: None, size: 0 };
+        log.write("lost\n");
+        assert!(!path.exists());
+        std::fs::create_dir_all(&dir).unwrap();
+        log.write("back\n");
+        log.write("again\n");
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "back\nagain\n");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_log_that_cannot_keep_an_old_copy_starts_over_in_place() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = std::env::temp_dir().join(format!("digit-log-stuck-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("shell.log");
+        std::fs::write(&path, vec![b'x'; Log::MAX as usize + 1]).unwrap();
+        let mut log = Log::open(path.clone()).unwrap();
+        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o555)).unwrap();
+        // Root renames in a read-only folder all the same.
+        let stuck = std::fs::File::create(dir.join("probe")).is_err();
+        log.write("fresh\n");
+        log.write("more\n");
+        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o755)).unwrap();
+        if stuck {
+            assert_eq!(std::fs::read_to_string(&path).unwrap(), "fresh\nmore\n");
+            assert!(!dir.join("shell.log.old").exists());
+        }
         std::fs::remove_dir_all(&dir).unwrap();
     }
 }
