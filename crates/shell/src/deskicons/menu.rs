@@ -114,6 +114,9 @@ pub(super) fn menu_entries(on_icon: bool, selected: usize, undo: bool, untrusted
 }
 /// `widget`: the desktop widget clicked on, whose settings head the menu.
 pub(super) fn menu(d: &Rc<RefCell<Desktop>>, on_icon: bool, x: f64, y: f64, widget: Option<&'static str>) {
+    // Only what the desktop had before the menu comes back to it: a right click on a widget's
+    // own surface leaves the keyboard with the window that had it.
+    let had_keyboard = d.try_borrow().is_ok_and(|d| d.keyboard);
     release_keyboard();
     let (app, monitor, folder, entries, files, clipboard) = {
         let Ok(state) = d.try_borrow() else { return };
@@ -303,14 +306,16 @@ pub(super) fn menu(d: &Rc<RefCell<Desktop>>, on_icon: bool, x: f64, y: f64, widg
     }
     // The shared menu uses an Overlay surface with Exclusive keyboard mode and
     // a Top-layer outside-click scrim: no popup grab from the Bottom desktop.
-    // However it closes, the desktop takes the keyboard back: the selection stays, and
-    // Delete or Ctrl+V should still reach it. What a row opens next takes it again.
-    let weak = Rc::downgrade(d);
-    popmenu::then(move || {
-        if let Some(d) = weak.upgrade() {
-            reclaim_keyboard(&d);
-        }
-    });
+    // However it closes, a desktop that had the keyboard takes it back: the selection stays,
+    // and Delete or Ctrl+V should still reach it. What a row opens next takes it again.
+    if had_keyboard {
+        let weak = Rc::downgrade(d);
+        popmenu::then(move || {
+            if let Some(d) = weak.upgrade() {
+                reclaim_keyboard(&d);
+            }
+        });
+    }
     popmenu::show_desktop(&app, Some(monitor), x, y, rows);
 }
 pub(super) fn folder_names() -> impl Iterator<Item = String> {
