@@ -39,6 +39,8 @@ struct FileData {
     directory: bool,
     launcher: bool,
     trusted: bool,
+    /// The file itself, whatever it's called: a rename keeps it.
+    inode: u64,
 }
 // Preserve distinct Unix filenames even when their display names contain replacement
 // characters. NUL cannot occur in a filename, so this prefix cannot collide with UTF-8.
@@ -55,7 +57,7 @@ fn name_key(name: &std::ffi::OsStr) -> String {
 fn scan(path: &Path) -> Result<Vec<FileData>, String> {
     std::fs::create_dir_all(path).map_err(|e| e.to_string())?;
     let folder = gio::File::for_path(path);
-    let files = folder.enumerate_children("standard::name,standard::display-name,standard::is-hidden,standard::type,standard::icon", gio::FileQueryInfoFlags::NONE, gio::Cancellable::NONE).map_err(|e| e.to_string())?;
+    let files = folder.enumerate_children("standard::name,standard::display-name,standard::is-hidden,standard::type,standard::icon,unix::inode", gio::FileQueryInfoFlags::NONE, gio::Cancellable::NONE).map_err(|e| e.to_string())?;
     let mut out = Vec::new();
     for info in files {
         let info = info.map_err(|e| e.to_string())?;
@@ -82,6 +84,7 @@ fn scan(path: &Path) -> Result<Vec<FileData>, String> {
                 .and_then(|i| i.to_string())
                 .map(|i| i.to_string()),
             directory: info.file_type() == gio::FileType::Directory,
+            inode: info.attribute_uint64("unix::inode"),
             launcher,
             trusted,
         });
@@ -1490,6 +1493,8 @@ async fn materialize(d: Rc<RefCell<Desktop>>, files: Vec<FileData>) {
             // Positions carry over too, with any glide in flight: the rescan that follows a
             // drop must not cut the icon's move beside a widget short.
             let carried: BTreeMap<_, _> = state.items.iter().map(|i| (i.data.name.clone(), (i.x, i.y, i.appear))).collect();
+            // A file only renamed, here or elsewhere, is no new one.
+            let known: std::collections::BTreeSet<u64> = state.items.iter().map(|i| i.data.inode).filter(|&n| n != 0).collect();
             // A file new since the last read (copied, pasted, made, put back) grows in where
             // it lands; what the first read finds is simply there.
             let grow = std::mem::replace(&mut state.scanned, true) && !motion::reduced();
@@ -1500,7 +1505,7 @@ async fn materialize(d: Rc<RefCell<Desktop>>, files: Vec<FileData>) {
                 }
                 match carried.get(&item.data.name) {
                     Some(&(x, y, appear)) => (item.x, item.y, item.appear) = (x, y, appear),
-                    None if grow => {
+                    None if grow && !known.contains(&item.data.inode) => {
                         item.appear = Tween::still(0.0);
                         item.appear.go(1.0, now, 420, motion::SETTLE);
                     }
