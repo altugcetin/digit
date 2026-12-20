@@ -1628,21 +1628,52 @@ fn quick_look(d: &Rc<RefCell<Desktop>>) {
     }
     argv.push("--".as_ref());
     argv.extend(paths.iter().map(|p| p.as_os_str()));
-    match gio::Subprocess::newv(&argv, gio::SubprocessFlags::NONE) {
-        // Files keeps this process waiting until the card closes.
+    match gio::Subprocess::newv(&argv, gio::SubprocessFlags::STDOUT_PIPE) {
         Ok(look) => {
+            let told = Rc::new(Cell::new(false));
+            if let Some(out) = look.stdout_pipe() {
+                look_said(Rc::downgrade(d), gio::DataInputStream::new(&out), told.clone());
+            }
             let weak = Rc::downgrade(d);
+            let ended = look.clone();
             look.wait_async(gio::Cancellable::NONE, move |_| {
-                if let Some(d) = weak.upgrade()
-                    && !d.borrow().closed
-                {
-                    reclaim_keyboard(&d);
+                // Files ran as asked and ended with the card: its status says how it went.
+                let closed = ended.has_exited() && ended.exit_status() == 0;
+                if !told.replace(true) && closed {
+                    look_closed(&weak);
                 }
             });
         }
         Err(e) => eprintln!("digit: Quick Look: {e}"),
     }
 }
+
+/// How the Quick Look card went, as Files tells it: closed by itself, the desktop takes the
+/// keyboard back; what it opened takes it instead.
+fn look_closed(d: &std::rc::Weak<RefCell<Desktop>>) {
+    if let Some(d) = d.upgrade()
+        && !d.borrow().closed
+    {
+        reclaim_keyboard(&d);
+    }
+}
+
+/// Reads the line Files writes once the card is gone when the `digit-files` run was Files
+/// itself, which runs on with its windows: the rest is read through to its end.
+fn look_said(d: std::rc::Weak<RefCell<Desktop>>, out: gio::DataInputStream, told: Rc<Cell<bool>>) {
+    let next = out.clone();
+    out.read_line_utf8_async(glib::Priority::DEFAULT, gio::Cancellable::NONE, move |line| {
+        let Ok(Some(line)) = line else { return };
+        if let Some(went) = line.strip_prefix("digit-look ")
+            && !told.replace(true)
+            && went == "closed"
+        {
+            look_closed(&d);
+        }
+        look_said(d, next, told);
+    });
+}
+
 /// Whether the pointer went from `start` to `end` far enough to be a drag, not a click.
 fn flicked(start: (f64, f64), end: (f64, f64), threshold: f64) -> bool {
     (end.0 - start.0).hypot(end.1 - start.1) >= threshold

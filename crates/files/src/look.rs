@@ -42,8 +42,37 @@ struct Handed {
     layer: gtk::Overlay,
     /// The screen's size: the layer has none until it's shown.
     room: (i32, i32),
-    /// Held while the card shows: the program that asked waits until it closes.
-    _asker: gio::ApplicationCommandLine,
+    /// Held while the card shows: the program that asked waits until it closes, and is told how.
+    asker: gio::ApplicationCommandLine,
+    /// The card closed by opening what it showed, which takes the keyboard on its own.
+    opened: Cell<bool>,
+}
+
+/// How a handed-over card went, which the program that asked is told: as the exit status of
+/// the `digit-files` it ran, or, when that is this process itself, as a line on its output.
+#[derive(Clone, Copy)]
+enum Went {
+    Closed,
+    Opened,
+    /// A newer card took its place.
+    Replaced,
+}
+
+impl Went {
+    fn tell(self, asker: &gio::ApplicationCommandLine) {
+        use std::io::Write;
+        let (status, line) = match self {
+            Went::Closed => (0, "digit-look closed\n"),
+            Went::Opened => (10, "digit-look opened\n"),
+            Went::Replaced => (11, "digit-look replaced\n"),
+        };
+        if asker.is_remote() {
+            asker.set_exit_code(glib::ExitCode::from(status));
+        } else {
+            let mut out = std::io::stdout();
+            let _ = out.write_all(line.as_bytes()).and_then(|()| out.flush());
+        }
+    }
 }
 
 thread_local! {
@@ -65,7 +94,7 @@ pub fn hand(app: &gtk::Application, asker: gio::ApplicationCommandLine, files: V
     // One card at a time: a newer one replaces it at once.
     if let Some(look) = LOOK.with(|l| l.borrow_mut().take()) {
         cancel(&look);
-        remove(&look.root, HANDED.with(|h| h.borrow_mut().take()));
+        remove(&look.root, HANDED.with(|h| h.borrow_mut().take()), Went::Replaced);
     }
     let display = gdk::Display::default();
     let monitor = display.as_ref().and_then(|d| {
@@ -106,7 +135,7 @@ pub fn hand(app: &gtk::Application, asker: gio::ApplicationCommandLine, files: V
     let room = monitor.map(|m| (m.geometry().width(), m.geometry().height())).unwrap_or((1280, 800));
     let at = at.min(files.len() - 1);
     let from = from.map(|[x, y, w, h]| (gtk::graphene::Rect::new(x, y, w, h), at));
-    HANDED.with(|h| *h.borrow_mut() = Some(std::rc::Rc::new(Handed { files, at: Cell::new(at), from, window: window.clone(), layer, room, _asker: asker })));
+    HANDED.with(|h| *h.borrow_mut() = Some(std::rc::Rc::new(Handed { files, at: Cell::new(at), from, window: window.clone(), layer, room, asker, opened: Cell::new(false) })));
     window.present();
     show();
 }
@@ -139,6 +168,7 @@ fn open_shown() {
     match handed() {
         Some(h) => {
             if let Some(file) = h.files.get(h.at.get()) {
+                h.opened.set(true);
                 match file.query_file_type(gio::FileQueryInfoFlags::NONE, gio::Cancellable::NONE) {
                     gio::FileType::Directory | gio::FileType::Mountable => crate::open_folder(file),
                     _ => crate::open_handed(file),
@@ -161,12 +191,15 @@ fn cancel(look: &Look) {
     }
 }
 
-/// Takes the card away: from its window, or with the layer it was handed over on.
-fn remove(root: &gtk::Box, handed: Option<std::rc::Rc<Handed>>) {
+/// Takes the card away: from its window, or with the layer it was handed over on, telling the
+/// program that handed it over how it `went`.
+fn remove(root: &gtk::Box, handed: Option<std::rc::Rc<Handed>>, went: Went) {
     match handed {
         Some(h) => {
             h.layer.remove_overlay(root);
             h.window.destroy();
+            let went = if h.opened.get() { Went::Opened } else { went };
+            went.tell(&h.asker);
         }
         None => crate::overlay_remove(root),
     }
@@ -194,7 +227,7 @@ pub fn close() {
         let (root, stage) = (l.root.clone(), l.stage.clone());
         let done = move || {
             kit::ui::clear(&stage);
-            remove(&root, handed);
+            remove(&root, handed, Went::Closed);
             kit::app::trim_later(600);
         };
         // Back into the file it shows, while that shows in the view; else as every dialog goes.
