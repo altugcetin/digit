@@ -1173,6 +1173,19 @@ fn a_new_icon_grows_from_six_tenths_to_its_size() {
 }
 
 #[test]
+fn after_an_overlay_only_the_compositors_refocus_is_ignored_and_only_for_a_moment() {
+    let quiet = quiet_after_overlay(Some(7), false, 1_000).unwrap();
+    assert!(refocus_after_overlay(quiet, 1_100, Some(7)));
+    assert!(!refocus_after_overlay(quiet, 1_100, Some(8)), "focus going elsewhere is the user's");
+    assert!(!refocus_after_overlay(quiet, 401_000, Some(7)), "too late to be the compositor's");
+    // Not knowing the last window, Hyprland's refocus is any one change; niri sends none.
+    let unknown = quiet_after_overlay(None, false, 1_000).unwrap();
+    assert!(refocus_after_overlay(unknown, 1_100, Some(8)));
+    assert_eq!(quiet_after_overlay(None, true, 1_000), None);
+    assert!(quiet_after_overlay(Some(7), true, 1_000).is_some());
+}
+
+#[test]
 fn the_desktop_takes_the_keyboard_back_after_quick_look_unless_something_else_took_it() {
     assert!(reclaims_after_look(Some(0)));
     assert!(!reclaims_after_look(Some(10)), "the card opened the file, which takes the keyboard");

@@ -531,13 +531,7 @@ pub fn window_focus(opened: Option<u64>, focused: Option<u64>) {
     if focused.is_some() {
         LAST_WINDOW.set(focused);
     }
-    // Not knowing yet which window had focus (just after the shell started), any one change in
-    // that moment is taken for the compositor's.
-    if opened.is_none()
-        && let Some((until, back)) = QUIET.take()
-        && glib::monotonic_time() < until
-        && (back.is_none() || focused == back)
-    {
+    if opened.is_none() && QUIET.take().is_some_and(|quiet| refocus_after_overlay(quiet, glib::monotonic_time(), focused)) {
         return;
     }
     let current = surfaces();
@@ -597,9 +591,22 @@ fn defer_release_keyboard() {
 /// anywhere else is the user's or an app's, and still counts.
 fn reclaim_keyboard(d: &Rc<RefCell<Desktop>>) {
     let back = LAST_WINDOW.get().or_else(crate::compositor::focused_id);
-    QUIET.set(Some((glib::monotonic_time() + 400_000, back)));
+    QUIET.set(quiet_after_overlay(back, crate::compositor::niri_running(), glib::monotonic_time()));
     focus_desktop(d, true);
     acquire_after_release(d);
+}
+
+/// How long, and for which window, a focus change after an overlay closed is the compositor's
+/// (see `reclaim_keyboard`). Not knowing yet which window had focus (just after the shell
+/// started), Hyprland's is any one change in that moment. niri gives focus back to the desktop's
+/// layer instead, which sends no window, so there, unknown, nothing is the compositor's.
+fn quiet_after_overlay(back: Option<u64>, niri: bool, now: i64) -> Option<(i64, Option<u64>)> {
+    (back.is_some() || !niri).then_some((now + 400_000, back))
+}
+
+/// Whether focus going to `focused` at `now` is the compositor's refocus that `quiet` waits for.
+fn refocus_after_overlay((until, back): (i64, Option<u64>), now: i64, focused: Option<u64>) -> bool {
+    now < until && (back.is_none() || focused == back)
 }
 
 fn focus_selection(d: &Rc<RefCell<Desktop>>) {
