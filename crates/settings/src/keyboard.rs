@@ -104,27 +104,56 @@ fn numbered(b: &Bind) -> bool {
 fn default_row(b: &Bind, across: bool) -> gtk::Box {
     let note = keybinds::note(b, across).unwrap_or_default();
     let (row, end) = ui::row(None, &b.label, &note);
+    let warn = warning(&end);
     let reset = kit::app::control("restart_alt", "on-hover");
     reset.set_tooltip_text(Some("Back to the default"));
     let keys = gtk::Box::new(gtk::Orientation::Horizontal, 6);
     keys.set_valign(gtk::Align::Center);
     {
-        let (id, keys) = (b.id.clone(), keys.downgrade());
+        let (id, keys, warn) = (b.id.clone(), keys.downgrade(), warn.clone());
         reset.connect_clicked(move |r| {
-            if save(keybinds::reset(&id)) && let Some(keys) = keys.upgrade() {
-                fill_keys(&keys, r, &id);
+            if save(keybinds::reset(&id)) && let (Some(keys), Some(warn)) = (keys.upgrade(), warn.upgrade()) {
+                fill_keys(&keys, r, &warn, &id);
             }
         });
     }
     end.append(&reset);
     end.append(&keys);
-    fill_keys(&keys, &reset, &b.id);
+    if let Some(warn) = warn.upgrade() {
+        fill_keys(&keys, &reset, &warn, &b.id);
+    }
     row
 }
 
-/// Shows shortcut `id`'s combinations in `holder`, each a key to change or remove. Changes
-/// update the row in place; redrawing the whole page would flicker.
-fn fill_keys(holder: &gtk::Box, reset: &gtk::Button, id: &str) {
+/// A line under a row's name, hidden until it says why the row's keys don't work here.
+/// `end` is the row's end box from `ui::row`, beside the column holding the name.
+fn warning(end: &gtk::Box) -> glib::WeakRef<gtk::Label> {
+    let warn = ui::text("", "sub warn");
+    warn.set_wrap(true);
+    warn.set_visible(false);
+    if let Some(col) = end.prev_sibling().and_downcast::<gtk::Box>() {
+        col.append(&warn);
+    }
+    warn.downgrade()
+}
+
+/// Says in `warn` why some of `keys` do nothing on this compositor, and dims those keys' chips.
+fn mark_unbindable(warn: &gtk::Label, keys: &[String], chips: &[gtk::Button]) {
+    let why = kit::setup::unbindable(keys);
+    warn.set_text(why.unwrap_or_default());
+    warn.set_visible(why.is_some());
+    for (k, chip) in keys.iter().zip(chips) {
+        if !kit::setup::can_bind(k) {
+            chip.add_css_class("unusable");
+            chip.set_tooltip_text(Some("niri can't use Super alone yet"));
+        }
+    }
+}
+
+/// Shows shortcut `id`'s combinations in `holder`, each a key to change or remove, and in `warn`
+/// why some don't work here. Changes update the row in place; redrawing the whole page would
+/// flicker.
+fn fill_keys(holder: &gtk::Box, reset: &gtk::Button, warn: &gtk::Label, id: &str) {
     while let Some(c) = holder.first_child() {
         holder.remove(&c);
     }
@@ -132,8 +161,8 @@ fn fill_keys(holder: &gtk::Box, reset: &gtk::Button, id: &str) {
     let current = keybinds::all().into_iter().find(|b| b.id == id).map(|b| b.keys).unwrap_or_default();
     let list = keybinds::combos(&current);
     let refresh = {
-        let (holder, reset, id) = (holder.downgrade(), reset.downgrade(), id.to_string());
-        Rc::new(move || if let (Some(h), Some(r)) = (holder.upgrade(), reset.upgrade()) { fill_keys(&h, &r, &id) })
+        let (holder, reset, warn, id) = (holder.downgrade(), reset.downgrade(), warn.downgrade(), id.to_string());
+        Rc::new(move || if let (Some(h), Some(r), Some(w)) = (holder.upgrade(), reset.upgrade(), warn.upgrade()) { fill_keys(&h, &r, &w, &id) })
     };
     // Puts `picked` in place `at` (a new one past the end), or removes that one when empty.
     let change = {
@@ -159,8 +188,10 @@ fn fill_keys(holder: &gtk::Box, reset: &gtk::Button, id: &str) {
         })
     };
     let several = list.len() > 1;
+    let mut chips = Vec::new();
     for (i, k) in list.iter().enumerate() {
         let chip = key_button(k);
+        chips.push(chip.clone());
         let (k, change) = (k.clone(), change.clone());
         chip.connect_clicked(move |btn| {
             let change = change.clone();
@@ -168,6 +199,7 @@ fn fill_keys(holder: &gtk::Box, reset: &gtk::Button, id: &str) {
         });
         holder.append(&chip);
     }
+    mark_unbindable(warn, &list, &chips);
     if list.is_empty() {
         let off = key_button("");
         let change = change.clone();
@@ -348,7 +380,12 @@ fn fill_custom(holder: &gtk::Box) {
             keep_custom(&gone, &list);
         });
         end.append(&remove);
-        let keys = key_button(keys);
+        let warn = warning(&end);
+        let chip = key_button(keys);
+        if let Some(warn) = warn.upgrade() {
+            mark_unbindable(&warn, std::slice::from_ref(keys), std::slice::from_ref(&chip));
+        }
+        let keys = chip;
         let (others, weak) = (live.to_vec(), weak.clone());
         keys.connect_clicked(move |btn| {
             let (others, weak) = (others.clone(), weak.clone());

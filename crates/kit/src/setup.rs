@@ -92,6 +92,29 @@ pub fn shortcuts() -> Vec<Bind> {
 }
 
 /// Whether the running compositor can do what this shortcut does.
+/// Whether the running compositor can bind `keys`: niri can't bind Super by itself yet.
+pub fn can_bind(keys: &str) -> bool {
+    can_bind_on(kind() == Some(Kind::Niri), keys)
+}
+
+fn can_bind_on(niri: bool, keys: &str) -> bool {
+    !(niri && crate::keybinds::super_alone(keys))
+}
+
+/// Why `keys` do nothing here, for the row that has them; None when they work.
+pub fn unbindable(keys: &[String]) -> Option<&'static str> {
+    unbindable_on(kind() == Some(Kind::Niri), keys)
+}
+
+fn unbindable_on(niri: bool, keys: &[String]) -> Option<&'static str> {
+    let stuck = keys.iter().filter(|k| !can_bind_on(niri, k)).count();
+    match stuck {
+        0 => None,
+        n if n == keys.len() => Some("niri can't use Super alone yet; give it other keys"),
+        _ => Some("niri can't use Super alone yet; its other keys still work"),
+    }
+}
+
 pub fn supports(b: &Bind) -> bool {
     match kind() {
         Some(Kind::Niri) => niriconf::supports(b),

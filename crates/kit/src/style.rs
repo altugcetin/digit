@@ -505,6 +505,7 @@ progressbar progress {{ background: {accent}; min-height: 4px; border-radius: 4p
 .cheat-name {{ font-size: 14px; font-weight: 460; }}
 .cheat-key {{ background: alpha({main}, 0.09); color: {main}; border-radius: max(4px, calc(var(--r-ctl) - 5px)); padding: 1px 7px; font-size: 12px; font-weight: 560; }}
 .cheat-or {{ color: {meta}; font-size: 12px; margin: 0 2px; }}
+button.keycap.unusable {{ opacity: 0.45; }}
 .cheat-empty {{ color: {faint}; font-size: 14px; margin: 48px 24px; }}
 .step-dot {{ min-width: 7px; min-height: 7px; border-radius: 99px; background: alpha({main}, 0.18); transition: min-width 260ms ease, background-color 260ms ease; }}
 .step-dot.on {{ min-width: 22px; background: {accent}; }}

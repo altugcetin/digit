@@ -63,11 +63,17 @@ fn spaces_entry(label: &str, modifier: &str, keys: &[String]) -> Option<Entry> {
 }
 
 /// Every shortcut in effect that the compositor can do, by group, in the Keyboard page's order;
-/// media keys, which need no learning, after the rest, and the user's own last.
-fn groups(all: &[Bind], spaces: &keybinds::Spaces, custom: &[(String, String, String)], across: bool) -> Vec<Group> {
+/// media keys, which need no learning, after the rest, and the user's own last. Keys the
+/// compositor can't bind (`usable` says) are left out, and a shortcut with none left too.
+fn groups(all: &[Bind], spaces: &keybinds::Spaces, custom: &[(String, String, String)], across: bool, usable: &dyn Fn(&str) -> bool) -> Vec<Group> {
+    let keys = |k: &str| keybinds::combos(k).into_iter().filter(|c| usable(c)).collect::<Vec<_>>();
     let mut out: Vec<Group> = Vec::new();
-    for b in all.iter().filter(|b| !numbered(b) && !b.keys.is_empty()) {
-        let entry = Entry { label: b.label.clone(), combos: keybinds::combos(&b.keys), note: keybinds::note(b, across).unwrap_or_default() };
+    for b in all.iter().filter(|b| !numbered(b)) {
+        let combos = keys(&b.keys);
+        if combos.is_empty() {
+            continue;
+        }
+        let entry = Entry { label: b.label.clone(), combos, note: keybinds::note(b, across).unwrap_or_default() };
         match out.iter_mut().find(|g| g.name == b.group) {
             Some(g) => g.entries.push(entry),
             None => out.push(Group { name: b.group, entries: vec![entry] }),
@@ -88,8 +94,8 @@ fn groups(all: &[Bind], spaces: &keybinds::Spaces, custom: &[(String, String, St
     }
     let own: Vec<Entry> = custom
         .iter()
-        .filter(|(keys, command, _)| !keys.trim().is_empty() && !command.trim().is_empty())
-        .map(|(keys, command, label)| Entry { label: if label.is_empty() { command.clone() } else { label.clone() }, combos: keybinds::combos(keys), note: String::new() })
+        .filter(|(k, command, _)| !keys(k).is_empty() && !command.trim().is_empty())
+        .map(|(k, command, label)| Entry { label: if label.is_empty() { command.clone() } else { label.clone() }, combos: keys(k), note: String::new() })
         .collect();
     if !own.is_empty() {
         out.push(Group { name: "Your shortcuts", entries: own });
@@ -206,7 +212,7 @@ fn open(app: &gtk::Application) {
     }
 
     let all: Vec<Bind> = keybinds::all().into_iter().filter(kit::setup::supports).collect();
-    let list = if kit::setup::kind().is_some() { groups(&all, &keybinds::spaces(), &keybinds::custom(), keybinds::spaces_across()) } else { Vec::new() };
+    let list = if kit::setup::kind().is_some() { groups(&all, &keybinds::spaces(), &keybinds::custom(), keybinds::spaces_across(), &kit::setup::can_bind) } else { Vec::new() };
     let shown: Rc<Vec<Shown>> = Rc::new(
         list.iter()
             .map(|g| {
@@ -406,7 +412,7 @@ mod tests {
             bind("workspace-next", "Workspaces", "SUPER + PAGE_DOWN, SUPER + mouse_down", Act::Window(Win::StepWorkspace(1))),
         ];
         let custom = vec![("SUPER + B".into(), "firefox".into(), String::new()), ("SUPER + N".into(), String::new(), "Nothing".into())];
-        let g = groups(&all, &keybinds::Spaces::default(), &custom, false);
+        let g = groups(&all, &keybinds::Spaces::default(), &custom, false, &|_| true);
         let names: Vec<&str> = g.iter().map(|g| g.name).collect();
         assert_eq!(names, ["Shell", "Workspaces", "Media keys", "Your shortcuts"]);
         assert_eq!(g[0].entries.len(), 1, "a turned-off shortcut isn't listed");
@@ -421,9 +427,23 @@ mod tests {
     fn workspace_keys_turned_off_leave_their_row_out() {
         let spaces = keybinds::Spaces { to: String::new(), ..Default::default() };
         let all = vec![bind("workspace-1", "Workspaces", "SUPER + 1", Act::Window(Win::Workspace(1)))];
-        let g = groups(&all, &spaces, &[], false);
+        let g = groups(&all, &spaces, &[], false, &|_| true);
         assert_eq!(g[0].entries.len(), 1);
         assert_eq!(spaces_entry("x", "SUPER", &["".into(), "2".into(), "".into()]).unwrap().combos, ["SUPER + 2"]);
+    }
+
+    #[test]
+    fn keys_the_compositor_cant_bind_are_left_out_and_shortcuts_with_none_left() {
+        let all = vec![
+            bind("launcher", "Shell", "SUPER", Act::Ctl("key launcher".into())),
+            bind("appgrid", "Shell", "SUPER, SUPER + A", Act::Ctl("key appgrid".into())),
+        ];
+        let custom = vec![("SUPER".into(), "firefox".into(), String::new())];
+        let niri = |k: &str| !keybinds::super_alone(k);
+        let g = groups(&all, &keybinds::Spaces::default(), &custom, false, &niri);
+        assert_eq!(g.len(), 1, "nothing of the user's own is left");
+        assert_eq!(g[0].entries.len(), 1);
+        assert_eq!(g[0].entries[0].combos, ["SUPER + A"]);
     }
 
     #[test]

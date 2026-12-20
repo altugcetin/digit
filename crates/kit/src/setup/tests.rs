@@ -190,3 +190,16 @@ fn cursor_configs_validate_with_selected_and_default_theme() {
         }
     });
 }
+
+#[test]
+fn niri_says_super_alone_does_nothing_and_whether_other_keys_still_work() {
+    let keys = |k: &[&str]| k.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+    assert!(can_bind_on(false, "SUPER"));
+    assert!(!can_bind_on(true, "SUPER"));
+    assert!(can_bind_on(true, "SUPER + K"));
+    assert_eq!(unbindable_on(false, &keys(&["SUPER"])), None);
+    assert_eq!(unbindable_on(true, &keys(&["SUPER + K"])), None);
+    assert_eq!(unbindable_on(true, &keys(&["SUPER"])), Some("niri can't use Super alone yet; give it other keys"));
+    assert_eq!(unbindable_on(true, &keys(&["SUPER", "SUPER + K"])), Some("niri can't use Super alone yet; its other keys still work"));
+    assert_eq!(unbindable_on(true, &[]), None);
+}
