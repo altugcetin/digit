@@ -335,10 +335,18 @@ fn settings_controls_and_dialogs() {
     assert_eq!(prefs::get_str(&prefs::read(), "menubar_logo", ""), "distro");
     let enabled_row = widgets(&notch_page).into_iter().filter_map(|w| w.downcast::<gtk::Label>().ok()).filter(|l| l.text() == "App menus" && l.has_css_class("name")).filter_map(|l| l.parent()?.parent()).find(|row| widgets(row).into_iter().any(|w| w.is::<gtk::Switch>())).unwrap();
     let enabled = widgets(&enabled_row).into_iter().find_map(|w| w.downcast::<gtk::Switch>().ok()).unwrap();
-    // App menus only hides the app's name and menus; the logo stays in the bar.
+    let icon_row = widgets(&notch_page).into_iter().filter_map(|w| w.downcast::<gtk::Label>().ok()).find(|l| l.text() == "Focused app icon").unwrap().parent().unwrap().parent().unwrap();
+    let icon = widgets(&icon_row).into_iter().find_map(|w| w.downcast::<gtk::Switch>().ok()).unwrap();
+    assert!(icon.is_active());
+    icon.set_active(false);
+    assert!(!prefs::get_bool(&prefs::read(), "menubar_app_icon", true));
+    // App menus controls the focused app icon, while the logo stays independent.
     enabled.set_active(false);
+    assert!(!icon.is_sensitive());
     assert!(logo_row.is_sensitive());
     enabled.set_active(true);
+    assert!(icon.is_sensitive());
+    assert!(!icon.is_active());
     assert!(logo_row.is_sensitive());
 
     // The hot corners are four buttons on a picture of a screen, top left first; each opens a menu.

@@ -81,6 +81,7 @@ pub struct Config {
     pub clipboard: bool,
     pub notch_style: String,
     pub menubar: bool,
+    pub menubar_app_icon: bool,
     pub menubar_look: String,
     /// Where the workspace pill shows: "notch" (in the notch, in place of the clock), or beside the
     /// logo "switch" (while switching) or "always".
@@ -242,6 +243,7 @@ impl Default for Config {
             clipboard: true,
             notch_style: "island".into(),
             menubar: true,
+            menubar_app_icon: true,
             menubar_look: "adaptive".into(),
             menubar_spaces: "notch".into(),
             wide_height: 34.0,
@@ -342,6 +344,7 @@ pub struct Prefs {
     /// single gap (twice the inner one).
     pub edge_gap: f64,
     pub menubar: bool,
+    pub menubar_app_icon: bool,
     pub menubar_look: String,
     pub bar_spaces: bool,
     /// The workspace pill shows in the notch, in place of the clock, while switching.
@@ -476,6 +479,7 @@ impl From<&Config> for Prefs {
             under: under_island(c.hypr_gaps_in, c.hypr_gaps_out, kit::wm::which() == kit::wm::Wm::Niri),
             edge_gap: edge_gap(c.hypr_gaps_in, c.hypr_gaps_out, kit::wm::which() == kit::wm::Wm::Niri),
             menubar: c.menubar,
+            menubar_app_icon: c.menubar_app_icon,
             menubar_look: c.menubar_look.clone(),
             bar_spaces: c.menubar_spaces == "always",
             notch_spaces: c.menubar_spaces == "notch",

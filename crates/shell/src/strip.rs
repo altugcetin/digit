@@ -538,28 +538,30 @@ impl Strip {
         };
         let mut zones = Vec::with_capacity(4);
         let scale = self.scale_factor().max(1);
+        const PAD: f64 = 12.0;
         let logo_px = 20;
+        let logo_width = logo_px as f64 + 2.0 * PAD;
         if imp.logo.borrow().as_ref().is_none_or(|(k, _)| *k != scale) {
             *imp.logo.borrow_mut() = Some((scale, kit::distro::logo(logo_px, scale, true)));
         }
         let mut x = gap;
         let logo = imp.logo.borrow().as_ref().and_then(|(_, l)| l.clone());
-        pill(s, Zone::Logo, x, 36.0, &|| {
-            if crate::menubar::logo(s, &app, x + 18.0 - logo_px as f64 / 2.0, mid - logo_px as f64 / 2.0, logo_px as f64, scale, ink_main) {
+        pill(s, Zone::Logo, x, logo_width, &|| {
+            if crate::menubar::logo(s, &app, x + PAD, mid - logo_px as f64 / 2.0, logo_px as f64, scale, ink_main) {
                 return;
             }
             match &logo {
                 Some(l) => {
                     s.save();
-                    s.translate(&graphene::Point::new((x + 18.0 - logo_px as f64 / 2.0) as f32, (mid - logo_px as f64 / 2.0) as f32));
+                    s.translate(&graphene::Point::new((x + PAD) as f32, (mid - logo_px as f64 / 2.0) as f32));
                     l.snapshot_symbolic(s, logo_px as f64, logo_px as f64, &[ink_main.rgba()]);
                     s.restore();
                 }
-                None => draw::icon(s, self, cfg, "deployed_code", 20.0, true, ink_main, x + 18.0, mid),
+                None => draw::icon(s, self, cfg, "deployed_code", 20.0, true, ink_main, x + logo_width / 2.0, mid),
             }
         });
-        zones.push((Zone::Logo, (x, 0.0, 36.0, reach)));
-        x += 42.0;
+        zones.push((Zone::Logo, (x, 0.0, logo_width, reach)));
+        x += logo_width;
         // The workspace pill, its own pill beside the logo: it grows open from the left.
         let (open, row) = {
             let sp = imp.spaces.borrow();
@@ -577,45 +579,51 @@ impl Strip {
             if open > 0.5 {
                 zones.push((Zone::Spaces, (x, 0.0, pw, reach)));
             }
-            x += pw + 6.0 * open;
+            x += pw;
         }
         let focused = {
             let list = app.running.borrow();
             list.iter().find(|r| r.focused).or_else(|| list.iter().max_by_key(|r| r.stamp)).map(|r| r.app_id.clone())
         };
         if let Some(id) = focused.filter(|i| !i.is_empty() && app.app_menus()) {
-            if imp.icon.borrow().as_ref().is_none_or(|(k, _)| *k != id) {
-                *imp.icon.borrow_mut() = Some((id.clone(), draw::app_icon(&app.apps, &id, 18, scale)));
-            }
+            let icon = if app.prefs.borrow().menubar_app_icon {
+                if imp.icon.borrow().as_ref().is_none_or(|(k, _)| *k != id) {
+                    *imp.icon.borrow_mut() = Some((id.clone(), draw::app_icon(&app.apps, &id, 18, scale)));
+                }
+                imp.icon.borrow().as_ref().and_then(|(_, p)| p.clone())
+            } else {
+                None
+            };
+            let icon_space = if icon.is_some() { 20.0 + 8.0 } else { 0.0 };
             let name = app.apps.display_name(&id);
-            let text_w = draw::width(self, cfg, &name, TEXT, Face::Text(650)).ceil().min(edge - x - 140.0).max(0.0);
+            let text_w = draw::width(self, cfg, &name, TEXT, Face::Text(650)).ceil().min(edge - x - 112.0 - icon_space).max(0.0);
             if text_w > 8.0 {
-                let width = 12.0 + 20.0 + 8.0 + text_w + 12.0;
+                let width = 2.0 * PAD + icon_space + text_w;
                 pill(s, Zone::App, x, width, &|| {
-                    if let Some(p) = imp.icon.borrow().as_ref().and_then(|(_, p)| p.clone()) {
-                        draw::paintable(s, &p, x + 12.0, mid - 10.0, 20.0);
+                    if let Some(p) = &icon {
+                        draw::paintable(s, p, x + PAD, mid - 10.0, 20.0);
                     }
-                    draw::text(s, self, cfg, &name, TEXT, Face::Text(650), ink_main, x + 40.0, mid, text_w + 1.0, pango::Alignment::Left);
+                    draw::text(s, self, cfg, &name, TEXT, Face::Text(650), ink_main, x + PAD + icon_space, mid, text_w + 1.0, pango::Alignment::Left);
                 });
                 zones.push((Zone::App, (x, 0.0, width, reach)));
-                x += width + 2.0;
-                let ww = draw::width(self, cfg, "Window", TEXT, Face::Text(450)).ceil() + 24.0;
+                x += width;
+                let ww = draw::width(self, cfg, "Window", TEXT, Face::Text(450)).ceil() + 2.0 * PAD;
                 if imp.titles.borrow().0 != id {
                     *imp.titles.borrow_mut() = (id.clone(), crate::appmenu::titles(&id));
                 }
                 let titles = imp.titles.borrow().1.clone();
                 for (i, title) in titles.iter().enumerate() {
-                    let tw = draw::width(self, cfg, title, TEXT, Face::Text(450)).ceil() + 24.0;
+                    let tw = draw::width(self, cfg, title, TEXT, Face::Text(450)).ceil() + 2.0 * PAD;
                     if x + tw + ww >= edge {
                         break;
                     }
                     let zone = Zone::Menu(i as u8);
-                    pill(s, zone, x, tw, &|| draw::text(s, self, cfg, title, TEXT, Face::Text(450), ink_main, x + 12.0, mid, tw - 23.0, pango::Alignment::Left));
+                    pill(s, zone, x, tw, &|| draw::text(s, self, cfg, title, TEXT, Face::Text(450), ink_main, x + PAD, mid, tw - 2.0 * PAD + 1.0, pango::Alignment::Left));
                     zones.push((zone, (x, 0.0, tw, reach)));
                     x += tw;
                 }
                 if x + ww < edge {
-                    pill(s, Zone::Win, x, ww, &|| draw::text(s, self, cfg, "Window", TEXT, Face::Text(450), ink_main, x + 12.0, mid, ww - 23.0, pango::Alignment::Left));
+                    pill(s, Zone::Win, x, ww, &|| draw::text(s, self, cfg, "Window", TEXT, Face::Text(450), ink_main, x + PAD, mid, ww - 2.0 * PAD + 1.0, pango::Alignment::Left));
                     zones.push((Zone::Win, (x, 0.0, ww, reach)));
                 }
             }

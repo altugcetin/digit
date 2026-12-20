@@ -358,6 +358,16 @@ fn capture_tool_running() -> bool {
     procs.flatten().any(|p| std::fs::read_to_string(p.path().join("comm")).is_ok_and(|c| CAPTURE_TOOLS.contains(&c.trim())))
 }
 
+fn hypr_layout(data: &str) -> Option<String> {
+    let (device, name) = data.split_once(',').unwrap_or(("", data));
+    // Menu shortcuts create a temporary keyboard that announces its own keymap.
+    if device == "hl-virtual-keyboard-wtype" {
+        return None;
+    }
+    let name = short_layout(name);
+    (!name.is_empty() && !name.eq_ignore_ascii_case("none") && !name.eq_ignore_ascii_case("error")).then_some(name)
+}
+
 /// A window opened or focused, as `(opened, focused)`: Hyprland sends each focus change twice,
 /// and only `activewindowv2` names the window.
 fn hypr_desktop_focus(event: &str, data: &str) -> Option<(Option<u64>, Option<u64>)> {
@@ -404,8 +414,8 @@ fn hypr_events(tx: async_channel::Sender<Feed>) {
                 }
                 match event {
                     "activelayout" => {
-                        let name = data.split_once(',').map(|(_, n)| n).unwrap_or(data);
-                        if !name.is_empty() && tx.send_blocking(Feed::Keyboard(short_layout(name))).is_err() {
+                        if let Some(name) = hypr_layout(data)
+                            && tx.send_blocking(Feed::Keyboard(name)).is_err() {
                             return;
                         }
                     }
@@ -508,8 +518,16 @@ pub fn watch(app: &std::rc::Rc<crate::app::App>) {
 }
 
 #[cfg(test)]
-mod desktop_focus_tests {
+mod compositor_tests {
     use super::*;
+
+    #[test]
+    fn hypr_layout_ignores_menu_keymaps_and_missing_layouts() {
+        assert_eq!(hypr_layout("hl-virtual-keyboard-wtype,English (US)"), None);
+        assert_eq!(hypr_layout("hl-virtual-keyboard-wtype,none"), None);
+        assert_eq!(hypr_layout("kbd,error"), None);
+        assert_eq!(hypr_layout("kbd,Turkish (F)").as_deref(), Some("Turkish"));
+    }
 
     #[test]
     fn hypr_open_keeps_exact_address_and_focus_events_release_without_nudges() {

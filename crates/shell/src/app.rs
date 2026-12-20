@@ -731,7 +731,7 @@ impl App {
             crate::batterywidget::changed();
             crate::lock::appearance_changed();
         }
-        if before.menubar_look != next.menubar_look {
+        if before.menubar_look != next.menubar_look || before.menubar_app_icon != next.menubar_app_icon {
             self.changed();
         }
         crate::idle::apply(self);

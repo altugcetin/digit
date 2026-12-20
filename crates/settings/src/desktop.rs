@@ -1280,7 +1280,9 @@ fn media_players(card: &gtk::Box, t: &toml::Table) {
 
 fn menu_bar(body: &gtk::Box, t: &toml::Table) {
     let bar = section(body, "Menu bar");
-    toggle(&bar, "menu", "App menus", "The focused app's name and menus at the top left. The logo, workspaces, status and date always show", "menubar", prefs::get_bool(&t, "menubar", true));
+    let menus = toggle(&bar, "menu", "App menus", "The focused app's name and menus at the top left. The logo, workspaces, status and date always show", "menubar", prefs::get_bool(&t, "menubar", true));
+    let icon = toggle(&bar, "image", "Focused app icon", "Show the icon beside the app name", "menubar_app_icon", prefs::get_bool(t, "menubar_app_icon", true));
+    when_on(&menus, &icon);
     const LOOKS: [(&str, &str); 3] = [("adaptive", "Adaptive"), ("clear", "Clear"), ("glass", "Glass")];
     let detail = controlled("menubar_look");
     let look = if detail.is_some() { "clear".to_string() } else { prefs::get_str(&t, "menubar_look", "adaptive") };
@@ -1289,7 +1291,7 @@ fn menu_bar(body: &gtk::Box, t: &toml::Table) {
     controlled_row(&backdrop, "menubar_look", "Adaptive stays clear over the wallpaper and turns to glass when windows are open");
     logo(&bar, t);
     slider(&bar, "height", "Bar height", "Used by the full-width bar", "wide_height", (28.0, 56.0, 1.0), prefs::get_f64(&t, "wide_height", 34.0), 34.0, 0);
-    toggle(&bar, "widgets", "Menu bar app icons", "Shows the icons apps like Discord or Steam put in the system tray. Applies after digit restarts", "tray", prefs::get_bool(&t, "tray", true));
+    toggle(&bar, "widgets", "System tray icons", "Shows the icons apps like Discord or Steam put in the system tray. Applies after digit restarts", "tray", prefs::get_bool(&t, "tray", true));
 }
 
 /// The mark at the top left: the distribution's, Digit's, or the user's own SVG or PNG.
