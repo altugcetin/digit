@@ -1645,50 +1645,25 @@ fn quick_look(d: &Rc<RefCell<Desktop>>) {
     }
     argv.push("--".as_ref());
     argv.extend(paths.iter().map(|p| p.as_os_str()));
-    match gio::Subprocess::newv(&argv, gio::SubprocessFlags::STDOUT_PIPE) {
+    match gio::Subprocess::newv(&argv, gio::SubprocessFlags::NONE) {
+        // Files keeps this process waiting until the card closes, and ends it with how the card
+        // went: 10 when it opened what it showed, which takes the keyboard itself, 11 when a newer
+        // card took its place. Anything else, a crash too, leaves the desktop to take it back.
         Ok(look) => {
-            let told = Rc::new(Cell::new(false));
-            if let Some(out) = look.stdout_pipe() {
-                look_said(Rc::downgrade(d), gio::DataInputStream::new(&out), told.clone());
-            }
             let weak = Rc::downgrade(d);
             let ended = look.clone();
             look.wait_async(gio::Cancellable::NONE, move |_| {
-                // Files ran as asked and ended with the card: its status says how it went.
-                let closed = ended.has_exited() && ended.exit_status() == 0;
-                if !told.replace(true) && closed {
-                    look_closed(&weak);
+                let went = ended.has_exited().then(|| ended.exit_status());
+                if !matches!(went, Some(10 | 11))
+                    && let Some(d) = weak.upgrade()
+                    && !d.borrow().closed
+                {
+                    reclaim_keyboard(&d);
                 }
             });
         }
         Err(e) => eprintln!("digit: Quick Look: {e}"),
     }
-}
-
-/// How the Quick Look card went, as Files tells it: closed by itself, the desktop takes the
-/// keyboard back; what it opened takes it instead.
-fn look_closed(d: &std::rc::Weak<RefCell<Desktop>>) {
-    if let Some(d) = d.upgrade()
-        && !d.borrow().closed
-    {
-        reclaim_keyboard(&d);
-    }
-}
-
-/// Reads the line Files writes once the card is gone when the `digit-files` run was Files
-/// itself, which runs on with its windows: the rest is read through to its end.
-fn look_said(d: std::rc::Weak<RefCell<Desktop>>, out: gio::DataInputStream, told: Rc<Cell<bool>>) {
-    let next = out.clone();
-    out.read_line_utf8_async(glib::Priority::DEFAULT, gio::Cancellable::NONE, move |line| {
-        let Ok(Some(line)) = line else { return };
-        if let Some(went) = line.strip_prefix("digit-look ")
-            && !told.replace(true)
-            && went == "closed"
-        {
-            look_closed(&d);
-        }
-        look_said(d, next, told);
-    });
 }
 
 /// Whether `at` is on a screen of `geometry` (width, height, …): a release under the button's

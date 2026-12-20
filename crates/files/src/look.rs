@@ -48,8 +48,9 @@ struct Handed {
     opened: Cell<bool>,
 }
 
-/// How a handed-over card went, which the program that asked is told: as the exit status of
-/// the `digit-files` it ran, or, when that is this process itself, as a line on its output.
+/// How a handed-over card went, which the program that asked is told as the exit status of the
+/// `digit-files` it ran: a remote one ends with the card; this process, when the card was its
+/// own command line, with the app (see `exit_status`).
 #[derive(Clone, Copy)]
 enum Went {
     Closed,
@@ -60,22 +61,27 @@ enum Went {
 
 impl Went {
     fn tell(self, asker: &gio::ApplicationCommandLine) {
-        use std::io::Write;
-        let (status, line) = match self {
-            Went::Closed => (0, "digit-look closed\n"),
-            Went::Opened => (10, "digit-look opened\n"),
-            Went::Replaced => (11, "digit-look replaced\n"),
+        let status = match self {
+            Went::Closed => 0,
+            Went::Opened => 10,
+            Went::Replaced => 11,
         };
         if asker.is_remote() {
             asker.set_exit_code(glib::ExitCode::from(status));
         } else {
-            let mut out = std::io::stdout();
-            let _ = out.write_all(line.as_bytes()).and_then(|()| out.flush());
+            OWN.with(|o| o.set(Some(status)));
         }
     }
 }
 
+/// How this process should end: how its own card went, when it was started to show one.
+pub fn exit_status() -> Option<u8> {
+    OWN.with(Cell::get)
+}
+
 thread_local! {
+    /// How the card this process was started with went.
+    static OWN: Cell<Option<u8>> = const { Cell::new(None) };
     static LOOK: RefCell<Option<std::rc::Rc<Look>>> = const { RefCell::new(None) };
     static HANDED: RefCell<Option<std::rc::Rc<Handed>>> = const { RefCell::new(None) };
 }

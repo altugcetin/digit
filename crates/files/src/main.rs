@@ -1985,7 +1985,8 @@ fn main() -> glib::ExitCode {
         }
         glib::ExitCode::SUCCESS
     });
-    app.run()
+    let status = app.run();
+    look::exit_status().map_or(status, glib::ExitCode::from)
 }
 
 #[cfg(test)]
