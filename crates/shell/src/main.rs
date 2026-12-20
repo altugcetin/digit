@@ -147,45 +147,89 @@ fn outlive_terminal() {
 /// Started from the compositor, digit's stderr is /dev/null and GTK's warnings are lost; then they
 /// also go to ~/.cache/digit/shell.log, with when they came, so drawing faults leave a trace.
 /// Through GLib's log writer rather than fd 2, so apps digit starts keep their quiet stderr.
-/// The log starts over (keeping one old copy) once it passes a megabyte, and a session that
-/// fills it past four stops writing.
+/// The log starts over (keeping one old copy) whenever it passes a megabyte, as it's written too.
 fn log_to_file() {
-    use std::io::{IsTerminal, Write};
+    use std::io::IsTerminal;
     if std::io::stderr().is_terminal() {
         return;
     }
     let dir = glib::user_cache_dir().join("digit");
     let _ = std::fs::create_dir_all(&dir);
-    let path = dir.join("shell.log");
-    if std::fs::metadata(&path).is_ok_and(|m| m.len() > 1 << 20) {
-        let _ = std::fs::rename(&path, dir.join("shell.log.old"));
-    }
-    let Ok(mut file) = std::fs::OpenOptions::new().create(true).append(true).open(&path) else { return };
+    let Some(mut log) = Log::open(dir.join("shell.log")) else { return };
     let stamp = || glib::DateTime::now_local().ok().and_then(|d| d.format("%F %T").ok()).map(|s| s.to_string()).unwrap_or_default();
     let env = |key| std::env::var(key).unwrap_or_default();
-    let _ = writeln!(file, "\n{} digit {} started: GSK_RENDERER={} GDK_DISABLE={}", stamp(), env!("CARGO_PKG_VERSION"), env("GSK_RENDERER"), env("GDK_DISABLE"));
-    let file = std::sync::Arc::new(std::sync::Mutex::new((file, 0usize)));
-    let out = file.clone();
+    log.write(&format!("\n{} digit {} started: GSK_RENDERER={} GDK_DISABLE={}\n", stamp(), env!("CARGO_PKG_VERSION"), env("GSK_RENDERER"), env("GDK_DISABLE")));
+    let log = std::sync::Arc::new(std::sync::Mutex::new(log));
+    let out = log.clone();
     glib::log_set_writer_func(move |level, fields| {
         if !matches!(level, glib::LogLevel::Debug | glib::LogLevel::Info) {
             let field = |key: &str| fields.iter().find(|f| f.key() == key).and_then(|f| f.value_str()).unwrap_or("");
-            let line = format!("{} {}-{:?}: {}\n", stamp(), field("GLIB_DOMAIN"), level, field("MESSAGE"));
             // GDK warns of this every few seconds on NVIDIA; it says nothing.
             let noise = field("MESSAGE").contains("gdk_frame_timings_throttling_hint");
-            if !noise && let Ok(mut f) = out.lock() && f.1 < 4 << 20 {
-                f.1 += line.len();
-                let _ = f.0.write_all(line.as_bytes());
+            if !noise && let Ok(mut log) = out.lock() {
+                log.write(&format!("{} {}-{:?}: {}\n", stamp(), field("GLIB_DOMAIN"), level, field("MESSAGE")));
             }
         }
         glib::log_writer_default(level, fields)
     });
     let previous = std::panic::take_hook();
     std::panic::set_hook(Box::new(move |info| {
-        if let Ok(mut f) = file.lock() {
-            let _ = writeln!(f.0, "{} panic: {info}", stamp());
+        if let Ok(mut log) = log.lock() {
+            log.write(&format!("{} panic: {info}\n", stamp()));
         }
         previous(info);
     }));
+}
+
+/// shell.log, with one old copy beside it once it passes `Log::MAX`.
+struct Log {
+    path: std::path::PathBuf,
+    file: Option<std::fs::File>,
+    size: u64,
+}
+
+impl Log {
+    const MAX: u64 = 1 << 20;
+
+    fn open(path: std::path::PathBuf) -> Option<Self> {
+        let file = std::fs::OpenOptions::new().create(true).append(true).open(&path).ok()?;
+        let size = file.metadata().map_or(0, |m| m.len());
+        Some(Log { path, file: Some(file), size })
+    }
+
+    fn write(&mut self, line: &str) {
+        use std::io::Write;
+        if self.size > Self::MAX {
+            let _ = std::fs::rename(&self.path, self.path.with_extension("log.old"));
+            self.file = std::fs::OpenOptions::new().create(true).append(true).open(&self.path).ok();
+            self.size = 0;
+        }
+        if let Some(file) = self.file.as_mut()
+            && file.write_all(line.as_bytes()).is_ok()
+        {
+            self.size += line.len() as u64;
+        }
+    }
+}
+
+#[cfg(test)]
+mod log_tests {
+    use super::Log;
+
+    #[test]
+    fn the_log_starts_over_once_it_passes_a_megabyte_keeping_one_old_copy() {
+        let dir = std::env::temp_dir().join(format!("digit-log-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("shell.log");
+        std::fs::write(&path, vec![b'x'; Log::MAX as usize]).unwrap();
+        let mut log = Log::open(path.clone()).unwrap();
+        log.write("over\n");
+        log.write("fresh\n");
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "fresh\n");
+        assert_eq!(std::fs::metadata(dir.join("shell.log.old")).unwrap().len(), Log::MAX + 5);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
 }
 
 fn run() {
