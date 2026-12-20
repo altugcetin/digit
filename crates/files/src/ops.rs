@@ -124,7 +124,6 @@ pub fn forget_made(path: &std::path::Path) {
     UNDO.with(|s| s.borrow_mut().retain(|u| !matches!(u, Undo::Created(files) if files.len() == 1 && files[0].equal(&gone))));
 }
 
-/// Opens each file with its default app; a kind of file with no default asks with Digit's own Open With.
 /// What kind of file `f` is, as a content type.
 pub fn content_type(f: &gio::File) -> String {
     f.query_info("standard::content-type", gio::FileQueryInfoFlags::NONE, None::<&gio::Cancellable>)
@@ -134,6 +133,7 @@ pub fn content_type(f: &gio::File) -> String {
         .unwrap_or_else(|| "application/octet-stream".into())
 }
 
+/// Opens each file with its default app; a kind of file with no default asks with Digit's own Open With.
 pub fn open(files: &[gio::File]) {
     let ctx = gdk::Display::default().map(|d| d.app_launch_context());
     for f in files {

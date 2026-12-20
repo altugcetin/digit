@@ -1737,7 +1737,6 @@ fn build(app: &gtk::Application, start: &gio::File) -> Rc<Files> {
     f
 }
 
-/// Opens `folder` in a new window.
 /// Opens `file` from a card shown over the screen for another program, with no window of its
 /// own: without an app to open it, or when that app won't start, it shows selected in a new
 /// window, which asks for an app or says what went wrong.
@@ -1758,6 +1757,7 @@ pub fn open_handed(file: &gio::File) {
     }
 }
 
+/// Opens `folder` in a new window.
 pub fn open_folder(folder: &gio::File) {
     if let Some(app) = gio::Application::default().and_downcast::<gtk::Application>() {
         open_paths(&app, vec![folder.clone()], false);
