@@ -427,8 +427,11 @@ thread_local! {
     // One serial writer across surface replacements; the newest queued state wins.
     static FOCUS_GENERATION: Cell<u64> = const { Cell::new(0) };
     static WRITING: Cell<bool> = const { Cell::new(false) };
-    /// Until when focus moving to a window is the compositor's doing, see `reclaim_keyboard`.
-    static QUIET_UNTIL: Cell<i64> = const { Cell::new(0) };
+    /// The window focus last went to, which Hyprland gives it back to as a layer closes.
+    static LAST_WINDOW: Cell<Option<u64>> = const { Cell::new(None) };
+    /// Until when focus going back to that window is the compositor's doing, see
+    /// `reclaim_keyboard`, and which window that is.
+    static QUIET: Cell<Option<(i64, Option<u64>)>> = const { Cell::new(None) };
     static TO_WRITE: RefCell<Option<(Positions, BTreeMap<String, String>)>> = const { RefCell::new(None) };
 }
 
@@ -518,8 +521,16 @@ fn needs_focus_correction(opened: u64, previous: Option<u64>, current: Option<u6
     current != Some(opened) && (current.is_none() || current == previous)
 }
 
-pub fn window_focus(opened: Option<u64>) {
-    if opened.is_none() && glib::monotonic_time() < QUIET_UNTIL.get() {
+pub fn window_focus(opened: Option<u64>, focused: Option<u64>) {
+    if focused.is_some() {
+        LAST_WINDOW.set(focused);
+    }
+    if opened.is_none()
+        && let Some((until, back)) = QUIET.take()
+        && glib::monotonic_time() < until
+        && back.is_some()
+        && focused == back
+    {
         return;
     }
     let current = surfaces();
@@ -575,9 +586,10 @@ fn defer_release_keyboard() {
 /// Takes the keyboard back once one of the desktop's own overlays, its menu or the rename
 /// field, has closed: they took it, and the selection under them still wants it.
 /// As such an overlay goes, Hyprland gives focus back to the last window. That isn't the
-/// user's choice, so window focus is ignored for a moment, until the desktop has it again.
+/// user's choice, so that one focus change is ignored, if it comes within a moment; focus going
+/// anywhere else is the user's or an app's, and still counts.
 fn reclaim_keyboard(d: &Rc<RefCell<Desktop>>) {
-    QUIET_UNTIL.set(glib::monotonic_time() + 400_000);
+    QUIET.set(Some((glib::monotonic_time() + 400_000, LAST_WINDOW.get())));
     focus_desktop(d, true);
     acquire_after_release(d);
 }

@@ -41,7 +41,8 @@ enum Feed {
     Layouts(Value),
     Keyboard(String),
     // Direct event, independent of whether a window-list snapshot changed.
-    DesktopFocus { opened: Option<u64> },
+    /// `opened`: a window that just opened; `focused`: the window focus went to, when known.
+    DesktopFocus { opened: Option<u64>, focused: Option<u64> },
 }
 
 fn short_layout(name: &str) -> String {
@@ -280,7 +281,8 @@ fn events(tx: async_channel::Sender<Feed>) {
                         }
                     } else if line.starts_with("{\"Window") {
                         if let Ok(event) = serde_json::from_str::<Value>(&line) {
-                            if niri_desktop_focus(&event, &windows) && tx.send_blocking(Feed::DesktopFocus { opened: None }).is_err() {
+                            let focused = event.get("WindowFocusChanged").or_else(|| event.get("WindowOpenedOrChanged").and_then(|e| e.get("window"))).and_then(|e| e.get("id")).and_then(Value::as_u64);
+                            if niri_desktop_focus(&event, &windows) && tx.send_blocking(Feed::DesktopFocus { opened: None, focused }).is_err() {
                                 return;
                             }
                             if let Some(w) = event.get("WindowOpenedOrChanged").and_then(|e| e.get("window")) {
@@ -356,11 +358,14 @@ fn capture_tool_running() -> bool {
     procs.flatten().any(|p| std::fs::read_to_string(p.path().join("comm")).is_ok_and(|c| CAPTURE_TOOLS.contains(&c.trim())))
 }
 
-fn hypr_desktop_focus(event: &str, data: &str) -> Option<Option<u64>> {
+/// A window opened or focused, as `(opened, focused)`: Hyprland sends each focus change twice,
+/// and only `activewindowv2` names the window.
+fn hypr_desktop_focus(event: &str, data: &str) -> Option<(Option<u64>, Option<u64>)> {
+    let address = |text: &str| u64::from_str_radix(text.trim().trim_start_matches("0x"), 16).ok();
     match event {
-        "openwindow" => Some(u64::from_str_radix(data.split(',').next()?.trim_start_matches("0x"), 16).ok()),
+        "openwindow" => Some((address(data.split(',').next()?), None)),
         // Empty activewindow means focus was cleared (including focusing a layer).
-        "activewindow" | "activewindowv2" if !data.trim_matches(',').is_empty() => Some(None),
+        "activewindowv2" if !data.trim_matches(',').is_empty() => Some((None, address(data))),
         _ => None,
     }
 }
@@ -387,8 +392,8 @@ fn hypr_events(tx: async_channel::Sender<Feed>) {
             for line in BufReader::new(stream).lines() {
                 let Ok(line) = line else { break };
                 let (event, data) = line.split_once(">>").unwrap_or((line.as_str(), ""));
-                if let Some(opened) = hypr_desktop_focus(event, data)
-                    && tx.send_blocking(Feed::DesktopFocus { opened }).is_err() {
+                if let Some((opened, focused)) = hypr_desktop_focus(event, data)
+                    && tx.send_blocking(Feed::DesktopFocus { opened, focused }).is_err() {
                     return;
                 }
                 match event {
@@ -490,7 +495,7 @@ pub fn watch(app: &std::rc::Rc<crate::app::App>) {
                 Feed::Changed(w) => crate::free::changed(&app, w),
                 Feed::Layouts(c) => crate::free::layouts(&app, c),
                 Feed::Keyboard(name) => app.request(crate::app::Peek::Osd { icon: "keyboard", text: name, level: None }),
-                Feed::DesktopFocus { opened } => crate::deskicons::window_focus(opened),
+                Feed::DesktopFocus { opened, focused } => crate::deskicons::window_focus(opened, focused),
             }
         }
     });
@@ -502,9 +507,9 @@ mod desktop_focus_tests {
 
     #[test]
     fn hypr_open_keeps_exact_address_and_focus_events_release_without_nudges() {
-        assert_eq!(hypr_desktop_focus("openwindow", "abc123,1,app,title,with,commas"), Some(Some(0xabc123)));
-        assert_eq!(hypr_desktop_focus("activewindow", "app,title"), Some(None));
-        assert_eq!(hypr_desktop_focus("activewindowv2", "abc123"), Some(None));
+        assert_eq!(hypr_desktop_focus("openwindow", "abc123,1,app,title,with,commas"), Some((Some(0xabc123), None)));
+        assert_eq!(hypr_desktop_focus("activewindow", "app,title"), None, "the same change comes again as activewindowv2");
+        assert_eq!(hypr_desktop_focus("activewindowv2", "abc123"), Some((None, Some(0xabc123))));
         assert_eq!(hypr_desktop_focus("activewindow", ","), None);
         assert_eq!(hypr_desktop_focus("activewindowv2", ""), None);
         assert_eq!(hypr_desktop_focus("closewindow", "abc123"), None);
