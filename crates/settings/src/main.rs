@@ -2,6 +2,7 @@ mod accessories;
 mod apps;
 mod battery;
 mod bluetooth;
+mod cheatsheet;
 mod compositor;
 mod defaults;
 mod desktop;
@@ -585,6 +586,13 @@ fn present(app: &gtk::Application, page: Option<&str>) {
     // "widget:system", from a right click on the desktop: that widget's settings.
     if let Some(id) = page.and_then(|p| p.strip_prefix("widget:")) {
         open_widget(app, id);
+        return;
+    }
+    if page == Some("shortcuts") {
+        if let Some(display) = gtk::gdk::Display::default() {
+            kit::style::live_with(&display, style::css, refresh_brand);
+        }
+        cheatsheet::toggle(app);
         return;
     }
     if page == Some("welcome") {

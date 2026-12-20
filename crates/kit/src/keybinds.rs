@@ -188,6 +188,8 @@ pub fn defaults() -> Vec<Bind> {
         bind("dock", "Shell", "Show or hide the dock", "", ctl("key dock"), n, false),
         bind("wallpaper", "Shell", "Wallpapers", "SUPER + W", ctl("key wallpaper"), n, false),
         bind("settings", "Shell", "Settings", "ALT + COMMA", ctl("key settings"), n, false),
+        // Only while nothing else is on Super+K (see `IF_FREE`).
+        bind("shortcuts", "Shell", "Shortcut cheat sheet", "SUPER + K", run("digit-settings shortcuts"), n, false),
         bind("files", "Shell", "Files", "SUPER + E", run("digit-files"), n, false),
         // niri: the layout picker; Hyprland: the next tiling layout everywhere.
         bind("layouts", "Shell", "Change the window layout", "SUPER + Z", ctl("key layouts"), n, false),
@@ -301,6 +303,29 @@ pub fn expand(binds: &[Bind]) -> Vec<Bind> {
     binds.iter().flat_map(|b| combos(&b.keys).into_iter().map(move |keys| Bind { keys, ..b.clone() })).collect()
 }
 
+/// Shortcuts that came after people had put their own on the same keys: their default keys
+/// count only while no other shortcut, digit's or the user's own, is on them.
+const IF_FREE: [&str; 1] = ["shortcuts"];
+
+/// Drops the default keys of an [`IF_FREE`] shortcut the user hasn't set that another shortcut
+/// in `binds` or `custom` is already on.
+fn keep_if_free(binds: &mut [Bind], set: &toml::Table, custom: &[String]) {
+    for i in 0..binds.len() {
+        if !IF_FREE.contains(&binds[i].id.as_str()) || set.contains_key(&binds[i].id) {
+            continue;
+        }
+        let taken: std::collections::HashSet<String> = binds
+            .iter()
+            .enumerate()
+            .filter(|(j, _)| *j != i)
+            .flat_map(|(_, b)| combos(&b.keys))
+            .chain(custom.iter().flat_map(|k| combos(k)))
+            .map(|k| normalize(&k))
+            .collect();
+        binds[i].keys = combos(&binds[i].keys).into_iter().filter(|k| !taken.contains(&normalize(k))).collect::<Vec<_>>().join(SEP);
+    }
+}
+
 /// Shortcuts that became a second combination of another one: (old id, the one it joined, which
 /// combination it was). A saved override of the old id still counts.
 const JOINED: [(&str, &str, usize); 2] = [("snap-area", "snap", 1), ("pause", "play", 1)];
@@ -396,7 +421,7 @@ fn saved(v: &toml::Value) -> Option<String> {
 fn with_overrides(t: &toml::Table, across: bool) -> Vec<Bind> {
     let keys = t.get("keys").and_then(|v| v.as_table()).cloned().unwrap_or_default();
     let spaces = Spaces::read(t);
-    defaults()
+    let mut out: Vec<Bind> = defaults()
         .into_iter()
         .map(|mut b| {
             match b.act {
@@ -430,7 +455,10 @@ fn with_overrides(t: &toml::Table, across: bool) -> Vec<Bind> {
             }
             b
         })
-        .collect()
+        .collect();
+    let custom: Vec<String> = custom_in(t).into_iter().filter(|(_, command, _)| !command.trim().is_empty()).map(|(keys, _, _)| keys).collect();
+    keep_if_free(&mut out, &keys, &custom);
+    out
 }
 
 /// The shortcuts in effect, one per key combination: the defaults with the user's changes and
@@ -626,7 +654,10 @@ pub fn shown_or(id: &str, off: &str) -> String {
 
 /// The user's own shortcuts: keys, command and label.
 pub fn custom() -> Vec<(String, String, String)> {
-    let t = overrides();
+    custom_in(&overrides())
+}
+
+fn custom_in(t: &toml::Table) -> Vec<(String, String, String)> {
     t.get("custom")
         .and_then(|v| v.as_array())
         .map(|a| {
@@ -920,5 +951,17 @@ mod tests {
     fn mouse_buttons_read_as_buttons() {
         assert_eq!(label("SUPER + mouse:272"), "Super+Left button");
         assert_eq!(label("SUPER + mouse:273"), "Super+Right button");
+    }
+
+    #[test]
+    fn the_cheat_sheet_takes_super_k_only_while_nothing_else_is_on_it() {
+        let keys = |t: &str| with_overrides(&t.parse().unwrap(), false).into_iter().find(|b| b.id == "shortcuts").unwrap().keys;
+        assert_eq!(keys(""), "SUPER + K");
+        assert_eq!(keys("[keys]\nfocus-up = \"SUPER + K\""), "", "another shortcut moved there first");
+        assert_eq!(keys("[keys]\nfocus-up = \"super+k\""), "", "spelled differently, the same keys");
+        assert_eq!(keys("[[custom]]\nkeys = \"SUPER + K\"\ncommand = \"firefox\""), "", "one of the user's own");
+        assert_eq!(keys("[[custom]]\nkeys = \"SUPER + K\"\ncommand = \"\""), "SUPER + K", "an own shortcut with nothing to run binds nothing");
+        assert_eq!(keys("[keys]\nfocus-up = \"SUPER + K\"\nshortcuts = \"SUPER + K\""), "SUPER + K", "set by the user, it stays");
+        assert_eq!(keys("[keys]\nshortcuts = \"\""), "");
     }
 }

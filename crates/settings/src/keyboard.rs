@@ -18,6 +18,7 @@ pub fn build() -> gtk::Widget {
         return scroll.upcast();
     }
     crate::compositor::typing(&body);
+    cheat_sheet(&body);
     // Only what the compositor can do: niri has no scratchpad or pinned windows, for one.
     // Going to and moving to workspaces are set as a whole, at the top of their group.
     let all: Vec<Bind> = keybinds::all().into_iter().filter(kit::setup::supports).filter(|b| !numbered(b)).collect();
@@ -62,6 +63,27 @@ pub fn build() -> gtk::Widget {
         });
     });
     scroll.upcast()
+}
+
+/// The cheat sheet for looking shortcuts up, and how it opens.
+fn cheat_sheet(body: &gtk::Box) {
+    body.append(&ui::heading("Cheat sheet"));
+    let card = ui::card();
+    let sub = match keybinds::shown("shortcuts") {
+        Some(keys) => format!("Every shortcut at a glance; {keys} or Spotlight opens it"),
+        None => "Every shortcut at a glance; Spotlight opens it, or give it keys under Shell".into(),
+    };
+    let (row, end) = ui::row(Some("quick_reference_all"), "Shortcut cheat sheet", &sub);
+    let open = ui::button("Open", "");
+    open.connect_clicked(|b| {
+        if let Some(app) = b.root().and_downcast::<gtk::Window>().and_then(|w| w.application()) {
+            crate::cheatsheet::toggle(&app);
+        }
+    });
+    end.append(&open);
+    card.append(&row);
+    crate::desktop::toggle(&card, "select_window", "Open it as a window", "It opens over everything by default; turn this on for an ordinary window", crate::cheatsheet::AS_WINDOW, crate::prefs::get_bool(&crate::prefs::read(), crate::cheatsheet::AS_WINDOW, false));
+    body.append(&card);
 }
 
 /// Lets a row's subtitle wrap instead of being cut off.

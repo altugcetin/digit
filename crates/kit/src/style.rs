@@ -496,6 +496,16 @@ progressbar progress {{ background: {accent}; min-height: 4px; border-radius: 4p
 .sw-ff7ab6 {{ background: #ff7ab6; }}
 .welcome-hero {{ font-size: 36px; font-weight: 700; margin-top: 10px; }}
 .welcome-title {{ font-size: 24px; font-weight: 650; }}
+/* The shortcut cheat sheet: compact rows, each key a small cap. */
+.cheat-head {{ padding: 16px 16px 10px 24px; }}
+.cheat-title {{ font-size: 22px; font-weight: 650; }}
+.cheat-body {{ padding: 0 24px 24px 24px; }}
+.cheat .heading {{ margin: 14px 6px 6px 6px; }}
+.cheat .row.cheat-row {{ padding: 6px 12px; }}
+.cheat-name {{ font-size: 14px; font-weight: 460; }}
+.cheat-key {{ background: alpha({main}, 0.09); color: {main}; border-radius: max(4px, calc(var(--r-ctl) - 5px)); padding: 1px 7px; font-size: 12px; font-weight: 560; }}
+.cheat-or {{ color: {meta}; font-size: 12px; margin: 0 2px; }}
+.cheat-empty {{ color: {faint}; font-size: 14px; margin: 48px 24px; }}
 .step-dot {{ min-width: 7px; min-height: 7px; border-radius: 99px; background: alpha({main}, 0.18); transition: min-width 260ms ease, background-color 260ms ease; }}
 .step-dot.on {{ min-width: 22px; background: {accent}; }}
 button.style-card {{ background: @d_card; border-radius: var(--r-card); padding: 12px 12px 14px 12px; border: none; box-shadow: inset 0 0 0 1px alpha({main}, 0.06); transition: box-shadow 200ms ease, background-color 200ms ease, transform 260ms cubic-bezier(0.05, 0.7, 0.1, 1); }}
