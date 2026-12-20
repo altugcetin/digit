@@ -31,6 +31,7 @@ fn alone(name: &str) -> bool {
 use gtk::{gdk, gio, glib, pango, prelude::*};
 use pane::{Pane, View};
 use std::cell::{Cell, RefCell};
+use std::ffi::OsString;
 use std::rc::Rc;
 
 pub const APP_ID: &str = "dev.digit.Files";
@@ -1773,33 +1774,35 @@ fn open_paths(app: &gtk::Application, targets: Vec<gio::File>, select: bool) {
 #[derive(Debug, PartialEq)]
 enum Request {
     Search { query: String, home: bool },
-    Open { paths: Vec<String>, select: bool },
+    Open { paths: Vec<OsString>, select: bool },
     /// Quick Look over the screen for files another program hands over, as the desktop does.
-    Look { paths: Vec<String>, at: usize, from: Option<[f32; 4]>, output: Option<String> },
+    Look { paths: Vec<OsString>, at: usize, from: Option<[f32; 4]>, output: Option<String> },
 }
 
-fn request(args: &[String]) -> Result<Request, &'static str> {
+/// Paths stay as they're given, in any encoding: Quick Look's `--at` counts them all.
+fn request(args: &[OsString]) -> Result<Request, &'static str> {
     let mut paths = Vec::new();
     let mut select = false;
     let (mut look, mut at, mut from, mut output) = (false, 0, None, None);
     let mut args = args.iter();
+    let text = |args: &mut std::slice::Iter<OsString>, missing: &'static str| args.next().and_then(|a| a.to_str()).map(str::to_string).ok_or(missing);
     while let Some(arg) = args.next() {
-        match arg.as_str() {
-            "--look" => look = true,
-            "--at" => at = args.next().and_then(|n| n.parse().ok()).ok_or("--at needs a number")?,
-            "--from" => {
-                let rect: Vec<f32> = args.next().ok_or("--from needs x,y,width,height")?.split(',').filter_map(|n| n.parse().ok()).collect();
+        match arg.to_str() {
+            Some("--look") => look = true,
+            Some("--at") => at = text(&mut args, "--at needs a number")?.parse().map_err(|_| "--at needs a number")?,
+            Some("--from") => {
+                let rect: Vec<f32> = text(&mut args, "--from needs x,y,width,height")?.split(',').filter_map(|n| n.parse().ok()).collect();
                 from = Some(<[f32; 4]>::try_from(rect).map_err(|_| "--from needs x,y,width,height")?);
             }
-            "--output" => output = Some(args.next().ok_or("--output needs a screen")?.clone()),
-            "--search" | "--search-home" => {
-                let query = args.next().ok_or("Search needs a query")?.clone();
+            Some("--output") => output = Some(text(&mut args, "--output needs a screen")?),
+            Some(flag @ ("--search" | "--search-home")) => {
+                let query = args.next().ok_or("Search needs a query")?.to_string_lossy().into_owned();
                 if args.next().is_some() { return Err("Unexpected search argument"); }
-                return Ok(Request::Search { query, home: arg == "--search-home" });
+                return Ok(Request::Search { query, home: flag == "--search-home" });
             }
-            "--select" => select = true,
-            "--" => { paths.extend(args.cloned()); break; }
-            _ if arg.starts_with("--") => return Err("Unknown option"),
+            Some("--select") => select = true,
+            Some("--") => { paths.extend(args.cloned()); break; }
+            Some(flag) if flag.starts_with("--") => return Err("Unknown option"),
             _ => paths.push(arg.clone()),
         }
     }
@@ -1944,7 +1947,7 @@ fn main() -> glib::ExitCode {
         serve(app);
     });
     app.connect_command_line(|app, cmd| {
-        let args: Vec<String> = cmd.arguments().iter().skip(1).filter_map(|a| a.to_str().map(str::to_string)).collect();
+        let args: Vec<OsString> = cmd.arguments().into_iter().skip(1).collect();
         match request(&args) {
             Ok(Request::Search { query, home }) => search_files(app, &query, home),
             Ok(Request::Open { paths, select }) => {
@@ -1982,11 +1985,12 @@ mod rounded_tests {
 #[cfg(test)]
 mod command_tests {
     use super::{Request, request};
+    use std::ffi::OsString;
 
     #[test]
     fn search_query_is_one_literal_argument() {
         for query in ["two words", "--select", "--service", "--search", "İstanbul 文書 🦀", "$(touch /tmp/nope); 'quoted'"] {
-            let args = vec!["--search".into(), query.into()];
+            let args: Vec<OsString> = vec!["--search".into(), query.into()];
             assert_eq!(request(&args), Ok(Request::Search { query: query.into(), home: false }));
         }
     }
@@ -2006,11 +2010,19 @@ mod command_tests {
 
     #[test]
     fn quick_look_takes_its_files_start_icon_and_screen() {
-        let args: Vec<String> = ["--look", "--at", "1", "--from", "10,20,64,64.5", "--output", "DP-1", "--", "/d/a", "/d/--b"].map(String::from).into();
+        let args: Vec<OsString> = ["--look", "--at", "1", "--from", "10,20,64,64.5", "--output", "DP-1", "--", "/d/a", "/d/--b"].map(OsString::from).into();
         assert_eq!(request(&args), Ok(Request::Look { paths: vec!["/d/a".into(), "/d/--b".into()], at: 1, from: Some([10.0, 20.0, 64.0, 64.5]), output: Some("DP-1".into()) }));
-        let args: Vec<String> = ["--look", "/d/a"].map(String::from).into();
+        let args: Vec<OsString> = ["--look", "/d/a"].map(OsString::from).into();
         assert_eq!(request(&args), Ok(Request::Look { paths: vec!["/d/a".into()], at: 0, from: None, output: None }));
         assert!(request(&["--look".into(), "--from".into(), "1,2,3".into()]).is_err(), "a rect needs four numbers");
         assert!(request(&["--look".into(), "--at".into(), "x".into()]).is_err());
+    }
+
+    #[test]
+    fn quick_look_keeps_names_in_any_encoding_so_the_start_stays_put() {
+        use std::os::unix::ffi::OsStringExt;
+        let latin = OsString::from_vec(b"/d/caf\xe9.txt".to_vec());
+        let args: Vec<OsString> = vec!["--look".into(), "--at".into(), "1".into(), "--".into(), latin.clone(), "/d/notes.txt".into()];
+        assert_eq!(request(&args), Ok(Request::Look { paths: vec![latin, "/d/notes.txt".into()], at: 1, from: None, output: None }));
     }
 }
