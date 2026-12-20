@@ -528,11 +528,12 @@ pub fn window_focus(opened: Option<u64>, focused: Option<u64>) {
     if focused.is_some() {
         LAST_WINDOW.set(focused);
     }
+    // Not knowing yet which window had focus (just after the shell started), any one change in
+    // that moment is taken for the compositor's.
     if opened.is_none()
         && let Some((until, back)) = QUIET.take()
         && glib::monotonic_time() < until
-        && back.is_some()
-        && focused == back
+        && (back.is_none() || focused == back)
     {
         return;
     }
@@ -592,7 +593,8 @@ fn defer_release_keyboard() {
 /// user's choice, so that one focus change is ignored, if it comes within a moment; focus going
 /// anywhere else is the user's or an app's, and still counts.
 fn reclaim_keyboard(d: &Rc<RefCell<Desktop>>) {
-    QUIET.set(Some((glib::monotonic_time() + 400_000, LAST_WINDOW.get())));
+    let back = LAST_WINDOW.get().or_else(crate::compositor::focused_id);
+    QUIET.set(Some((glib::monotonic_time() + 400_000, back)));
     focus_desktop(d, true);
     acquire_after_release(d);
 }
