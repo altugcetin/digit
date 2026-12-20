@@ -281,7 +281,7 @@ fn events(tx: async_channel::Sender<Feed>) {
                         }
                     } else if line.starts_with("{\"Window") {
                         if let Ok(event) = serde_json::from_str::<Value>(&line) {
-                            let focused = event.get("WindowFocusChanged").or_else(|| event.get("WindowOpenedOrChanged").and_then(|e| e.get("window"))).and_then(|e| e.get("id")).and_then(Value::as_u64);
+                            let focused = niri_focused(&event);
                             if niri_desktop_focus(&event, &windows) && tx.send_blocking(Feed::DesktopFocus { opened: None, focused }).is_err() {
                                 return;
                             }
@@ -369,6 +369,12 @@ fn hypr_desktop_focus(event: &str, data: &str) -> Option<(Option<u64>, Option<u6
         _ => None,
     }
 }
+/// The window a niri event says focus went to: a window opened or changed only counts focused.
+fn niri_focused(event: &Value) -> Option<u64> {
+    let window = event.get("WindowOpenedOrChanged").and_then(|e| e.get("window")).filter(|w| w.get("is_focused").and_then(Value::as_bool) == Some(true));
+    event.get("WindowFocusChanged").or(window).and_then(|e| e.get("id")).and_then(Value::as_u64)
+}
+
 fn niri_desktop_focus(event: &Value, windows: &[Running]) -> bool {
     if event.get("WindowFocusChanged").and_then(|e| e.get("id")).and_then(Value::as_u64).is_some() {
         return true;
@@ -524,5 +530,13 @@ mod desktop_focus_tests {
         assert!(niri_desktop_focus(&json!({"WindowFocusChanged": {"id": 9}}), &running));
         assert!(!niri_desktop_focus(&json!({"WindowFocusChanged": {"id": null}}), &running));
         assert!(niri_desktop_focus(&json!({"WindowOpenedOrChanged": {"window": {"id": 9, "is_focused": true}}}), &running));
+    }
+
+    #[test]
+    fn niri_a_window_opened_in_the_background_is_not_where_focus_went() {
+        assert_eq!(niri_focused(&json!({"WindowOpenedOrChanged": {"window": {"id": 9, "is_focused": false}}})), None);
+        assert_eq!(niri_focused(&json!({"WindowOpenedOrChanged": {"window": {"id": 9, "is_focused": true}}})), Some(9));
+        assert_eq!(niri_focused(&json!({"WindowFocusChanged": {"id": 4}})), Some(4));
+        assert_eq!(niri_focused(&json!({"WindowFocusChanged": {"id": null}})), None);
     }
 }
