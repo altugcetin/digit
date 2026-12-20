@@ -199,8 +199,9 @@ impl Menu {
             };
             draw::text(s, &self.paint, cfg, &text, 14.5, Face::Text(if on { 600 } else { 500 }), white.alpha(if on { 1.0 } else { 0.85 }), cx - CELL / 2.0, cy + DISC / 2.0 + 22.0, CELL, pango::Alignment::Center);
         }
-        let hint = if self.pending.is_some() { "Esc to cancel · Enter to go now" } else { "Esc to close" };
-        draw::text(s, &self.paint, cfg, hint, 13.0, Face::Text(450), white.alpha(0.5), 0.0, cy + DISC / 2.0 + 86.0, w, pango::Alignment::Center);
+        if self.pending.is_some() {
+            draw::text(s, &self.paint, cfg, "Esc to cancel · Enter to go now", 13.0, Face::Text(450), white.alpha(0.5), 0.0, cy + DISC / 2.0 + 86.0, w, pango::Alignment::Center);
+        }
         let shell = self.feel.glow(Part::Shell, now);
         draw::text(s, &self.paint, cfg, "Restart shell", 12.5, Face::Text(500), white.alpha(0.3 + 0.45 * shell), 0.0, h - SHELL_UP, w, pango::Alignment::Center);
         s.restore();
