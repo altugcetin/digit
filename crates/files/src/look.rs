@@ -141,7 +141,7 @@ fn open_shown() {
             if let Some(file) = h.files.get(h.at.get()) {
                 match file.query_file_type(gio::FileQueryInfoFlags::NONE, gio::Cancellable::NONE) {
                     gio::FileType::Directory | gio::FileType::Mountable => crate::open_folder(file),
-                    _ => crate::ops::open(std::slice::from_ref(file)),
+                    _ => crate::open_handed(file),
                 }
             }
         }

@@ -1738,6 +1738,26 @@ fn build(app: &gtk::Application, start: &gio::File) -> Rc<Files> {
 }
 
 /// Opens `folder` in a new window.
+/// Opens `file` from a card shown over the screen for another program, with no window of its
+/// own: without an app to open it, or when that app won't start, it shows selected in a new
+/// window, which asks for an app or says what went wrong.
+pub fn open_handed(file: &gio::File) {
+    let Some(app) = gio::Application::default().and_downcast::<gtk::Application>() else { return };
+    let ct = ops::content_type(file);
+    let ctx = gdk::Display::default().map(|d| d.app_launch_context());
+    match gio::AppInfo::default_for_type(&ct, !file.is_native()).map(|a| a.launch(std::slice::from_ref(file), ctx.as_ref())) {
+        Some(Ok(())) => {}
+        Some(Err(e)) => {
+            open_paths(&app, vec![file.clone()], true);
+            toast(&format!("Couldn't open: {}", e.message()));
+        }
+        None => {
+            open_paths(&app, vec![file.clone()], true);
+            ops::choose_app(&ct, vec![file.clone()]);
+        }
+    }
+}
+
 pub fn open_folder(folder: &gio::File) {
     if let Some(app) = gio::Application::default().and_downcast::<gtk::Application>() {
         open_paths(&app, vec![folder.clone()], false);

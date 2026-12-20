@@ -125,15 +125,19 @@ pub fn forget_made(path: &std::path::Path) {
 }
 
 /// Opens each file with its default app; a kind of file with no default asks with Digit's own Open With.
+/// What kind of file `f` is, as a content type.
+pub fn content_type(f: &gio::File) -> String {
+    f.query_info("standard::content-type", gio::FileQueryInfoFlags::NONE, None::<&gio::Cancellable>)
+        .ok()
+        .and_then(|i| i.content_type())
+        .map(|c| c.to_string())
+        .unwrap_or_else(|| "application/octet-stream".into())
+}
+
 pub fn open(files: &[gio::File]) {
     let ctx = gdk::Display::default().map(|d| d.app_launch_context());
     for f in files {
-        let ct = f
-            .query_info("standard::content-type", gio::FileQueryInfoFlags::NONE, None::<&gio::Cancellable>)
-            .ok()
-            .and_then(|i| i.content_type())
-            .map(|c| c.to_string())
-            .unwrap_or_else(|| "application/octet-stream".into());
+        let ct = content_type(f);
         match gio::AppInfo::default_for_type(&ct, !f.is_native()) {
             Some(app) => {
                 if let Err(e) = app.launch(std::slice::from_ref(f), ctx.as_ref()) {
@@ -1350,7 +1354,7 @@ pub fn open_with(infos: Vec<gio::FileInfo>) {
     choose_app(&ct, infos.iter().filter_map(target_of).collect());
 }
 
-fn choose_app(ct: &str, files: Vec<gio::File>) {
+pub fn choose_app(ct: &str, files: Vec<gio::File>) {
     let ct = ct.to_string();
     let (w, body, buttons) = dialog("Open With", &gio::content_type_get_description(&ct));
     let mut apps = gio::AppInfo::recommended_for_type(&ct);
