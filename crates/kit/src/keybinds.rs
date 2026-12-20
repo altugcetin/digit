@@ -204,7 +204,6 @@ pub fn defaults() -> Vec<Bind> {
         bind("snap-screen", "Screenshots", "Screenshot of the screen", "CTRL + PRINT", run("digit-snap screen"), n, false),
         bind("snap-window", "Screenshots", "Screenshot of a window", "ALT + PRINT", run("digit-snap window"), n, false),
         bind("snap-delay", "Screenshots", "Screenshot after 3 seconds", "SHIFT + PRINT", run("digit-snap --delay 3"), n, false),
-        bind("record-panel", "Recording", "Open the recorder panel", "", ctl("record panel"), n, false),
         bind("record", "Recording", "Start or stop recording", "SUPER + ALT + R", ctl("record toggle"), n, false),
         bind("record-pause", "Recording", "Pause or resume recording", "", ctl("record pause"), n, false),
         bind("replay", "Recording", "Instant replay on or off", "", ctl("record replay toggle"), n, false),
