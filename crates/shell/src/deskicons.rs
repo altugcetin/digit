@@ -39,10 +39,12 @@ struct FileData {
     directory: bool,
     launcher: bool,
     trusted: bool,
-    /// The file itself, whatever it's called, as its device, inode and birth: a rename keeps
-    /// them all, and a file made where another was just deleted, reusing its inode, is born later.
-    id: (u32, u64, u64),
+    /// The file itself, whatever it's called, as its device, inode and birth (seconds, then
+    /// microseconds): a rename keeps them all, and a file made where another was just deleted,
+    /// reusing its inode, is born later.
+    id: FileId,
 }
+type FileId = (u32, u64, u64, u32);
 // Preserve distinct Unix filenames even when their display names contain replacement
 // characters. NUL cannot occur in a filename, so this prefix cannot collide with UTF-8.
 fn name_key(name: &std::ffi::OsStr) -> String {
@@ -58,7 +60,7 @@ fn name_key(name: &std::ffi::OsStr) -> String {
 fn scan(path: &Path) -> Result<Vec<FileData>, String> {
     std::fs::create_dir_all(path).map_err(|e| e.to_string())?;
     let folder = gio::File::for_path(path);
-    let files = folder.enumerate_children("standard::name,standard::display-name,standard::is-hidden,standard::type,standard::icon,unix::device,unix::inode,time::created", gio::FileQueryInfoFlags::NONE, gio::Cancellable::NONE).map_err(|e| e.to_string())?;
+    let files = folder.enumerate_children("standard::name,standard::display-name,standard::is-hidden,standard::type,standard::icon,unix::device,unix::inode,time::created,time::created-usec", gio::FileQueryInfoFlags::NONE, gio::Cancellable::NONE).map_err(|e| e.to_string())?;
     let mut out = Vec::new();
     for info in files {
         let info = info.map_err(|e| e.to_string())?;
@@ -85,7 +87,7 @@ fn scan(path: &Path) -> Result<Vec<FileData>, String> {
                 .and_then(|i| i.to_string())
                 .map(|i| i.to_string()),
             directory: info.file_type() == gio::FileType::Directory,
-            id: (info.attribute_uint32("unix::device"), info.attribute_uint64("unix::inode"), info.attribute_uint64("time::created")),
+            id: (info.attribute_uint32("unix::device"), info.attribute_uint64("unix::inode"), info.attribute_uint64("time::created"), info.attribute_uint32("time::created-usec")),
             launcher,
             trusted,
         });
@@ -1498,7 +1500,7 @@ async fn materialize(d: Rc<RefCell<Desktop>>, files: Vec<FileData>) {
             let carried: BTreeMap<_, _> = state.items.iter().map(|i| (i.data.name.clone(), (i.x, i.y, i.appear))).collect();
             // A file only renamed, here or elsewhere, is no new one: one whose old name is gone.
             let names: std::collections::BTreeSet<&str> = items.iter().map(|i| i.data.name.as_str()).collect();
-            let renamed: std::collections::BTreeSet<(u32, u64, u64)> =
+            let renamed: std::collections::BTreeSet<FileId> =
                 state.items.iter().filter(|i| i.data.id.1 != 0 && !names.contains(i.data.name.as_str())).map(|i| i.data.id).collect();
             // A file new since the last read (copied, pasted, made, put back) grows in where
             // it lands; what the first read finds is simply there.
