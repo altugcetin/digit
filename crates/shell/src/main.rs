@@ -199,10 +199,14 @@ impl Log {
 
     fn write(&mut self, line: &str) {
         use std::io::Write;
-        if self.size > Self::MAX {
+        if self.size > Self::MAX && self.file.is_some() {
             let _ = std::fs::rename(&self.path, self.path.with_extension("log.old"));
+            self.file = None;
+        }
+        // Opened again after starting over, and tried again with each line while that fails.
+        if self.file.is_none() {
             self.file = std::fs::OpenOptions::new().create(true).append(true).open(&self.path).ok();
-            self.size = 0;
+            self.size = self.file.as_ref().and_then(|f| f.metadata().ok()).map_or(0, |m| m.len());
         }
         if let Some(file) = self.file.as_mut()
             && file.write_all(line.as_bytes()).is_ok()
