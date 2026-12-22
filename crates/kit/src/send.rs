@@ -304,18 +304,22 @@ pub fn localsend(ip: &str, port: u16, https: bool, fingerprint: &str, files: &[P
         let Some(token) = reply.get("files").and_then(|m| m.get(&id)).and_then(Value::as_str) else { continue };
         progress(f.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default());
         let url = format!("{base}/upload?sessionId={session}&fileId={id}&token={token}");
-        let status = curl()
-            .args(["-o", "/dev/null", "-w", "%{http_code}", "-X", "POST", "-H", "Content-Type: application/octet-stream", "--data-binary"])
-            .arg(format!("@{}", f.display()))
-            .arg(&url)
-            .output()
-            .map_err(|e| e.to_string())?;
+        let status = upload(curl(), f, &url).output().map_err(|e| e.to_string())?;
         if !status.status.success() || String::from_utf8_lossy(&status.stdout).trim() != "200" {
             return Err("Transfer failed".into());
         }
         sent += 1;
     }
     send_result(sent, files.len())
+}
+
+// --data-binary buffers the whole file. Stream it with -T, keeping LocalSend's
+// POST method and treating brackets and braces in the path literally.
+fn upload(mut cmd: Command, file: &Path, url: &str) -> Command {
+    cmd.args(["--globoff", "-o", "/dev/null", "-w", "%{http_code}", "-X", "POST", "-H", "Content-Type: application/octet-stream", "-T"])
+        .arg(file)
+        .arg(url);
+    cmd
 }
 
 fn send_result(sent: usize, total: usize) -> Result<(), String> {
@@ -396,6 +400,18 @@ n5ULIAH2sEGrfA==
             assert!(super::public_key(&cert[..cut]).is_none(), "{cut}");
         }
         assert!(super::public_key(&[0x30, 0x84, 0xff, 0xff, 0xff, 0xff]).is_none());
+    }
+
+    #[test]
+    fn upload_streams_a_single_literal_path_as_post() {
+        use std::os::unix::ffi::OsStrExt;
+        let file = std::path::Path::new(std::ffi::OsStr::from_bytes(b"/tmp/[1-3] a\xff"));
+        let cmd = super::upload(super::curl(), file, "http://localhost/upload");
+        let args: Vec<_> = cmd.get_args().collect();
+        assert!(args.iter().any(|arg| *arg == "--globoff"));
+        assert!(args.windows(2).any(|a| a[0] == "-T" && a[1] == file.as_os_str()));
+        assert!(args.windows(2).any(|a| a[0] == "-X" && a[1] == "POST"));
+        assert!(!args.iter().any(|arg| *arg == "--data-binary"));
     }
 
     #[test]
