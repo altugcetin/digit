@@ -6,7 +6,7 @@
 use crate::app::App;
 use crate::batterywidget::CardRect;
 use crate::deskcards::CARD_PAD;
-use crate::lyricwall::{Due, Rgba, Shot, Song, Stage, StyleCfg, Theme};
+use crate::lyricwall::{Beat, Due, Ear, Lean, Rgba, Shot, Song, Stage, StyleCfg, Theme};
 use crate::draw;
 use crate::paint::Paint;
 use gtk::{cairo, gdk, glib, prelude::*};
@@ -14,12 +14,15 @@ use gtk4_layer_shell::{Edge, KeyboardMode, Layer, LayerShell};
 use kit::deskwidget::Ink;
 use kit::motion::{self, Tween};
 use kit::palette::{Palette, Rgb};
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use std::sync::Arc;
 use std::time::Duration;
 
 const AIR: f64 = 28.0;
+/// How long the words take to get up, and to lie down.
+const COME_MS: i64 = 720;
+const GO_MS: i64 = 380;
 
 /// The widget's measures, as designed, in the middle of the screen and in a corner.
 struct Form {
@@ -78,6 +81,8 @@ struct Live {
     /// The song it shows, still there while it fades away.
     song: Option<Arc<Song>>,
     view: Tween,
+    /// It went, or goes, for another song, not for a rest.
+    page: bool,
     /// When to draw again: with the next frame, in so many seconds, or once something changes.
     next: Option<Due>,
     ticking: bool,
@@ -86,7 +91,7 @@ struct Live {
 
 impl Default for Live {
     fn default() -> Self {
-        Self { song: None, view: Tween::still(0.0), next: None, ticking: false, timer: None }
+        Self { song: None, view: Tween::still(0.0), page: false, next: None, ticking: false, timer: None }
     }
 }
 
@@ -104,8 +109,11 @@ impl Live {
         let shows = same(&self.song);
         let to = if shows { 1.0 } else { 0.0 };
         if self.view.target() != to {
+            if !shows {
+                self.page = playing.is_some();
+            }
             if on {
-                self.view.go(to, now, if to > 0.0 { motion::PANEL_OPEN_MS } else { motion::PANEL_CLOSE_MS }, motion::STANDARD);
+                self.view.go(to, now, if to > 0.0 { COME_MS } else { GO_MS }, motion::STANDARD);
             } else {
                 self.view.set(to);
             }
@@ -122,6 +130,35 @@ struct Card {
 thread_local! {
     static CARDS: RefCell<Vec<Card>> = const { RefCell::new(Vec::new()) };
     static SHOWN: RefCell<String> = const { RefCell::new(String::new()) };
+    static EAR: RefCell<Ear> = RefCell::new(Ear::default());
+    /// When words that follow the music were last drawn.
+    static HEARD_FOR: Cell<Option<i64>> = const { Cell::new(None) };
+}
+
+/// Whether there are words out that follow the music. They're no longer drawn behind a window
+/// that covers all of the screen, say.
+pub fn listens() -> bool {
+    HEARD_FOR.get().is_some_and(|at| glib::monotonic_time() - at < 2_000_000)
+}
+
+/// What's playing sounds like `bars` right now (see `spectrum`).
+pub fn hear(bars: &[f64]) {
+    EAR.with_borrow_mut(|e| e.hear(bars, glib::monotonic_time()));
+}
+
+/// The music at `now`, for words that are being drawn, which it's listened to for from now on.
+fn beat(app: &Rc<App>, now: i64) -> Beat {
+    let new = !listens();
+    HEARD_FOR.set(Some(now));
+    if new {
+        let weak = Rc::downgrade(app);
+        glib::idle_add_local_once(move || {
+            if let Some(app) = weak.upgrade() {
+                crate::spectrum::again(&app);
+            }
+        });
+    }
+    EAR.with_borrow(|e| e.beat(now))
 }
 
 /// The song, its state, where it is or how it's to look changed.
@@ -188,9 +225,9 @@ fn build(app: &Rc<App>, m: &gdk::Monitor, output: String, place: &str, k: f64, (
     let (weak, a) = (paint.downgrade(), Rc::downgrade(app));
     paint.on_draw(move |s| {
         let (Some(p), Some(app)) = (weak.upgrade(), a.upgrade()) else { return };
-        let (font, moves, card) = {
+        let (font, moves, card, follows) = {
             let prefs = app.prefs.borrow();
-            (prefs.font_of("lyrics"), prefs.desktop_motion && !motion::reduced(), prefs.desktop_lyrics_bg)
+            (prefs.font_of("lyrics"), prefs.desktop_motion && !motion::reduced(), prefs.desktop_lyrics_bg, prefs.desktop_lyrics_beat)
         };
         let now = glib::monotonic_time();
         let look = crate::deskcards::look(&app, &output, top, card, "lyrics");
@@ -213,6 +250,7 @@ fn build(app: &Rc<App>, m: &gdk::Monitor, output: String, place: &str, k: f64, (
                 base: word as f32,
                 style: StyleCfg { style: if moves { "auto" } else { "highlight" }.into(), drift: moves, shadow: !kit::effects::reduced(), ..StyleCfg::default() },
                 theme: theme(&app.palette_at(now), look.ink, crate::deskcards::ink_of(&app, "lyrics"), behind),
+                beat: if moves && follows { beat(&app, now) } else { Beat::default() },
                 still: !moves,
             });
             l.next = Some(due);
@@ -231,7 +269,8 @@ fn build(app: &Rc<App>, m: &gdk::Monitor, output: String, place: &str, k: f64, (
                 let (pad, (x, y, w, h)) = (CARD_PAD * k, body);
                 crate::deskcards::card(s, &app, (x - pad, y - pad, w + 2.0 * pad, h + 2.0 * pad), fill);
             }
-            stage.draw(s, p.native().and_then(|n| n.surface()).map_or(1.0, |s| s.scale()));
+            let away = if moves { Lean::away(1.0 - seen as f32, l.page, l.view.target() > 0.0) } else { Lean::default() };
+            stage.draw(s, away, p.native().and_then(|n| n.surface()).map_or(1.0, |s| s.scale()));
             s.pop();
         }
         drop(l);

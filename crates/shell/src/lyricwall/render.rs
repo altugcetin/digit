@@ -5,7 +5,8 @@
 //! fills are drawn anew at each size and at each fraction of a pixel, which here is every frame.
 
 use super::color::Rgba;
-use super::geom::{LineJoin, Path, Stroke, UNIT};
+use super::geom::{LineJoin, Part, Path, Stroke, UNIT};
+use super::lean::View;
 use super::scene::{Gradient, Item};
 use gtk::{cairo, gdk, glib, graphene, gsk, prelude::*};
 use std::collections::HashMap;
@@ -18,10 +19,20 @@ struct Mask {
     uses: u32,
 }
 
-/// What was drawn, by the path, how large (see [`step`]) and the width of the pen along it.
+/// What of a path is drawn.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+enum What {
+    Inside,
+    /// What a pen this wide leaves along it, in thousandths of an em.
+    Along(i32),
+    /// What it leaves when it's drawn that far to the right and down, in 250ths of an em.
+    Trail(i32, i32),
+}
+
+/// What was drawn, by the path, how large (see [`step`]) and what of it.
 #[derive(Default)]
 pub struct Masks {
-    kept: HashMap<(u64, i32, i32), Option<Mask>>,
+    kept: HashMap<(u64, i32, What), Option<Mask>>,
     frame: u32,
 }
 
@@ -35,10 +46,17 @@ fn step(k: f32) -> (i32, f32) {
     (n, 2f32.powf(n as f32 / 4.0))
 }
 
-/// Draws `path`, or along it with `pen`, `k` pixels to a unit.
-fn mask(path: &Path, pen: Option<&gsk::Stroke>, k: f32) -> Option<Mask> {
-    let pens: Vec<Option<gsk::Stroke>> = path.parts.iter().map(|p| pen.cloned().or_else(|| p.pen.map(|s| s.gsk()))).collect();
-    let bounds = path.parts.iter().zip(&pens).filter_map(|(p, pen)| pen.as_ref().map_or_else(|| p.path.bounds(), |pen| p.path.stroke_bounds(pen))).reduce(|a, b| a.union(&b))?;
+/// Draws `what` of `path`, `k` pixels to a unit.
+fn mask(path: &Path, what: What, k: f32) -> Option<Mask> {
+    let pen = if let What::Along(wide) = what { Some(Stroke { width: wide as f32 / 1000.0, line_join: LineJoin::Round, ..Default::default() }.gsk()) } else { None };
+    let trail = if let What::Trail(x, y) = what { (x as f32 / 250.0 * UNIT / path.wide, y as f32 / 250.0 * UNIT) } else { (0.0, 0.0) };
+    let pens: Vec<Option<gsk::Stroke>> = path.parts.iter().map(|p| pen.clone().or_else(|| p.pen.map(|s| s.gsk()))).collect();
+    let within = |(p, pen): (&Part, &Option<gsk::Stroke>)| {
+        let all = pen.as_ref().map_or_else(|| p.path.bounds(), |pen| p.path.stroke_bounds(pen))?;
+        p.cut.as_ref().map_or(Some(all), |cut| all.intersection(&cut.bounds()?))
+    };
+    let bounds = path.parts.iter().zip(&pens).filter_map(within).reduce(|a, b| a.union(&b))?;
+    let bounds = bounds.union(&bounds.offset_r(trail.0, trail.1));
     let k = k.min((MOST - 4.0) / bounds.width().max(bounds.height()).max(1e-3));
     // A clear edge all around, so that it's soft however it's turned.
     let (x, y) = ((bounds.x() * k).floor() - 1.0, (bounds.y() * k).floor() - 1.0);
@@ -50,6 +68,11 @@ fn mask(path: &Path, pen: Option<&gsk::Stroke>, k: f32) -> Option<Mask> {
         cr.scale(k as f64, k as f64);
         for (p, pen) in path.parts.iter().zip(&pens) {
             cr.new_path();
+            cr.reset_clip();
+            if let Some(cut) = &p.cut {
+                cut.to_cairo(&cr);
+                cr.clip();
+            }
             p.path.to_cairo(&cr);
             match pen {
                 Some(pen) => {
@@ -59,6 +82,20 @@ fn mask(path: &Path, pen: Option<&gsk::Stroke>, k: f32) -> Option<Mask> {
                 None => cr.fill().ok()?,
             }
         }
+    }
+    // Along a trail: half of the way with a copy of it, then a quarter with one of them both, until
+    // there's less than a pixel between them.
+    let mut left = (trail.0 * k, trail.1 * k);
+    while left.0.abs().max(left.1.abs()) >= 0.75 {
+        let by = ((left.0 / 2.0).round(), (left.1 / 2.0).round());
+        let by = if by == (0.0, 0.0) { (left.0.round(), left.1.round()) } else { by };
+        let copy = cairo::ImageSurface::create(cairo::Format::A8, w as i32, h as i32).ok()?;
+        for (to, from, at) in [(&copy, &surface, (0.0, 0.0)), (&surface, &copy, by)] {
+            let cr = cairo::Context::new(to).ok()?;
+            cr.set_source_surface(from, at.0 as f64, at.1 as f64).ok()?;
+            cr.paint().ok()?;
+        }
+        left = (left.0 - by.0, left.1 - by.1);
     }
     let stride = surface.stride() as usize;
     let data = glib::Bytes::from(&*surface.data().ok()?);
@@ -94,16 +131,11 @@ struct Place {
 }
 
 impl Masks {
-    /// Draws `path`, moved by `by` on the screen, or along it with a pen `width` wide, by `draw`,
-    /// which is given its mask and where that goes.
-    fn put(&mut self, s: &gtk::Snapshot, path: &Path, p: Place, by: (f32, f32), width: Option<f32>, draw: impl Fn(&gdk::Texture, &graphene::Rect)) {
+    /// Draws `what` of `path`, moved by `by` on the screen, by `draw`, which is given its mask and
+    /// where that goes.
+    fn put(&mut self, s: &gtk::Snapshot, path: &Path, p: Place, by: (f32, f32), what: What, draw: impl Fn(&gdk::Texture, &graphene::Rect)) {
         let (n, k) = step(p.sx.abs().max(p.sy.abs()) / UNIT * p.scale);
-        // In thousandths of an em: it's as good as the same from frame to frame.
-        let wide = width.map_or(0, |w| ((w * 1000.0).round() as i32).max(1));
-        let mask = self.kept.entry((path.id, n, wide)).or_insert_with(|| {
-            let pen = (wide > 0).then(|| Stroke { width: wide as f32 / 1000.0, line_join: LineJoin::Round, ..Default::default() }.gsk());
-            mask(path, pen.as_ref(), k)
-        });
+        let mask = self.kept.entry((path.id, n, what)).or_insert_with(|| mask(path, what, k));
         let Some(m) = mask else { return };
         (m.last, m.uses) = (self.frame, m.uses.saturating_add(1));
         s.save();
@@ -116,20 +148,23 @@ impl Masks {
         }
         s.scale(p.sx / UNIT, p.sy / UNIT);
         s.translate(&graphene::Point::new(path.at.0, path.at.1));
+        if path.wide != 1.0 {
+            s.scale(path.wide, 1.0);
+        }
         draw(&m.texture, &m.at);
         s.restore();
     }
 
     fn fill(&mut self, s: &gtk::Snapshot, path: &Path, p: Place, by: (f32, f32), color: Rgba) {
         if color.a > 0.0 {
-            self.put(s, path, p, by, None, |mask, at| tinted(s, mask, at, color));
+            self.put(s, path, p, by, What::Inside, |mask, at| tinted(s, mask, at, color));
         }
     }
 
     fn fill_gradient(&mut self, s: &gtk::Snapshot, path: &Path, p: Place, g: &Gradient) {
-        let point = |(x, y): (f32, f32)| graphene::Point::new(x * UNIT - path.at.0, y * UNIT - path.at.1);
+        let point = |(x, y): (f32, f32)| graphene::Point::new((x * UNIT - path.at.0) / path.wide, y * UNIT - path.at.1);
         let stops: Vec<gsk::ColorStop> = g.stops.iter().map(|(at, c)| gsk::ColorStop::new(at.clamp(0.0, 1.0), rgba(*c))).collect();
-        self.put(s, path, p, (0.0, 0.0), None, |mask, at| {
+        self.put(s, path, p, (0.0, 0.0), What::Inside, |mask, at| {
             s.push_mask(gsk::MaskMode::Alpha);
             s.append_texture(mask, at);
             s.pop();
@@ -146,17 +181,36 @@ impl Masks {
     fn outline(&mut self, s: &gtk::Snapshot, path: &Path, p: Place, color: Rgba, width: f32) {
         let size = (p.sx * p.sy).abs().sqrt().max(1e-3);
         if color.a > 0.0 {
-            self.put(s, path, p, (0.0, 0.0), Some(width / size), |mask, at| tinted(s, mask, at, color));
+            // In small steps: it's as good as the same from frame to frame.
+            let wide = ((width / size * 1000.0).round() as i32).max(1);
+            self.put(s, path, p, (0.0, 0.0), What::Along(wide), |mask, at| tinted(s, mask, at, color));
         }
     }
 
-    pub fn draw(&mut self, s: &gtk::Snapshot, item: &Item, scale: f32) {
+    /// Draws the sides of what stands out from the screen, down to `to`, in one go.
+    fn sides(&mut self, s: &gtk::Snapshot, path: &Path, p: Place, to: (f32, f32), color: Rgba) {
+        if color.a > 0.0 {
+            // The way there, as it is before it's turned.
+            let (sin, cos) = p.angle.to_radians().sin_cos();
+            let (x, y) = (cos * to.0 + sin * to.1, cos * to.1 - sin * to.0);
+            let (x, y) = ((x - p.skew.to_radians().tan() * y) / p.sx, y / p.sy);
+            let step = |v: f32| (v * 250.0).round().clamp(-250.0, 250.0) as i32;
+            self.put(s, path, p, (0.0, 0.0), What::Trail(step(x), step(y)), |mask, at| tinted(s, mask, at, color));
+        }
+    }
+
+    /// Draws `item` as `view` has it, for a screen with `scale` pixels to a point.
+    pub fn draw(&mut self, s: &gtk::Snapshot, item: &Item, view: Option<&View>, scale: f32) {
         let (path, ts, color, extrude, shadow, gradient, glow, stroke) = match item {
             Item::Text { shaped, ts, color, extrude, shadow, gradient, glow, stroke } => {
                 let Some(path) = &shaped.path else { return };
                 (path, *ts, *color, *extrude, *shadow, gradient, *glow, *stroke)
             }
             Item::Shape { path, ts, color, shadow, gradient, glow, stroke } => (&**path, *ts, *color, None, *shadow, gradient, *glow, *stroke),
+        };
+        let ts = match (view, path.room()) {
+            (Some(view), Some((mid, half))) => view.over(ts, mid, half),
+            _ => ts,
         };
         let Some((angle, skew, sx, sy)) = ts.parts() else { return };
         let p = Place { angle, skew, sx, sy, scale };
@@ -169,11 +223,7 @@ impl Masks {
             self.fill(s, path, p, (dx, dy), c);
         }
         if let Some((c, dx, dy)) = extrude {
-            let steps = ((dx.hypot(dy) / 1.2).ceil() as i32).clamp(1, 14);
-            for i in (1..=steps).rev() {
-                let k = i as f32 / steps as f32;
-                self.fill(s, path, p, (dx * k, dy * k), c);
-            }
+            self.sides(s, path, p, (dx, dy), c);
         }
         // A soft glow: a few wide, faint strokes around the outline.
         if let Some((c, w)) = glow {

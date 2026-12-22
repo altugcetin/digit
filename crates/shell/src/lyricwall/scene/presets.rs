@@ -2,7 +2,7 @@
 //! entrance, a per-letter animation, a decoration and an exit.
 
 use crate::lyricwall::config::StyleCfg;
-use crate::lyricwall::lyrics::{Line, Lyrics};
+use crate::lyricwall::lyrics::Line;
 use crate::lyricwall::text::{W_BLACK, W_BOLD, W_HEAVY, W_LIGHT, W_REGULAR};
 
 use super::{Deco, mix64, rand01};
@@ -27,6 +27,17 @@ pub enum Layout {
     Focus,
     Sticker,
     Marquee,
+    // These are drawn in `wild.rs`.
+    /// The letters of a line fly off to make the next one.
+    Morph,
+    /// Words drawn out of stars, under the sky of those before.
+    Stars,
+    /// The lines run in the grooves of a record.
+    Vinyl,
+    /// Two voices, each from its side.
+    Duet,
+    /// A single word, dropped on the empty screen.
+    Solo,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -368,9 +379,23 @@ impl Preset {
     pub fn always_moving(&self) -> bool {
         self.rock != 0.0
             || self.glow
-            || matches!(self.layout, Layout::Spiral)
+            || matches!(self.layout, Layout::Spiral | Layout::Vinyl)
             || matches!(self.letter, Letter::Wave | Letter::Jelly | Letter::Ripple | Letter::Typewriter | Letter::Scramble)
             || matches!(self.enter, Enter::Swing | Enter::Neon | Enter::Glitch | Enter::Heartbeat)
+    }
+
+    /// Consecutive lines turn into each other, and are drawn by the one that's on.
+    pub fn runs(&self) -> bool {
+        matches!(self.layout, Layout::Morph | Layout::Stars | Layout::Vinyl | Layout::Duet)
+    }
+
+    /// Strong enough to be kept for a chorus.
+    pub fn loud(&self) -> bool {
+        LOUD.contains(&self.name)
+    }
+
+    pub fn suits(&self, line: &Line) -> bool {
+        self.fits(line, pace(line))
     }
 
     fn fits(&self, line: &Line, pace: f64) -> bool {
@@ -378,6 +403,12 @@ impl Preset {
         n >= self.min_words && n <= self.max_words && pace <= self.max_pace
     }
 }
+
+/// The styles kept for the chorus, in songs that have one.
+const LOUD: &[&str] = &[
+    "scatter", "sticker", "marquee", "punch", "glitch", "rock", "cards", "skew", "spin", "arc", "spin-letters", "jelly", "outline", "poster", "assemble", "explode",
+    "zoom", "flip", "elastic", "bounce", "stamp", "neon", "echo", "flash", "rings",
+];
 
 use Layout as L;
 
@@ -441,6 +472,12 @@ pub static PRESETS: &[Preset] = &[
     Preset::new("rings", L::Focus).enter(Enter::Burst).weight(W_BLACK).words(1, 7).signature(),
     Preset::new("heartbeat", L::Focus).enter(Enter::Heartbeat).weight(W_HEAVY).caption().words(1, 8).signature(),
     Preset::new("ticker", L::Focus).enter(Enter::Ticker).deco(Deco::Card).size(0.7).words(1, 8),
+    // --- digit's own: lines that turn into each other, and what a song's story asks for ---
+    Preset::new("morph", L::Morph).words(1, 11).slow(4.5),
+    Preset::new("constellation", L::Stars).weight(W_REGULAR).words(1, 9).slow(3.5),
+    Preset::new("vinyl", L::Vinyl).weight(W_BOLD).words(2, 12).slow(4.5),
+    Preset::new("duet", L::Duet).signature(),
+    Preset::new("solo", L::Solo).weight(W_BLACK).exit(Exit::Zoom).signature(),
 ];
 
 #[cfg(test)]
@@ -458,23 +495,31 @@ fn pace(line: &Line) -> f64 {
     line.words.len() as f64 / span
 }
 
-/// The preset for line `idx`: one main (flowing) preset per song and
-/// fitting accent presets for the other lines.
-pub fn pick(cfg: &StyleCfg, ly: &Lyrics, idx: usize, seed: u64) -> Preset {
-    if !cfg.style.eq_ignore_ascii_case("auto") {
-        return *by_name(&cfg.style).unwrap_or(&PRESETS[0]);
-    }
+/// The preset called `name`, or the first there is.
+pub fn named(name: &str) -> Preset {
+    *by_name(name).unwrap_or(&PRESETS[0])
+}
+
+/// The presets `auto` picks a line's from.
+pub fn pool(cfg: &StyleCfg) -> Vec<&'static Preset> {
     let pool: Vec<&Preset> = if cfg.mix.is_empty() {
-        PRESETS.iter().filter(|p| !p.signature).collect()
+        PRESETS.iter().filter(|p| !p.signature && !p.runs()).collect()
     } else {
-        cfg.mix.iter().filter_map(|n| by_name(n)).collect()
+        cfg.mix.iter().filter_map(|n| by_name(n)).filter(|p| !p.runs()).collect()
     };
-    if pool.is_empty() {
-        return PRESETS[0];
-    }
+    if pool.is_empty() { vec![&PRESETS[0]] } else { pool }
+}
+
+/// Those it gives to several lines in a row.
+pub fn runs(cfg: &StyleCfg) -> impl Iterator<Item = &'static Preset> {
+    PRESETS.iter().filter(|p| p.runs() && if cfg.mix.is_empty() { !p.signature } else { cfg.mix.iter().any(|n| n.eq_ignore_ascii_case(p.name)) })
+}
+
+/// The preset for `line`, the song's `idx`th, out of `pool`: one main (flowing) preset per song
+/// and fitting accent presets for the other lines.
+pub fn pick(pool: &[&Preset], line: &Line, idx: usize, seed: u64) -> Preset {
     let mains: Vec<&&Preset> = pool.iter().filter(|p| p.main).collect();
     let main = if mains.is_empty() { pool[0] } else { mains[(mix64(seed) % mains.len() as u64) as usize] };
-    let line = &ly.lines[idx];
     let p = pace(line);
     if rand01(seed, idx as u64 + 4242) < 0.3 {
         return *main;

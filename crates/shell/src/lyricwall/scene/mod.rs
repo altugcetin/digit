@@ -13,19 +13,24 @@
 //! * a springy left/right tilt on repeated words ("it's me, it's me"),
 //! * clamping so text never leaves the screen.
 
+mod acts;
 mod presets;
+mod story;
 mod styles;
+mod wild;
 
 use std::hash::{Hash, Hasher};
 use std::sync::Arc;
 
 use crate::lyricwall::geom::{Path, PathBuilder, Transform};
 
+use crate::lyricwall::beat::Beat;
 use crate::lyricwall::color::{Hsl, Rgba};
 use crate::lyricwall::config::StyleCfg;
 use crate::lyricwall::fx::{self, Effect, Fx};
+use crate::lyricwall::lean::{Lean, Way};
 use crate::lyricwall::icons::{self, Icon};
-use crate::lyricwall::lyrics::{Line, Lyrics, Word};
+use crate::lyricwall::lyrics::{Lyrics, Word};
 use crate::lyricwall::palette::Theme;
 use crate::lyricwall::player::Snapshot;
 use crate::lyricwall::text::{Fonts, Shaped, W_BOLD, W_HEAVY};
@@ -33,6 +38,8 @@ use crate::lyricwall::text::{Fonts, Shaped, W_BOLD, W_HEAVY};
 #[cfg(test)]
 pub use presets::preset_names;
 use presets::{Layout, Preset};
+pub use story::Story;
+pub use wild::StarLetter;
 
 /// Linear gradient in the item's local coordinates.
 pub struct Gradient {
@@ -68,6 +75,7 @@ pub enum Item {
     },
 }
 
+#[derive(Clone, Copy)]
 pub struct Ctx<'a> {
     /// Animation time: the song time plus `LEAD`, so entrances finish as the
     /// word is sung instead of starting then.
@@ -85,6 +93,12 @@ pub struct Ctx<'a> {
     pub cfg: &'a StyleCfg,
     /// Title/artist card during intros, breaks and when there are no lyrics.
     pub show_title: bool,
+    /// What the song's words tell of it, and the style of each line.
+    pub story: &'a Story,
+    /// What's heard right now.
+    pub beat: Beat,
+    /// Words move at all.
+    pub moves: bool,
 }
 
 #[derive(Debug, Default, Clone, Copy)]
@@ -95,6 +109,11 @@ pub struct Timing {
     pub next_event: Option<f64>,
     /// Anything visible at all.
     pub visible: bool,
+}
+
+/// What tells a song's styles from another's.
+pub fn seed(track: &crate::lyricwall::player::TrackInfo) -> u64 {
+    hash_str(&format!("{}{}", track.title, track.artist))
 }
 
 /// Seconds a finished line needs to leave the screen.
@@ -111,38 +130,37 @@ pub fn build(snap: &Snapshot, ctx: &Ctx, fonts: &mut Fonts, items: &mut Vec<Item
     let mut timing = Timing::default();
     let Some(track) = &snap.track else { return timing };
     let t = ctx.t;
-    let seed = hash_str(&format!("{}{}", track.title, track.artist));
-    let mut b = Builder { ctx, fonts, items, drift: drift(ctx), group: Transform::identity() };
+    let story = ctx.story;
+    fonts.set_heft(ctx.beat.heft);
 
     if let Some(ly) = snap.lyrics.as_deref() {
         let cur = ly.line_index_at(t);
         if let Some(c) = cur {
-            let preset = presets::pick(ctx.cfg, ly, c, seed);
+            let preset = story.parts[c].style;
             // Lines in the same flowing preset continue one column.
             let mut first = c;
             if preset.flows() {
                 while first > 0
                     && c - first < 3
-                    && presets::pick(ctx.cfg, ly, first - 1, seed).name == preset.name
+                    && story.parts[first - 1].style.name == preset.name
+                    && story.parts[first - 1].chorus == story.parts[c].chorus
                     && ly.lines[first].start - ly.lines[first - 1].words.last().map_or(0.0, |w| w.end) < CONTINUE_GAP
                 {
                     first -= 1;
                 }
             }
-            // The line before the group leaves with its own preset's exit.
-            if first > 0 {
-                let prev = &ly.lines[first - 1];
-                let exit = ((t - prev.end) / LINE_FADE).clamp(0.0, 1.0) as f32;
+            // The line before the group leaves with its own preset's exit, unless it turns into
+            // this one.
+            if first > 0 && !story.parts[first - 1].on {
+                let exit = ((t - story.parts[first - 1].end) / LINE_FADE).clamp(0.0, 1.0) as f32;
                 if exit < 1.0 {
-                    let prev_preset = presets::pick(ctx.cfg, ly, first - 1, seed);
-                    b.lines(&prev_preset, &ly.lines[first - 1..first], seed, exit.max(0.001));
+                    draw_lines(ctx, fonts, items, ly, (first - 1, first - 1), exit.max(0.001));
                     timing.fast = true;
                 }
             }
-            let line = &ly.lines[c];
-            let exit = ((t - line.end) / LINE_FADE).clamp(0.0, 1.0) as f32;
+            let exit = ((t - story.parts[c].end) / LINE_FADE).clamp(0.0, 1.0) as f32;
             if exit < 1.0 {
-                b.lines(&preset, &ly.lines[first..=c], seed, exit);
+                draw_lines(ctx, fonts, items, ly, (first, c), exit);
                 timing.visible = true;
                 if exit > 0.0 {
                     timing.fast = true;
@@ -163,10 +181,18 @@ pub fn build(snap: &Snapshot, ctx: &Ctx, fonts: &mut Fonts, items: &mut Vec<Item
         }
         timing.next_event = next.map(|n| (n - t - 0.5).max(0.0));
 
-        if ctx.show_title && title_visible(ly, cur, t) {
+        // After the last line, what's left of the song has the screen for a while, then its name.
+        let over = ly.lines.last().map_or(-1.0, |l| t - l.end - LINE_FADE - 0.5);
+        let mut left = false;
+        if ctx.show_title && (0.0..wild::FAREWELL).contains(&over) {
+            left = Builder::new(ctx, fonts, items).farewell(if ctx.moves { over as f32 } else { over.clamp(5.0, 10.0) as f32 });
+            timing.visible |= left;
+            timing.fast |= left && (over < 4.0 || over > wild::FAREWELL - 1.0);
+        }
+        if ctx.show_title && !left && title_visible(ly, cur, t) {
             let alpha = title_alpha(ly, t);
             if alpha > 0.0 {
-                b.title(&track.title, &track.artist, alpha);
+                Builder::new(ctx, fonts, items).title(&track.title, &track.artist, alpha);
                 timing.visible = true;
                 if alpha < 1.0 {
                     timing.fast = true;
@@ -174,10 +200,49 @@ pub fn build(snap: &Snapshot, ctx: &Ctx, fonts: &mut Fonts, items: &mut Vec<Item
             }
         }
     } else if ctx.show_title {
-        b.title(&track.title, &track.artist, 1.0);
+        Builder::new(ctx, fonts, items).title(&track.title, &track.artist, 1.0);
         timing.visible = true;
     }
+    timing.fast |= timing.visible && ctx.beat.on;
     timing
+}
+
+/// How it all leans at `t`: with the music, in the way of the line that's sung, toward the one of
+/// two voices that sings it, and back before a chorus.
+pub fn lean(ly: &Lyrics, story: &Story, t: f64, beat: Beat) -> Lean {
+    let of = |i: usize| {
+        let part = &story.parts[i];
+        let look = if part.style.layout == Layout::Duet { if ly.lines[i].other { -5.0 } else { 5.0 } } else { 0.0 };
+        part.way.lean(beat).and(Lean { yaw: look, ..Lean::default() }, 1.0)
+    };
+    let cur = ly.line_index_at(t);
+    let idle = Way::Orbit.lean(beat);
+    let mut out = cur.map_or(idle, |c| {
+        let k = ease_in_out(clamp01((t - ly.lines[c].start) / 1.1));
+        let before = c.checked_sub(1).map_or(idle, of);
+        before.and(before, -k).and(of(c), k)
+    });
+    let comes = |i: usize| story.parts.get(i).is_some_and(|p| p.chorus.is_some() && (i == 0 || story.parts[i - 1].chorus != p.chorus));
+    for i in [cur, Some(cur.map_or(0, |c| c + 1))].into_iter().flatten().filter(|i| comes(*i)) {
+        out = out.and(Lean::chorus((t - ly.lines[i].start) as f32), 1.0);
+    }
+    out
+}
+
+/// Draws the lines `first` to `last` of the song in the style of the last one.
+fn draw_lines(ctx: &Ctx, fonts: &mut Fonts, items: &mut Vec<Item>, ly: &Lyrics, (first, last): (usize, usize), exit: f32) {
+    let part = &ctx.story.parts[last];
+    let own = Ctx { base: ctx.base * story::grown(ctx, fonts, &ly.lines[last], part), ..*ctx };
+    // Those with sides, an outline or a glow take too long to draw anew as it gets louder.
+    fonts.set_heft(if part.style.extrude || part.style.glow || part.style.outline || part.style.layout == Layout::Solo { 0.0 } else { ctx.beat.heft });
+    let mut b = Builder::new(&own, fonts, items);
+    if ctx.moves {
+        // A line that turned into this one is still acting while it goes.
+        for i in if part.style.runs() { first.saturating_sub(1) } else { first }..=last {
+            b.acts.extend(ctx.story.parts[i].acts.iter().map(|(w, e)| (&ly.lines[i].words[*w], *e)));
+        }
+    }
+    b.lines(&part.style, ly, (first, last), ctx.story.seed, exit);
 }
 
 fn title_visible(ly: &Lyrics, cur: Option<usize>, t: f64) -> bool {
@@ -355,6 +420,14 @@ pub(crate) struct Builder<'a, 'b> {
     drift: (f32, f32),
     /// Applied after every item's own transform (rocking, exits).
     group: Transform,
+    /// The words that act out what they say (`acts.rs`).
+    acts: Vec<(&'a Word, Effect)>,
+}
+
+impl<'a, 'b> Builder<'a, 'b> {
+    fn new(ctx: &'a Ctx<'b>, fonts: &'a mut Fonts, items: &'a mut Vec<Item>) -> Self {
+        Self { ctx, fonts, items, drift: drift(ctx), group: Transform::identity(), acts: Vec::new() }
+    }
 }
 
 /// Decorations drawn with a word.
@@ -415,6 +488,8 @@ pub(crate) struct WordSpec<'s> {
     pub ghosts: Option<(f32, f32, u8)>,
     /// Neon glow around the word.
     pub glow: bool,
+    /// Printed on something: it has no shadow.
+    pub flat: bool,
 }
 
 impl<'s> WordSpec<'s> {
@@ -443,6 +518,7 @@ impl<'s> WordSpec<'s> {
             mirror: false,
             ghosts: None,
             glow: false,
+            flat: false,
         }
     }
 }
@@ -483,10 +559,9 @@ impl Builder<'_, '_> {
     }
 
     fn push(&mut self, mut item: Item) {
-        let g = self.group;
-        if g != Transform::identity() {
+        if self.group != Transform::identity() {
             match &mut item {
-                Item::Text { ts, .. } | Item::Shape { ts, .. } => *ts = ts.post_concat(g),
+                Item::Text { ts, .. } | Item::Shape { ts, .. } => *ts = ts.post_concat(self.group),
             }
         }
         self.items.push(item);
@@ -611,8 +686,23 @@ impl Builder<'_, '_> {
                 s.rot += (wall * 2.2 + key as f64).sin() as f32 * 6.0;
                 s.cy += (wall * 1.6 + key as f64).sin() as f32 * s.size * 0.06;
             }
+            // Drawn letter by letter, or as a whole by `Act::pose`.
+            Effect::Spill | Effect::Drip | Effect::Blow | Effect::Crack | Effect::Forget | Effect::Alone | Effect::Turn => {}
         }
         (color, gradient.map(Arc::new), glow)
+    }
+
+    /// What the word's own meaning does to it, whatever its style: what it acts out.
+    fn feel(&self, s: &mut WordSpec) -> Option<acts::Act> {
+        let act = self.act(s.text);
+        if let Some(act) = &act {
+            act.pose(s);
+        }
+        // What's being sung is always there to read.
+        if s.sing.is_none() {
+            s.color = s.color.mul_alpha(self.hushed(s.text));
+        }
+        act
     }
 
     /// Word transform: em space (baseline-left origin) → screen.
@@ -633,6 +723,7 @@ impl Builder<'_, '_> {
         }
         let shaped = self.fonts.shape(s.text, s.weight);
         let (adv, cap) = (shaped.advance, shaped.cap);
+        let act = self.feel(&mut s);
         let (mut color, mut gradient, mut glow) = self.effect(&mut s, adv, cap);
         if s.glow && glow.is_none() {
             glow = Some((color, s.size * 0.2));
@@ -765,7 +856,30 @@ impl Builder<'_, '_> {
             let c = fill_color.mul_alpha(0.22);
             self.push(Item::Text { shaped: shaped.clone(), ts: ts_m, color: c, extrude: None, shadow: None, gradient: None, glow: None, stroke: None });
         }
-        self.push(Item::Text { shaped: shaped.clone(), ts, color: fill_color, extrude, shadow, gradient, glow, stroke });
+        if let Some(act) = act.filter(acts::Act::parts) {
+            self.act_around(&act, &s, adv * s.size);
+            let letters = self.fonts.letters(s.text, s.weight);
+            let n = letters.glyphs.len();
+            for (i, g) in letters.glyphs.iter().enumerate() {
+                let Some(path) = g.path.clone() else { continue };
+                let (dx, dy) = (adv / 2.0 + g.cx, -cap / 2.0);
+                let gradient = gradient.as_ref().map(|k| Arc::new(Gradient { stops: k.stops.clone(), p0: (k.p0.0 - dx, k.p0.1 - dy), p1: (k.p1.0 - dx, k.p1.1 - dy), repeat: k.repeat }));
+                self.act_letter(&act, Item::Shape { path, ts: ts.pre_translate(dx, dy), color: fill_color, shadow, gradient, glow, stroke }, i, n, g.cx);
+            }
+        } else if self.ctx.beat.on && extrude.is_none() && glow.is_none() && stroke.is_none() && !s.mirror {
+            // Letter by letter, for each to be as near and as far as the music has it.
+            let letters = self.fonts.letters(s.text, s.weight);
+            let own = |g: &crate::lyricwall::text::Glyph| g.path.clone().map(|path| (path, adv / 2.0 + g.cx, -cap / 2.0));
+            for (path, dx, dy) in letters.glyphs.iter().filter_map(own).filter(|_| shadow.is_some()) {
+                self.push(Item::Shape { path, ts: ts.pre_translate(dx, dy), color: fill_color.with_alpha(0.0), shadow, gradient: None, glow: None, stroke: None });
+            }
+            for (path, dx, dy) in letters.glyphs.iter().filter_map(own) {
+                let gradient = gradient.as_ref().map(|k| Arc::new(Gradient { stops: k.stops.clone(), p0: (k.p0.0 - dx, k.p0.1 - dy), p1: (k.p1.0 - dx, k.p1.1 - dy), repeat: k.repeat }));
+                self.push(Item::Shape { path, ts: ts.pre_translate(dx, dy), color: fill_color, shadow: None, gradient, glow: None, stroke: None });
+            }
+        } else {
+            self.push(Item::Text { shaped: shaped.clone(), ts, color: fill_color, extrude, shadow, gradient, glow, stroke });
+        }
 
         if s.deco == Deco::Underline {
             let k = s.deco_k;
@@ -810,6 +924,10 @@ impl Builder<'_, '_> {
             return;
         }
         let letters = self.fonts.letters(s.text, s.weight);
+        let act = self.feel(&mut s).filter(acts::Act::parts);
+        if let Some(act) = &act {
+            self.act_around(act, &s, letters.advance * s.size);
+        }
         let (base_color, gradient, glow) = self.effect(&mut s, letters.advance, letters.cap);
         if s.clamp {
             let half = letters.advance * s.stretch / 2.0 * s.size;
@@ -869,14 +987,14 @@ impl Builder<'_, '_> {
                     repeat: g.repeat,
                 })
             });
-            let shadow = if glow.is_none() {
+            let shadow = if glow.is_none() && !s.flat {
                 self.shadow(s.size).map(|(sc, x, y)| (sc.mul_alpha(c.a * p.alpha), x, y))
             } else {
                 None
             };
             let stroke = s.outline.then(|| (c.with_alpha(base_color.a * p.alpha), s.size * 0.035));
             let fill = if s.outline && sung.is_some_and(|k| (i as f32) >= k) { c.with_alpha(0.0) } else { c.mul_alpha(p.alpha) };
-            self.push(Item::Shape {
+            let item = Item::Shape {
                 path,
                 ts,
                 color: fill,
@@ -884,11 +1002,17 @@ impl Builder<'_, '_> {
                 gradient: grad,
                 glow: glow.map(|(gc, w)| (gc.mul_alpha(p.alpha), w)),
                 stroke,
-            });
+            };
+            if let Some(act) = &act {
+                self.act_letter(act, item, i, n, g.cx);
+                continue;
+            }
+            self.push(item);
         }
     }
 
-    fn lines(&mut self, preset: &Preset, lines: &[Line], seed: u64, exit: f32) {
+    fn lines(&mut self, preset: &Preset, ly: &Lyrics, (first, idx): (usize, usize), seed: u64, exit: f32) {
+        let lines = &ly.lines[first..=idx];
         let Some(last) = lines.last() else { return };
         let ls = seed ^ (last.start * 1000.0) as u64;
         let saved = self.group;
@@ -899,6 +1023,11 @@ impl Builder<'_, '_> {
             Layout::Focus => self.focus(preset, last, ls, exit),
             Layout::Sticker => self.sticker(last, ls, exit),
             Layout::Marquee => self.marquee(last, ls, exit),
+            Layout::Morph => self.morph(preset, ly, idx, ls, exit),
+            Layout::Stars => self.stars(preset, ly, idx, exit),
+            Layout::Vinyl => self.vinyl(preset, ly, idx, exit),
+            Layout::Duet => self.duet(preset, ly, idx, exit),
+            Layout::Solo => self.solo(preset, last, exit),
         }
         self.group = saved;
     }

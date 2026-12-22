@@ -31,6 +31,27 @@ pub enum Effect {
     Whisper,
     /// Swaying back and forth.
     Sway,
+    // What follows is acted out letter by letter (`scene/acts.rs`).
+    /// The letters fall and pile up on the floor.
+    Spill,
+    /// Drops fall from the letters.
+    Drip,
+    /// Blown about in gusts.
+    Blow,
+    /// Breaks along a crack.
+    Crack,
+    /// Wiped out one letter at a time.
+    Forget,
+    /// Tiny, with nothing around.
+    Alone,
+    /// Turns around itself.
+    Turn,
+}
+
+impl Effect {
+    pub fn acts(self) -> bool {
+        matches!(self, Effect::Spill | Effect::Drip | Effect::Blow | Effect::Crack | Effect::Forget | Effect::Alone | Effect::Turn)
+    }
 }
 
 #[derive(Debug, Clone, Copy, Default)]
@@ -131,7 +152,24 @@ const EFFECTS: &[(Effect, &[&str])] = &[
     (Effect::Shake, &["deprem", "titre", "titriyor", "sars", "sarsıl", "patla", "bomba", "shake", "shaking", "earthquake", "boom", "bang", "explode", "crash"]),
     (Effect::Shout, &["bağır", "bağırıyorum", "çığlık", "haykır", "scream", "shout", "yell", "loud", "grita"]),
     (Effect::Whisper, &["fısılda", "fısıltı", "sessiz", "sessizce", "sus", "whisper", "quiet", "silent", "silence", "shh", "softly"]),
-    (Effect::Sway, &["rüzgar", "rüzgarda", "rüzgâr", "dans", "sallan", "uç", "uçuyor", "dalga", "wind", "dance", "dancing", "sway", "fly", "flying", "float", "wave"]),
+    (Effect::Sway, &["dans", "sallan", "uç", "uçuyor", "dalga", "dance", "dancing", "sway", "fly", "flying", "float", "wave"]),
+    (Effect::Spill, &["fall", "falling", "fell", "fallen", "drop", "dropped", "dropping", "collapse", "collapsed", "spill", "spilled"]),
+    (Effect::Drip, &["rain", "raining", "rainy", "raindrop", "raindrops", "tears", "teardrop", "teardrops", "cry", "cries", "crying", "cried", "weep", "weeping", "drip", "dripping", "lluvia"]),
+    (Effect::Blow, &["rüzgar", "rüzgarda", "rüzgâr", "fırtına", "esinti", "esti", "meltem", "poyraz", "wind", "windy", "storm", "stormy", "blow", "blowing", "blown", "hurricane", "breeze", "viento"]),
+    (Effect::Crack, &["kırık", "break", "breaking", "breaks", "broke", "broken", "shatter", "shattered", "shattering", "crack", "cracked", "cracks", "smash", "smashed"]),
+    (Effect::Forget, &["forget", "forgets", "forgetting", "forgot", "forgotten", "erase", "erased", "fade", "fades", "fading", "faded", "vanish", "vanished", "disappear", "disappeared", "olvidar"]),
+    (Effect::Alone, &["yalnız", "yapayalnız", "yalnızım", "yalnızız", "yalnızlık", "yalnızlığım", "ıssız", "kimsesiz", "alone", "lonely", "lonesome", "loneliness"]),
+    (Effect::Turn, &["dön", "turn", "turned", "turning", "spin", "spinning", "round", "around", "circles", "whirl", "rotate"]),
+];
+
+/// The beginnings of Turkish verbs, which take far more endings than can be listed.
+const VERBS: &[(Effect, &[&str])] = &[
+    (Effect::Spill, &["düştü", "düştün", "düşer", "düşüyo", "düşece", "düşmüş", "düşsem", "düşsen", "düşse", "döküldü", "dökülü", "döküle", "yıkıldı", "yıkılı", "devrildi", "devrili"]),
+    (Effect::Drip, &["yağmur", "gözyaş", "ağlıyo", "ağladı", "ağlar", "ağlam", "ağlat", "ağlas", "damla"]),
+    (Effect::Blow, &["savrul", "savur", "esiyo"]),
+    (Effect::Crack, &["kırıl", "kırdı", "kırıyo", "kırgın", "kırmış", "parçala", "paramparça"]),
+    (Effect::Forget, &["unut", "sildi", "siliyo", "silin", "kaybol"]),
+    (Effect::Turn, &["döner", "dönüyo", "döndü", "dönece", "dönüş", "dönsem", "dönsen", "dönmüş", "dönelim"]),
 ];
 
 /// Turkish case/possessive/plural endings that may follow a stem.
@@ -141,7 +179,8 @@ const SUFFIXES: &[&str] = &[
     "ım", "im", "um", "üm", "m", "n", "mız", "miz", "ken", "ca", "ce", "dır", "dir", "s", "es", "ed", "ing", "y",
 ];
 
-fn normalize(word: &str) -> String {
+/// `word` in lowercase, its letters and figures alone.
+pub fn normalize(word: &str) -> String {
     word.chars()
         .filter(|c| c.is_alphanumeric())
         .map(|c| match c {
@@ -175,6 +214,13 @@ pub fn analyze(word: &str) -> Fx {
     if let Some((e, _)) = EFFECTS.iter().find(|(_, words)| words.iter().any(|stem| matches(&w, stem))) {
         fx.effect = *e;
     }
+    if fx.effect == Effect::None && let Some((e, _)) = VERBS.iter().find(|(_, stems)| stems.iter().any(|stem| w.starts_with(stem))) {
+        fx.effect = *e;
+    }
+    // "Only" is no word for being alone, nor "under" one for gold.
+    if matches!(w.as_str(), "yalnızca" | "altında" | "altından") {
+        fx.effect = Effect::None;
+    }
     // "gümüş"/"silver" are both a color and a shine.
     if fx.effect == Effect::Silver {
         fx.color = None;
@@ -196,8 +242,31 @@ mod tests {
         assert_eq!(analyze("rengarenk").effect, Effect::Rainbow);
         assert_eq!(analyze("ateş").effect, Effect::Fire);
         assert_eq!(analyze("yanar").effect, Effect::Fire);
-        assert_eq!(analyze("rüzgarda").effect, Effect::Sway);
+        assert_eq!(analyze("rüzgarda").effect, Effect::Blow);
         assert_eq!(analyze("money").effect, Effect::Gold);
         assert!(analyze("table").is_none());
+    }
+
+    #[test]
+    fn words_that_act_out_what_they_say() {
+        for (words, effect) in [
+            (&["düştüm", "Düşüyorum,", "döküldü", "falling", "falls"][..], Effect::Spill),
+            (&["yağmurlar", "ağladım", "gözyaşlarım", "rain", "tears"], Effect::Drip),
+            (&["rüzgarda", "savruldum", "wind", "winds"], Effect::Blow),
+            (&["kırıldı", "kırık", "paramparça", "broken"], Effect::Crack),
+            (&["unuttum", "UNUT", "siliniyor", "forget", "fading"], Effect::Forget),
+            (&["yalnızım", "Yalnız", "alone"], Effect::Alone),
+            (&["dönüyor", "dön", "around", "spinning"], Effect::Turn),
+        ] {
+            for w in words {
+                assert_eq!(analyze(w).effect, effect, "{w}");
+            }
+            assert!(effect.acts());
+        }
+        // Words that only begin alike.
+        for w in ["düşünüyorum", "düşman", "dönem", "yalnızca", "altında", "window", "breakfast", "kırmızı", "silah", "train", "brown"] {
+            assert!(!analyze(w).effect.acts(), "{w}");
+        }
+        assert!(analyze("altında").is_none() && analyze("altın").effect == Effect::Gold);
     }
 }

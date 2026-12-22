@@ -45,8 +45,7 @@ pub fn watch(app: &Rc<App>, bars: &crate::bars::Bars) {
             // Mapping can change while the notch View is borrowed.
             glib::idle_add_local_once(move || {
                 let Some(app) = weak.upgrade() else { return };
-                let on = app.media.borrow().wings(App::now()) || app.call.borrow().is_some();
-                want(&app, on);
+                again(&app);
             });
         };
         if mapped { bars.connect_map(changed); } else { bars.connect_unmap(changed); }
@@ -61,9 +60,16 @@ fn visible() -> bool {
     })
 }
 
+/// Someone started or stopped looking.
+pub fn again(app: &Rc<App>) {
+    let on = app.media.borrow().wings(App::now()) || app.call.borrow().is_some();
+    want(app, on);
+}
+
+/// `on` while the notch has something to show. The Lyrics widget listens on its own.
 pub fn want(app: &Rc<App>, on: bool) {
     // The visualizer runs cava and redraws all the time: not while saving power.
-    if !on || kit::motion::reduced() || kit::effects::saving() || !visible() {
+    if kit::motion::reduced() || kit::effects::saving() || !(on && visible() || crate::lyricwidget::listens()) {
         if app.cava.borrow_mut().take().is_some() {
             app.spectrum.borrow_mut().clear();
         }
@@ -92,14 +98,18 @@ pub fn want(app: &Rc<App>, on: bool) {
             if app.cava.borrow().as_ref().is_none_or(|c| c.process != process) {
                 break;
             }
-            if kit::motion::reduced() || kit::effects::saving() || !visible() {
+            let seen = visible();
+            if kit::motion::reduced() || kit::effects::saving() || !(seen || crate::lyricwidget::listens()) {
                 want(&app, false);
                 app.redraw_wings();
                 break;
             }
             let bars: Vec<f64> = line.split(';').filter_map(|v| v.trim().parse::<f64>().ok()).map(|v| v / 1000.0).collect();
+            crate::lyricwidget::hear(&bars);
             *app.spectrum.borrow_mut() = bars;
-            app.redraw_wings();
+            if seen {
+                app.redraw_wings();
+            }
         }
         // cava exited on its own (bad config, audio server restart): forget it so the next
         // `want(true)` can start a fresh one instead of keeping a dead handle forever.

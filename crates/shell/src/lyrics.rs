@@ -180,7 +180,7 @@ fn sonora_pick(out: &str, title: &str, artist: &str, length: f64) -> Option<Foun
                     pieces.iter_mut().for_each(|p| p.text.push(' '));
                 }
                 let start = secs(l.get("start"))?;
-                Some(RawLine { time: start, end: end(l, start), text: text(l, "text").to_string(), pieces: (!pieces.is_empty()).then_some(pieces) })
+                Some(RawLine { time: start, end: end(l, start), text: text(l, "text").to_string(), pieces: (!pieces.is_empty()).then_some(pieces), other: text(l, "voice") == "Counter" })
             })
             .collect();
         let words = build(raw, (length > 0.0).then_some(length), HOLD);

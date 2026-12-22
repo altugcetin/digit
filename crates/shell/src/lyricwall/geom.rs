@@ -140,6 +140,8 @@ impl Stroke {
 pub struct Part {
     pub path: gsk::Path,
     pub pen: Option<Stroke>,
+    /// Only what's inside of this is there.
+    pub cut: Option<gsk::Path>,
 }
 
 #[derive(Clone, Debug)]
@@ -149,27 +151,97 @@ pub struct Path {
     pub parts: Vec<Part>,
     /// Where the origin is, in GSK's units.
     pub at: (f32, f32),
+    /// How many times as wide as its parts it's drawn.
+    pub wide: f32,
 }
 
 impl Path {
     /// The text of `layout`, its font [`UNIT`] big, with its baseline through the origin.
-    /// `weight` and the text tell it from others in the same families.
-    pub fn of_text(layout: &pango::Layout, weight: u16) -> Option<Self> {
+    /// `weight` and the text tell it from others in the same families. It's made `wide` times as wide.
+    pub fn of_text(layout: &pango::Layout, weight: u16, wide: f32) -> Option<Self> {
         let b = gsk::PathBuilder::new();
         b.add_layout(layout);
         let path = b.to_path();
         let at = (0.0, -(layout.baseline() as f32) / pango::SCALE as f32);
         let mut id = DefaultHasher::new();
-        (layout.text().as_str(), weight, layout.font_description().and_then(|f| f.family()).as_deref().unwrap_or_default()).hash(&mut id);
-        (!path.is_empty()).then(|| Self { id: id.finish(), parts: vec![Part { path, pen: None }], at })
+        (layout.text().as_str(), weight, wide.to_bits(), layout.font_description().and_then(|f| f.family()).as_deref().unwrap_or_default()).hash(&mut id);
+        (!path.is_empty()).then(|| Self { id: id.finish(), parts: vec![Part { path, pen: None, cut: None }], at, wide })
+    }
+
+    /// The middle of it, and half of how wide and high it is.
+    pub fn room(&self) -> Option<((f32, f32), (f32, f32))> {
+        let all = self.parts.iter().filter_map(|p| p.path.bounds()).reduce(|a, b| a.union(&b))?;
+        let half = (all.width() * self.wide / 2.0 / UNIT, all.height() / 2.0 / UNIT);
+        Some((((all.x() * self.wide + self.at.0) / UNIT + half.0, (all.y() + self.at.1) / UNIT + half.1), half))
     }
 
     /// The path a pen leaves along this one.
     pub fn stroke(&self, stroke: &Stroke, _scale: f32) -> Option<Self> {
         let mut id = DefaultHasher::new();
         (self.id, stroke.width.to_bits(), stroke.line_cap as u8, stroke.line_join as u8).hash(&mut id);
-        (stroke.width > 0.0).then(|| Self { id: id.finish(), parts: self.parts.iter().map(|p| Part { path: p.path.clone(), pen: Some(*stroke) }).collect(), at: self.at })
+        (stroke.width > 0.0).then(|| Self { id: id.finish(), parts: self.parts.iter().map(|p| Part { path: p.path.clone(), pen: Some(*stroke), cut: p.cut.clone() }).collect(), at: self.at, wide: self.wide })
     }
+
+    /// The part of it inside of the outline `around`.
+    pub fn cut(&self, around: &[(f32, f32)]) -> Self {
+        let (mut id, b) = (DefaultHasher::new(), gsk::PathBuilder::new());
+        self.id.hash(&mut id);
+        for (i, (x, y)) in around.iter().enumerate() {
+            (x.to_bits(), y.to_bits()).hash(&mut id);
+            let (x, y) = ((x * UNIT - self.at.0) / self.wide, y * UNIT - self.at.1);
+            if i == 0 { b.move_to(x, y) } else { b.line_to(x, y) }
+        }
+        b.close();
+        let cut = b.to_path();
+        Self { id: id.finish(), parts: self.parts.iter().map(|p| Part { cut: Some(cut.clone()), ..p.clone() }).collect(), at: self.at, wide: self.wide }
+    }
+
+    /// The corners and some of the points between them along its outlines, `every` so far apart,
+    /// each outline by itself.
+    pub fn points(&self, every: f32) -> Vec<Vec<(f32, f32)>> {
+        const FINE: f32 = 0.012;
+        let mut out: Vec<Vec<(f32, f32)>> = Vec::new();
+        for p in &self.parts {
+            let along = gsk::PathMeasure::new(&p.path);
+            let steps = (along.length() / UNIT / FINE).ceil() as usize;
+            let mut outlines: Vec<Vec<(f32, f32)>> = Vec::new();
+            for i in 0..steps {
+                let Some(at) = along.point(i as f32 * FINE * UNIT) else { continue };
+                let at = at.position(&p.path);
+                let at = ((at.x() * self.wide + self.at.0) / UNIT, (at.y() + self.at.1) / UNIT);
+                // It jumps from one outline to the next.
+                match outlines.last_mut() {
+                    Some(o) if o.last().is_some_and(|l: &(f32, f32)| (l.0 - at.0).hypot(l.1 - at.1) < FINE * 2.5) => o.push(at),
+                    _ => outlines.push(vec![at]),
+                }
+            }
+            out.extend(outlines.iter().filter(|o| o.len() > 5).map(|o| thinned(o, (every / FINE).max(2.0) as usize)));
+        }
+        out
+    }
+}
+
+/// The corners of a closed outline, and points between them, about `every` steps apart.
+fn thinned(o: &[(f32, f32)], every: usize) -> Vec<(f32, f32)> {
+    const REACH: usize = 3;
+    let n = o.len();
+    let bend = |i: usize| {
+        let (a, b, c) = (o[(i + n - REACH) % n], o[i], o[(i + REACH) % n]);
+        let (u, v) = ((b.0 - a.0, b.1 - a.1), (c.0 - b.0, c.1 - b.1));
+        (u.0 * v.1 - u.1 * v.0).atan2(u.0 * v.0 + u.1 * v.1).abs()
+    };
+    let bends: Vec<f32> = (0..n).map(bend).collect();
+    let mut kept: Vec<usize> = (0..n).filter(|&i| bends[i] > 0.7 && (1..=REACH).all(|d| bends[i] >= bends[(i + d) % n] && bends[i] > bends[(i + n - d) % n])).collect();
+    if kept.is_empty() {
+        kept.push(0);
+    }
+    let mut out = Vec::new();
+    for (k, &from) in kept.iter().enumerate() {
+        let to = kept.get(k + 1).copied().unwrap_or(kept[0] + n);
+        let parts = ((to - from) as f32 / every as f32).round().max(1.0) as usize;
+        out.extend((0..parts).map(|j| o[(from + (to - from) * j / parts) % n]));
+    }
+    out
 }
 
 #[derive(Default)]
@@ -243,9 +315,9 @@ impl PathBuilder {
         let mut parts = self.others;
         let path = self.own.to_path();
         if !path.is_empty() {
-            parts.push(Part { path, pen: None });
+            parts.push(Part { path, pen: None, cut: None });
         }
-        (!parts.is_empty()).then_some(Path { id: self.id.finish(), parts, at: (0.0, 0.0) })
+        (!parts.is_empty()).then_some(Path { id: self.id.finish(), parts, at: (0.0, 0.0), wide: 1.0 })
     }
 }
 

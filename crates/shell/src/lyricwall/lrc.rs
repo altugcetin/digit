@@ -1,5 +1,5 @@
 //! LRC parser with support for multiple timestamps per line, `[offset:]`
-//! and enhanced (A2) word timestamps `<mm:ss.xx>`.
+//! and enhanced (A2) word timestamps `<mm:ss.xx>`. In a duet, `v1:` and `v2:` tell the voices.
 
 use super::lyrics::{Lyrics, Piece, RawLine, build};
 
@@ -23,10 +23,14 @@ pub fn parse(src: &str, duration: Option<f64>, hold: f64) -> Option<Lyrics> {
         if times.is_empty() {
             continue;
         }
+        let mut other = false;
+        if let Some((voice, line)) = rest.split_once(':').filter(|(v, _)| matches!(*v, "v1" | "v2")) {
+            (other, rest) = (voice == "v2", line.trim_start());
+        }
         let pieces = parse_word_tags(rest);
         let text = strip_word_tags(rest);
         for t in times {
-            raw.push(RawLine { time: t, end: None, text: text.clone(), pieces: pieces.clone() });
+            raw.push(RawLine { time: t, end: None, text: text.clone(), pieces: pieces.clone(), other });
         }
     }
     if raw.is_empty() {
@@ -130,6 +134,14 @@ mod tests {
         assert_eq!(ly.lines.len(), 3);
         assert_eq!(ly.lines[0].words.len(), 2);
         assert!((ly.lines[2].start - 9.0).abs() < 1e-9);
+    }
+
+    #[test]
+    fn a_duets_voices_are_told_apart() {
+        let ly = parse("[00:01]v1: you say\n[00:03]v2:I say\n[00:05]v3: stays", None, 2.5).unwrap();
+        assert_eq!(ly.lines.iter().map(|l| l.other).collect::<Vec<_>>(), [false, true, false]);
+        assert_eq!((ly.lines[0].words[0].text.as_str(), ly.lines[1].words[0].text.as_str()), ("you", "I"));
+        assert_eq!(ly.lines[2].words[0].text, "v3:");
     }
 
     #[test]

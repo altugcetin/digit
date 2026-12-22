@@ -118,7 +118,7 @@ pub(crate) fn controlled(key: &str) -> Option<&'static str> {
 /// `still`: Compositor animations is off, which stops the compositor's animations on its own.
 fn controlled_in(key: &str, motion: bool, effects: bool, still: bool) -> Option<&'static str> {
     match key {
-        "smooth_scroll" | "smooth_caret" | "intro" | "compositor_motion" | "hypr_window_anim" | "hypr_workspace_anim" | "niri_motion" | "desktop_motion" | "lock_motion" if motion => Some("Off while Reduce motion is on"),
+        "smooth_scroll" | "smooth_caret" | "intro" | "compositor_motion" | "hypr_window_anim" | "hypr_workspace_anim" | "niri_motion" | "desktop_motion" | "desktop_lyrics_beat" | "lock_motion" if motion => Some("Off while Reduce motion is on"),
         key if motion && Part::ALL.iter().any(|p| p.key() == key) => Some("Off while Reduce motion is on"),
         "hypr_window_anim" | "hypr_workspace_anim" | "niri_motion" if still => Some("Off while Compositor animations is off"),
         "hypr_blur" | "hypr_shadow" | "menubar_look" if effects => Some("Off while Reduce effects is on"),
@@ -1451,6 +1451,7 @@ fn option_glyph(key: &str) -> &'static str {
         "desktop_system_gpu" => "developer_board",
         "desktop_system_temp" => "device_thermostat",
         "desktop_lyrics_online" => "travel_explore",
+        "desktop_lyrics_beat" => "graphic_eq",
         _ => "check_box",
     }
 }
@@ -1459,6 +1460,7 @@ fn option_glyph(key: &str) -> &'static str {
 fn option_note(key: &str) -> &'static str {
     match key {
         "desktop_lyrics_online" => "Sends the song's title and artist to lrclib.net when Sonora has no lyrics for it",
+        "desktop_lyrics_beat" => "Words sway, turn and ripple with the beat, and get a little heavier when it's loud",
         _ => "",
     }
 }
@@ -1507,6 +1509,7 @@ pub(crate) fn widget_sheet(id: &str, group: &gio::SimpleActionGroup) -> Option<(
         let mut rings = Vec::new();
         for &&(key, name, _) in &shows {
             let (row, end) = ui::row(Some(option_glyph(key)), name, option_note(key));
+            controlled_row(&row, key, option_note(key));
             let sw = switch_for(key);
             end.append(&sw);
             card.append(&row);
@@ -1816,7 +1819,7 @@ const WIDGETS: [DeskWidget; 7] = [
         name: "Lyrics",
         places: &[("top_left", "top_left"), ("top_right", "top_right"), ("center", "center"), ("bottom_left", "bottom_left"), ("bottom_right", "bottom_right")],
         draw: draw_lyrics,
-        options: &[("desktop_lyrics_online", "Look up online", true), ("desktop_lyrics_bg", "Background", false)],
+        options: &[("desktop_lyrics_online", "Look up online", true), ("desktop_lyrics_beat", "Move with the music", true), ("desktop_lyrics_bg", "Background", false)],
         ink: "lyrics",
     },
 ];
@@ -2795,7 +2798,7 @@ mod reduction_tests {
 
     #[test]
     fn each_child_is_controlled_only_by_its_own_master() {
-        for (key, motion) in [("smooth_scroll", true), ("smooth_caret", true), ("intro", true), ("compositor_motion", true), ("hypr_window_anim", true), ("hypr_workspace_anim", true), ("niri_motion", true), ("button_motion", true), ("dock_glide_motion", true), ("snap_motion", true), ("hypr_shadow", false), ("hypr_blur", false), ("menubar_look", false)] {
+        for (key, motion) in [("smooth_scroll", true), ("smooth_caret", true), ("intro", true), ("compositor_motion", true), ("hypr_window_anim", true), ("hypr_workspace_anim", true), ("niri_motion", true), ("desktop_lyrics_beat", true), ("button_motion", true), ("dock_glide_motion", true), ("snap_motion", true), ("hypr_shadow", false), ("hypr_blur", false), ("menubar_look", false)] {
             assert_eq!(controlled_in(key, false, false, false), None);
             assert_eq!(controlled_in(key, !motion, motion, false), None);
             assert_eq!(controlled_in(key, motion, !motion, false), Some(if motion { "Off while Reduce motion is on" } else { "Off while Reduce effects is on" }));

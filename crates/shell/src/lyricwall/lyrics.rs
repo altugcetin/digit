@@ -52,6 +52,8 @@ pub struct Line {
     /// When the line leaves the screen (next line start or the hold time).
     pub end: f64,
     pub words: Vec<Word>,
+    /// The song's other voice sings it.
+    pub other: bool,
 }
 
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -87,12 +89,14 @@ pub struct RawLine {
     pub text: String,
     /// Word/syllable timings (enhanced LRC, Apple Music), if known.
     pub pieces: Option<Vec<Piece>>,
+    /// The song's other voice sings it, where the source tells them apart.
+    pub other: bool,
 }
 
 impl RawLine {
     #[cfg(test)]
     pub fn new(time: f64, text: String) -> Self {
-        Self { time, end: None, text, pieces: None }
+        Self { time, end: None, text, pieces: None, other: false }
     }
 }
 
@@ -122,7 +126,7 @@ pub fn build(mut raw: Vec<RawLine>, duration: Option<f64>, hold: f64) -> Lyrics 
         if let Some(d) = duration {
             end = end.min(d.max(last_end));
         }
-        lines.push(Line { start: words[0].start, end, words });
+        lines.push(Line { start: words[0].start, end, words, other: r.other });
     }
     mark_repeats(&mut lines);
     Lyrics { lines }
@@ -292,6 +296,7 @@ mod tests {
             end: Some(3.0),
             text: "beautiful day".into(),
             pieces: Some(vec![p(1.0, 1.2, "beau"), p(1.2, 1.4, "ti"), p(1.4, 1.8, "ful "), p(2.0, 3.0, "day")]),
+            other: false,
         }];
         let ly = build(raw, None, 2.5);
         let w = &ly.lines[0].words;
