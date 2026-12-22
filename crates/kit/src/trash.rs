@@ -5,6 +5,16 @@ use std::path::PathBuf;
 use std::rc::Rc;
 use std::time::Duration;
 
+/// GIO stores the original Unix path as bytes, which need not be UTF-8.
+pub fn original_path(info: &gio::FileInfo) -> Option<PathBuf> {
+    use glib::translate::{ToGlibPtr, from_glib_none};
+    // SAFETY: the getter borrows a nullable NUL-terminated string from the live
+    // FileInfo. Copy it directly into a PathBuf before that borrow ends.
+    unsafe {
+        from_glib_none(gio::ffi::g_file_info_get_attribute_byte_string(info.to_glib_none().0, c"trash::orig-path".as_ptr()))
+    }
+}
+
 /// Blocking query; call from a worker.
 pub fn is_full() -> bool {
     gio::File::for_uri("trash:///").query_info("trash::item-count", gio::FileQueryInfoFlags::NONE, gio::Cancellable::NONE)
@@ -70,4 +80,19 @@ pub fn empty() {
 pub fn open() {
     let argv: [&std::ffi::OsStr; 2] = ["digit-files".as_ref(), "trash:///".as_ref()];
     if let Err(e) = gio::Subprocess::newv(&argv, gio::SubprocessFlags::NONE) { eprintln!("digit: open Trash: {e}"); }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn original_path_preserves_non_utf8_bytes() {
+        let info = gio::FileInfo::new();
+        assert_eq!(original_path(&info), None);
+        info.set_attribute("trash::orig-path", c"/tmp/old\xff.zip");
+        let path = original_path(&info).unwrap();
+        assert_eq!(path.as_os_str().as_encoded_bytes(), b"/tmp/old\xff.zip");
+        assert_eq!(gio::File::for_path(&path).path(), Some(path));
+    }
 }

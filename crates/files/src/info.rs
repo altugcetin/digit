@@ -146,8 +146,8 @@ impl Info {
                 }
             }
         }
-        if let Some(orig) = info.attribute_byte_string("trash::orig-path") {
-            line(&self.body, "Was in", &orig);
+        if let Some(orig) = kit::trash::original_path(info) {
+            line(&self.body, "Was in", &orig.to_string_lossy());
         }
         if let Some(app) = (!is_dir(info)).then(|| gio::AppInfo::default_for_type(&ct, false)).flatten() {
             line(&self.body, "Opens with", &app.display_name());

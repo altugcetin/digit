@@ -101,7 +101,7 @@ pub(super) fn restore_from_trash(original: &Path) -> Result<PathBuf, String> {
         .map_err(|e| e.to_string())?;
     let mut found: Option<(String, gio::File)> = None;
     while let Some(info) = list.next_file(gio::Cancellable::NONE).map_err(|e| e.to_string())? {
-        if info.attribute_byte_string("trash::orig-path").is_some_and(|p| Path::new(p.as_str()) == original) {
+        if kit::trash::original_path(&info).as_deref() == Some(original) {
             let when = info.attribute_string("trash::deletion-date").map(|d| d.to_string()).unwrap_or_default();
             if found.as_ref().is_none_or(|(newest, _)| when >= *newest) {
                 found = Some((when, trash.child(info.name())));

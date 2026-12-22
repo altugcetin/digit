@@ -729,8 +729,8 @@ pub fn restore(infos: Vec<gio::FileInfo>) {
         .iter()
         .filter_map(|i| {
             let src = file_of(i)?;
-            let orig = i.attribute_byte_string("trash::orig-path")?;
-            Some((src, gio::File::for_path(orig.as_str())))
+            let orig = kit::trash::original_path(i)?;
+            Some((src, gio::File::for_path(orig)))
         })
         .collect();
     if !pairs.is_empty() {
@@ -846,11 +846,10 @@ pub fn undo() {
             if let Ok(e) = trash.enumerate_children("standard::name,trash::orig-path,trash::deletion-date", gio::FileQueryInfoFlags::NONE, None::<&gio::Cancellable>) {
                 let mut found: Vec<(gio::FileInfo, PathBuf)> = Vec::new();
                 while let Ok(Some(c)) = e.next_file(None::<&gio::Cancellable>) {
-                    if let Some(orig) = c.attribute_byte_string("trash::orig-path") {
-                        let orig = PathBuf::from(orig.as_str());
-                        if paths.contains(&orig) {
-                            found.push((c, orig));
-                        }
+                    if let Some(orig) = kit::trash::original_path(&c)
+                        && paths.contains(&orig)
+                    {
+                        found.push((c, orig));
                     }
                 }
                 found.sort_by_key(|(c, _)| std::cmp::Reverse(c.deletion_date().map(|d| d.to_unix()).unwrap_or(0)));
