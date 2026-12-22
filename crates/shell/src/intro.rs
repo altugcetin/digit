@@ -9,8 +9,8 @@ use std::rc::Rc;
 mod scene;
 pub use scene::Rest;
 
-/// Covers every screen when the shell starts: the wordmark writes itself, then the backdrop closes
-/// onto the notch.
+/// Covers every screen when the shell starts: a dot becomes the wordmark, then the backdrop
+/// closes onto the notch.
 pub fn play(app: &Rc<App>) {
     if !kit::motion::enabled(app.cfg.intro) {
         return;
