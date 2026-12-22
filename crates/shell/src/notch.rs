@@ -55,6 +55,16 @@ const ORANGE: Rgb = Rgb::new(1.0, 0.62, 0.04);
 const PURPLE: Rgb = Rgb::new(0.75, 0.35, 0.95);
 const ACTION_BLUE: Rgb = Rgb::new(0.04, 0.52, 1.0);
 
+/// Wayland reports the actual surface scale in 120ths. Pad only the transparent
+/// bottom edge, leaving the visible header, exclusive zone and drop target alone.
+/// A short output ends the surface at the screen edge instead.
+fn surface_height(header: f64, scale: f64, available: i32) -> i32 {
+    let ticks = (scale * 120.0).round() as i64;
+    let min = (header + ROOM).ceil() as i32;
+    let aligned = (min..min + 120).find(|&h| (h as i64 * ticks) % 120 == 0).unwrap_or(min);
+    if available > 0 { aligned.min(available) } else { aligned }
+}
+
 fn phone_rows(call: bool, notes: usize) -> impl Iterator<Item = (usize, usize)> {
     (usize::from(call)..NOTES).zip(0..notes)
 }
@@ -296,9 +306,10 @@ impl Notch {
         window.add_css_class("digit");
         let bar = wide || app.menubar();
         let span = if bar { monitor.geometry().width().max(WIDTH as i32) } else { WIDTH as i32 };
-        window.set_default_size(span, (header + ROOM) as i32);
+        let h = surface_height(header, monitor.scale(), monitor.geometry().height());
+        window.set_default_size(span, h);
         let canvas = Canvas::default();
-        canvas.set_size_request(WIDTH as i32, (header + ROOM) as i32);
+        canvas.set_size_request(WIDTH as i32, h);
         let bars = crate::bars::Bars::default();
         bars.set_visible(false);
         let layer = gtk::Overlay::new();
@@ -307,7 +318,7 @@ impl Notch {
         let strip = Some(crate::strip::Strip::new(app, header, WIDTH));
         let panes = match &strip {
             Some(st) => {
-                st.set_size_request(span, (header + ROOM) as i32);
+                st.set_size_request(span, h);
                 st.set_hexpand(true);
                 layer.set_halign(gtk::Align::Center);
                 layer.set_valign(gtk::Align::Start);
@@ -775,9 +786,16 @@ impl Notch {
             st.add_controller(scroll);
         }
         let weak = Rc::downgrade(&self.0);
-        self.0.borrow().window.connect_realize(move |_| {
+        self.0.borrow().window.connect_realize(move |window| {
             if let Some(v) = weak.upgrade() {
                 Notch(v).kick();
+            }
+            // The monitor may initially report an integer scale. Use the
+            // compositor's preferred fractional scale once the surface has it.
+            if let Some(surface) = window.surface() {
+                Self::align_height_later(weak.clone());
+                let weak = weak.clone();
+                surface.connect_scale_notify(move |_| Self::align_height_later(weak.clone()));
             }
         });
         let weak = Rc::downgrade(&self.0);
@@ -789,6 +807,21 @@ impl Notch {
                 blur.detach(effect);
             }
             v.frost.clear();
+        });
+    }
+
+    fn align_height_later(weak: Weak<RefCell<View>>) {
+        glib::idle_add_local_once(move || {
+            let Some(view) = weak.upgrade() else { return };
+            {
+                let mut v = view.borrow_mut();
+                if v.canvas.height_request() == v.surface_height() {
+                    return;
+                }
+                let wide = v.grown;
+                v.grow(wide);
+            }
+            Notch(view).kick();
         });
     }
 
@@ -873,7 +906,7 @@ impl Notch {
             let now = App::now();
             v.window.set_exclusive_zone(reserve);
             let bar = wide || app.menubar();
-            if bar && !v.grown {
+            if bar && (!v.grown || v.canvas.height_request() != v.surface_height()) {
                 v.grow(true);
             }
             v.menu.go(if app.menubar() { 1.0 } else { 0.0 }, now, MORPH_MS, MORPH);
@@ -1510,6 +1543,11 @@ impl View {
         (1.0 - self.over_in.value(now).clamp(0.0, 1.0)) * tall.ceil()
     }
 
+    fn surface_height(&self) -> i32 {
+        let scale = self.window.surface().map_or_else(|| self.monitor.scale(), |s| s.scale());
+        surface_height(self.header(), scale, self.monitor.geometry().height())
+    }
+
     fn over_surface(&self) -> (gtk::Window, Canvas) {
         let window = gtk::Window::new();
         window.init_layer_shell();
@@ -1521,7 +1559,7 @@ impl View {
         window.set_keyboard_mode(KeyboardMode::None);
         window.set_monitor(Some(&self.monitor));
         window.add_css_class("digit");
-        let h = (self.header() + ROOM) as i32;
+        let h = self.surface_height();
         window.set_default_size(WIDTH as i32, h);
         let canvas = Canvas::default();
         canvas.set_size_request(WIDTH as i32, h);
@@ -1543,7 +1581,12 @@ impl View {
     fn grow(&mut self, wide: bool) {
         self.grown = wide;
         let span = if wide { self.monitor.geometry().width().max(WIDTH as i32) } else { WIDTH as i32 };
-        let h = (self.header() + ROOM) as i32;
+        let h = self.surface_height();
+        self.canvas.set_size_request(WIDTH as i32, h);
+        if let Some((window, canvas)) = &self.over {
+            window.set_default_size(WIDTH as i32, h);
+            canvas.set_size_request(WIDTH as i32, h);
+        }
         if let Some(st) = &self.strip {
             st.set_size_request(span, h);
         }
@@ -1856,6 +1899,29 @@ fn legible(tint: Rgb, pal: &kit::palette::Palette) -> Rgb {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn transparent_edge_lands_on_whole_pixels_at_fractional_scales() {
+        assert_eq!(surface_height(34.0, 1.25, 864), 456);
+        assert_eq!(surface_height(34.0, 5.0 / 3.0, 648), 456);
+        assert_eq!(surface_height(34.0, 1.0, 1080), 454);
+        for header in 26..=64 {
+            for ticks in 30..=480 {
+                let h = surface_height(header as f64, ticks as f64 / 120.0, 1080);
+                let min = header + ROOM as i32;
+                assert!(h >= min);
+                assert_eq!(h * ticks % 120, 0, "{header} at {ticks}/120");
+                assert!((min..h).all(|smaller| smaller * ticks % 120 != 0));
+            }
+        }
+    }
+
+    #[test]
+    fn transparent_padding_stops_at_the_bottom_of_short_outputs() {
+        assert_eq!(surface_height(34.0, 2.5, 432), 432);
+        assert_eq!(surface_height(34.0, 1.25, 455), 455);
+        assert_eq!(surface_height(34.0, 1.25, 0), 456);
+    }
 
     #[test]
     fn phone_call_reserves_first_row() {
