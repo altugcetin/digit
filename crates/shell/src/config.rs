@@ -111,6 +111,7 @@ pub struct Config {
     pub desktop_weather: String,
     pub desktop_system: String,
     pub desktop_screentime: String,
+    pub desktop_lyrics: String,
     /// Widget places on screens other than the main one (see `kit::deskwidget`).
     pub desktop_screens: toml::Table,
     /// What each desktop widget shows: the clock's date and weather, the batteries' levels and
@@ -143,6 +144,9 @@ pub struct Config {
     pub desktop_system_gpu: bool,
     pub desktop_system_temp: bool,
     pub desktop_screentime_bg: bool,
+    pub desktop_lyrics_bg: bool,
+    /// Looks lyrics up on lrclib.net when this computer has none for a song. On unless turned off.
+    pub desktop_lyrics_online: bool,
     /// Each widget's color (see `kit::deskwidget`): "auto", "white", "black" or "accent".
     pub desktop_clock_ink: String,
     pub desktop_battery_ink: String,
@@ -150,6 +154,7 @@ pub struct Config {
     pub desktop_weather_ink: String,
     pub desktop_system_ink: String,
     pub desktop_screentime_ink: String,
+    pub desktop_lyrics_ink: String,
     /// Each widget's size against as designed, by widget (see `kit::deskwidget::SIZES`).
     pub desktop_sizes: toml::Table,
     /// Each widget's font family and card tone, by widget (see `kit::deskwidget`).
@@ -269,6 +274,7 @@ impl Default for Config {
             desktop_weather: "off".into(),
             desktop_system: "off".into(),
             desktop_screentime: "off".into(),
+            desktop_lyrics: "off".into(),
             desktop_screens: toml::Table::new(),
             desktop_clock_date: true,
             desktop_clock_weather: true,
@@ -290,12 +296,15 @@ impl Default for Config {
             desktop_system_gpu: true,
             desktop_system_temp: true,
             desktop_screentime_bg: false,
+            desktop_lyrics_bg: false,
+            desktop_lyrics_online: true,
             desktop_clock_ink: "auto".into(),
             desktop_battery_ink: "auto".into(),
             desktop_media_ink: "auto".into(),
             desktop_weather_ink: "auto".into(),
             desktop_system_ink: "auto".into(),
             desktop_screentime_ink: "auto".into(),
+            desktop_lyrics_ink: "auto".into(),
             desktop_sizes: toml::Table::new(),
             desktop_fonts: toml::Table::new(),
             desktop_cards: toml::Table::new(),
@@ -372,6 +381,7 @@ pub struct Prefs {
     pub desktop_weather: String,
     pub desktop_system: String,
     pub desktop_screentime: String,
+    pub desktop_lyrics: String,
     pub desktop_screens: toml::Table,
     /// What each desktop widget shows: the clock's date and weather, the batteries' levels and
     /// the media controls; and whether each sits on a card of its own.
@@ -403,12 +413,16 @@ pub struct Prefs {
     pub desktop_system_gpu: bool,
     pub desktop_system_temp: bool,
     pub desktop_screentime_bg: bool,
+    pub desktop_lyrics_bg: bool,
+    /// Looks lyrics up on lrclib.net when this computer has none for a song. On unless turned off.
+    pub desktop_lyrics_online: bool,
     pub desktop_clock_ink: String,
     pub desktop_battery_ink: String,
     pub desktop_media_ink: String,
     pub desktop_weather_ink: String,
     pub desktop_system_ink: String,
     pub desktop_screentime_ink: String,
+    pub desktop_lyrics_ink: String,
     pub desktop_sizes: toml::Table,
     pub desktop_fonts: toml::Table,
     pub desktop_cards: toml::Table,
@@ -506,6 +520,7 @@ impl From<&Config> for Prefs {
             desktop_weather: c.desktop_weather.clone(),
             desktop_system: c.desktop_system.clone(),
             desktop_screentime: c.desktop_screentime.clone(),
+            desktop_lyrics: c.desktop_lyrics.clone(),
             desktop_screens: c.desktop_screens.clone(),
             desktop_clock_date: c.desktop_clock_date,
             desktop_clock_weather: c.desktop_clock_weather,
@@ -527,12 +542,15 @@ impl From<&Config> for Prefs {
             desktop_system_gpu: c.desktop_system_gpu,
             desktop_system_temp: c.desktop_system_temp,
             desktop_screentime_bg: c.desktop_screentime_bg,
+            desktop_lyrics_bg: c.desktop_lyrics_bg,
+            desktop_lyrics_online: c.desktop_lyrics_online,
             desktop_clock_ink: c.desktop_clock_ink.clone(),
             desktop_battery_ink: c.desktop_battery_ink.clone(),
             desktop_media_ink: c.desktop_media_ink.clone(),
             desktop_weather_ink: c.desktop_weather_ink.clone(),
             desktop_system_ink: c.desktop_system_ink.clone(),
             desktop_screentime_ink: c.desktop_screentime_ink.clone(),
+            desktop_lyrics_ink: c.desktop_lyrics_ink.clone(),
             desktop_sizes: c.desktop_sizes.clone(),
             desktop_fonts: c.desktop_fonts.clone(),
             desktop_cards: c.desktop_cards.clone(),
@@ -569,8 +587,8 @@ impl Prefs {
     }
 
     /// Where each desktop widget sits on the screen `output` (see `kit::deskwidget::places`).
-    pub fn places_on(&self, output: &str, primary: bool) -> [String; 6] {
-        let main = [&self.desktop_widget, &self.desktop_battery, &self.desktop_media, &self.desktop_weather, &self.desktop_system, &self.desktop_screentime].map(|p| p.clone());
+    pub fn places_on(&self, output: &str, primary: bool) -> [String; 7] {
+        let main = [&self.desktop_widget, &self.desktop_battery, &self.desktop_media, &self.desktop_weather, &self.desktop_system, &self.desktop_screentime, &self.desktop_lyrics].map(|p| p.clone());
         kit::deskwidget::places_from(&main, &self.desktop_screens, output, primary)
     }
 

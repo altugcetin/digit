@@ -1450,7 +1450,16 @@ fn option_glyph(key: &str) -> &'static str {
         "desktop_system_memory" => "memory_alt",
         "desktop_system_gpu" => "developer_board",
         "desktop_system_temp" => "device_thermostat",
+        "desktop_lyrics_online" => "travel_explore",
         _ => "check_box",
+    }
+}
+
+/// What a widget option's row says under its name, for one whose name doesn't say it all.
+fn option_note(key: &str) -> &'static str {
+    match key {
+        "desktop_lyrics_online" => "Sends the song's title and artist to lrclib.net when Sonora has no lyrics for it",
+        _ => "",
     }
 }
 
@@ -1497,7 +1506,7 @@ pub(crate) fn widget_sheet(id: &str, group: &gio::SimpleActionGroup) -> Option<(
         let card = ui::card();
         let mut rings = Vec::new();
         for &&(key, name, _) in &shows {
-            let (row, end) = ui::row(Some(option_glyph(key)), name, "");
+            let (row, end) = ui::row(Some(option_glyph(key)), name, option_note(key));
             let sw = switch_for(key);
             end.append(&sw);
             card.append(&row);
@@ -1746,10 +1755,11 @@ fn font_picker(widget: &'static str, current: &str) -> gtk::DropDown {
 type Rect = (f64, f64, f64, f64);
 
 /// The places on the wallpaper a widget can take, as fractions of the screen.
-const SPOTS: [(&str, &str, Rect); 5] = [
+const SPOTS: [(&str, &str, Rect); 6] = [
     ("top_left", "Top left", (0.04, 0.13, 0.29, 0.22)),
     ("top_center", "Top center", (0.355, 0.20, 0.29, 0.22)),
     ("top_right", "Top right", (0.67, 0.13, 0.29, 0.22)),
+    ("center", "Center", (0.28, 0.46, 0.44, 0.19)),
     ("bottom_left", "Bottom left", (0.04, 0.69, 0.29, 0.22)),
     ("bottom_right", "Bottom right", (0.67, 0.69, 0.29, 0.22)),
 ];
@@ -1772,7 +1782,7 @@ struct DeskWidget {
 /// The four corners, each stored under its own name.
 const CORNERS_ONLY: &[(&str, &str)] = &[("top_left", "top_left"), ("top_right", "top_right"), ("bottom_left", "bottom_left"), ("bottom_right", "bottom_right")];
 
-const WIDGETS: [DeskWidget; 6] = [
+const WIDGETS: [DeskWidget; 7] = [
     DeskWidget {
         id: "clock",
         name: "Clock",
@@ -1800,6 +1810,15 @@ const WIDGETS: [DeskWidget; 6] = [
     DeskWidget { id: "weather", name: "Weather", places: CORNERS_ONLY, draw: draw_weather, options: &[("desktop_weather_bg", "Background", false)], ink: "weather" },
     DeskWidget { id: "system", name: "System", places: CORNERS_ONLY, draw: draw_system, options: &[("desktop_system_cpu", "CPU", true), ("desktop_system_memory", "Memory", true), ("desktop_system_gpu", "GPU", true), ("desktop_system_temp", "Temperature", true), ("desktop_system_bg", "Background", false)], ink: "system" },
     DeskWidget { id: "screentime", name: "Screen Time", places: CORNERS_ONLY, draw: draw_screentime, options: &[("desktop_screentime_bg", "Background", false)], ink: "screentime" },
+    // Large in the middle of the screen, compact in a corner.
+    DeskWidget {
+        id: "lyrics",
+        name: "Lyrics",
+        places: &[("top_left", "top_left"), ("top_right", "top_right"), ("center", "center"), ("bottom_left", "bottom_left"), ("bottom_right", "bottom_right")],
+        draw: draw_lyrics,
+        options: &[("desktop_lyrics_online", "Look up online", true), ("desktop_lyrics_bg", "Background", false)],
+        ink: "lyrics",
+    },
 ];
 
 /// Whether each widget sits on a card, from its "_bg" option.
@@ -1809,7 +1828,7 @@ fn cards(t: &toml::Table) -> Vec<bool> {
 
 /// Each widget's place as stored ("left", "top_right", "off"…) turned into its spot, or None
 /// when it's off; `places` in `kit::deskwidget::WIDGETS` order.
-fn placed(places: &[String; 6]) -> Vec<Option<&'static str>> {
+fn placed(places: &[String; 7]) -> Vec<Option<&'static str>> {
     WIDGETS.iter().map(|w| {
         let i = kit::deskwidget::WIDGETS.iter().position(|n| *n == w.ink).unwrap_or(0);
         w.places.iter().find(|(_, v)| *v == places[i]).map(|(spot, _)| *spot)
@@ -1822,18 +1841,18 @@ fn sizes(t: &toml::Table) -> Vec<f64> {
 }
 
 /// Where a widget `k` times as big as designed sits on a box `w` by `h`, in the spot `id` at `r`:
-/// grown away from the corner it keeps to, as on the desktop; at the top centre, both ways.
+/// grown away from the corner it keeps to, as on the desktop; at the top centre, both ways, and in the middle of the screen, every way.
 fn sized_rect(id: &str, r: Rect, k: f64, w: f64, h: f64) -> Rect {
     let (x, y, rw, rh) = (r.0 * w, r.1 * h, r.2 * w, r.3 * h);
     let (nw, nh) = (rw * k, rh * k);
     let nx = if id.ends_with("right") { x + rw - nw } else if id.ends_with("center") { x + (rw - nw) / 2.0 } else { x };
-    (nx, if id.starts_with("bottom") { y + rh - nh } else { y }, nw, nh)
+    (nx, if id.starts_with("bottom") { y + rh - nh } else if id == "center" { y + (rh - nh) / 2.0 } else { y }, nw, nh)
 }
 
 /// The point a widget in the spot `id` grows from, and its corner that resizes it, away from it.
 fn grip(id: &str, (x, y, rw, rh): Rect) -> ((f64, f64), (f64, f64)) {
     let (right, bottom) = (id.ends_with("right"), id.starts_with("bottom"));
-    let from = (if right { x + rw } else if id.ends_with("center") { x + rw / 2.0 } else { x }, if bottom { y + rh } else { y });
+    let from = (if right { x + rw } else if id.ends_with("center") { x + rw / 2.0 } else { x }, if bottom { y + rh } else if id == "center" { y + rh / 2.0 } else { y });
     (from, (if right { x } else { x + rw }, if bottom { y } else { y + rh }))
 }
 
@@ -1870,7 +1889,7 @@ struct Pull {
 /// same everywhere, so those actions are shared by every map.
 pub(crate) struct DeskWidgets {
     primary: String,
-    places: Rc<std::cell::RefCell<std::collections::BTreeMap<String, [String; 6]>>>,
+    places: Rc<std::cell::RefCell<std::collections::BTreeMap<String, [String; 7]>>>,
     backed: Rc<std::cell::RefCell<Vec<bool>>>,
     /// Each widget's size, the same on every screen.
     sized: Rc<std::cell::RefCell<Vec<f64>>>,
@@ -2266,6 +2285,15 @@ fn draw_system(cr: &gtk::cairo::Context, (x, y, rw, rh): Rect, alpha: f64) {
         let _ = cr.stroke();
         blob(cr, cx - rh * 0.09, y + rh * 0.78, rh * 0.18, rh * 0.06, 0.7 * alpha);
     }
+}
+
+fn draw_lyrics(cr: &gtk::cairo::Context, (x, y, rw, rh): Rect, alpha: f64) {
+    // The line before, the one being sung, partly lit, and the one after.
+    let line = |w: f64, at: f64, h: f64, a: f64| blob(cr, x + rw * (1.0 - w) / 2.0, y + rh * at, rw * w, rh * h, a * alpha);
+    line(0.42, 0.14, 0.08, 0.4);
+    line(0.8, 0.41, 0.17, 0.4);
+    blob(cr, x + rw * 0.1, y + rh * 0.41, rw * 0.5, rh * 0.17, 0.95 * alpha);
+    line(0.5, 0.77, 0.08, 0.4);
 }
 
 /// The small screen: the wallpaper, the notch, every widget in its spot at its size and the
@@ -2743,6 +2771,8 @@ mod reduction_tests {
         let centre = sized_rect("top_center", spot("top_center"), 1.4, w, h);
         let base = sized_rect("top_center", spot("top_center"), 1.0, w, h);
         assert!((centre.0 + centre.2 / 2.0 - (base.0 + base.2 / 2.0)).abs() < 1e-9 && centre.1 == base.1, "the centre stays, the top too");
+        let (one_c, big_c) = (sized_rect("center", spot("center"), 1.0, w, h), sized_rect("center", spot("center"), 1.4, w, h));
+        assert!((big_c.0 + big_c.2 / 2.0 - (one_c.0 + one_c.2 / 2.0)).abs() < 1e-9 && (big_c.1 + big_c.3 / 2.0 - (one_c.1 + one_c.3 / 2.0)).abs() < 1e-9, "in the middle it grows every way");
         // The corner is the one away from where it grows from.
         let ((fx, fy), (cx, cy)) = grip("top_right", one);
         assert_eq!((fx, fy, cx, cy), (one.0 + one.2, one.1, one.0, one.1 + one.3));

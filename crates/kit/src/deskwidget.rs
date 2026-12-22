@@ -17,7 +17,7 @@
 //! [`FONTS`] table by widget, or the shell's own when it has none.
 
 /// The widgets, by the name their settings go under, in the order places are given in.
-pub const WIDGETS: [&str; 6] = ["clock", "battery", "media", "weather", "system", "screentime"];
+pub const WIDGETS: [&str; 7] = ["clock", "battery", "media", "weather", "system", "screentime", "lyrics"];
 
 /// The table of the places on screens other than the main one.
 pub const SCREENS: &str = "desktop_screens";
@@ -30,13 +30,14 @@ pub fn place_key(widget: &str) -> &'static str {
         "media" => "desktop_media",
         "weather" => "desktop_weather",
         "system" => "desktop_system",
+        "lyrics" => "desktop_lyrics",
         _ => "desktop_screentime",
     }
 }
 
 /// Where each widget sits on the screen `output` ("off" where it doesn't), in [`WIDGETS`] order,
 /// from the main screen's places `main` and the [`SCREENS`] table `screens`.
-pub fn places_from(main: &[String; 6], screens: &toml::Table, output: &str, primary: bool) -> [String; 6] {
+pub fn places_from(main: &[String; 7], screens: &toml::Table, output: &str, primary: bool) -> [String; 7] {
     if primary {
         return main.clone();
     }
@@ -47,25 +48,25 @@ pub fn places_from(main: &[String; 6], screens: &toml::Table, output: &str, prim
 }
 
 /// [`places_from`], read from the preferences.
-pub fn places(prefs: &toml::Table, output: &str, primary: bool) -> [String; 6] {
+pub fn places(prefs: &toml::Table, output: &str, primary: bool) -> [String; 7] {
     let main = WIDGETS.map(|w| crate::prefs::text(prefs, place_key(w), "off"));
     let screens = prefs.get(SCREENS).and_then(toml::Value::as_table).cloned().unwrap_or_default();
     places_from(&main, &screens, output, primary)
 }
 
 /// The value of [`SCREENS`] once the screen `output` has `places`, the other screens kept.
-pub fn with_screen(prefs: &toml::Table, output: &str, places: &[String; 6]) -> toml::Value {
+pub fn with_screen(prefs: &toml::Table, output: &str, places: &[String; 7]) -> toml::Value {
     let mut all = prefs.get(SCREENS).and_then(toml::Value::as_table).cloned().unwrap_or_default();
     all.insert(output.to_string(), screen_value(places));
     toml::Value::Table(all)
 }
 
-fn screen_value(places: &[String; 6]) -> toml::Value {
+fn screen_value(places: &[String; 7]) -> toml::Value {
     toml::Value::Table(WIDGETS.iter().zip(places).map(|(w, p)| (w.to_string(), toml::Value::String(p.clone()))).collect())
 }
 
 /// Gives the screen `output` places of its own, the other screens kept.
-pub fn save_screen(output: &str, places: &[String; 6]) -> Result<(), String> {
+pub fn save_screen(output: &str, places: &[String; 7]) -> Result<(), String> {
     crate::prefs::update_table(SCREENS, |all| {
         all.insert(output.to_string(), screen_value(places));
     })

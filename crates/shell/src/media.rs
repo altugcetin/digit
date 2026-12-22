@@ -91,6 +91,7 @@ struct Track {
     status: String,
     title: String,
     artist: String,
+    album: String,
     art: String,
     url: String,
     trackid: Option<OwnedObjectPath>,
@@ -410,6 +411,8 @@ impl Players {
             m.playing = playing;
             m.title = track.title.clone();
             m.artist = track.artist.clone();
+            m.album = track.album.clone();
+            m.url = track.url.clone();
             m.length = track.length;
             m.position = position;
             m.position_at = position_at;
@@ -652,8 +655,18 @@ impl Players {
                 m.position_at = now;
                 m.counted = counted || m.length > 0.0;
             }
+            crate::lyrics::moved(seconds, now);
             app.redraw();
         }
+    }
+
+    /// Where the shown player says it is now, asked for anew.
+    pub async fn position(&self) -> Option<f64> {
+        let proxy = {
+            let inner = self.0.borrow();
+            inner.entries.get(inner.active.as_ref()?)?.fresh.clone()
+        };
+        proxy.position().await.ok().map(|us| us as f64 / 1e6)
     }
 
     fn sample_position_of(&self, name: &str) {
@@ -834,6 +847,7 @@ async fn read(proxy: &PlayerProxy<'static>) -> Track {
         status,
         title: text("xesam:title"),
         artist,
+        album: text("xesam:album"),
         art: text("mpris:artUrl"),
         url: text("xesam:url"),
         trackid,

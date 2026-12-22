@@ -1108,7 +1108,7 @@ impl Desktop {
         let mut ordered: Vec<_> = self.items.iter().map(|i| &i.data).collect();
         ordered.sort_by_cached_key(|data| (data.label.to_lowercase(), data.name.clone()));
         let names: Vec<_> = ordered.into_iter().map(|data| data.name.clone()).collect();
-        self.grid.reserved = [None; 6];
+        self.grid.reserved = [None; 7];
         // Every screen keeps its icons clear of the widgets its own places put there.
         if let Some(app) = self.app.upgrade().filter(|app| app.cfg.wallpaper) {
             let screen = (self.geometry.0, self.geometry.1);

@@ -172,7 +172,7 @@ fn clear() {
 }
 
 /// Where each desktop widget sits on the screen `output`, in `kit::deskwidget::WIDGETS` order.
-pub(crate) fn places(app: &App, output: &str) -> [String; 6] {
+pub(crate) fn places(app: &App, output: &str) -> [String; 7] {
     let primary = app.primary_name();
     app.prefs.borrow().places_on(output, output == primary)
 }

@@ -41,7 +41,7 @@ pub(super) struct Grid {
     /// Where desktop widgets sit (the clock, the batteries and the corner widgets), which
     /// icons keep out of.
     /// Where the desktop widgets on this screen sit: the clock, the batteries and the four cards.
-    pub(super) reserved: [Option<Rect>; 6],
+    pub(super) reserved: [Option<Rect>; 7],
 }
 impl Grid {
     pub(super) fn new(width: i32, height: i32, top: i32) -> Self {
@@ -52,7 +52,7 @@ impl Grid {
             width,
             height,
             top,
-            reserved: [None; 6],
+            reserved: [None; 7],
         }
     }
     pub(super) fn clamp(self, p: FreePos) -> FreePos {

@@ -46,6 +46,9 @@ mod idle;
 mod intro;
 mod ipc;
 mod launcher;
+mod lyrics;
+mod lyricwall;
+mod lyricwidget;
 mod layouts;
 mod lift;
 mod lock;
@@ -355,6 +358,7 @@ fn run() {
                     deskicons::apply(&app);
                     batterywidget::apply(&app);
                     deskcards::apply(&app);
+                    lyricwidget::apply(&app);
                     corners::apply(&app);
                 }
             });
@@ -394,6 +398,7 @@ fn run() {
     deskicons::apply(&app);
     batterywidget::apply(&app);
     deskcards::apply(&app);
+    lyricwidget::apply(&app);
     corners::apply(&app);
     if app.cfg.clipboard {
         clip::start(&app);
@@ -532,6 +537,7 @@ fn reshape(app: &Rc<App>, output: &str) {
     deskicons::apply(app);
     batterywidget::apply(app);
     deskcards::apply(app);
+    lyricwidget::apply(app);
     corners::apply(app);
 }
 

@@ -146,7 +146,10 @@ pub struct Media {
     pub paused_at: Option<i64>,
     pub title: String,
     pub artist: String,
+    pub album: String,
     pub art_url: String,
+    /// Where the track is: a page, or a file on this computer.
+    pub url: String,
     pub art: Option<gdk::Texture>,
     pub tint: Option<Rgb>,
     pub length: f64,
@@ -409,6 +412,7 @@ impl App {
         crate::desk::changed(self);
         crate::batterywidget::changed();
         crate::deskcards::changed();
+        crate::lyricwidget::changed();
         self.redraw();
     }
 
@@ -762,6 +766,7 @@ impl App {
         crate::desk::changed(self);
         crate::batterywidget::apply(self);
         crate::deskcards::apply(self);
+        crate::lyricwidget::apply(self);
         if before.screen_corners != next.screen_corners {
             crate::corners::apply(self);
         }
@@ -1031,6 +1036,7 @@ impl App {
         self.changed();
         // The Now playing widget shows the change now, not at its next tick.
         crate::deskcards::media_changed();
+        crate::lyrics::changed(self);
     }
 }
 

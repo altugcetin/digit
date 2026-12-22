@@ -258,11 +258,16 @@ fn family_or(own: &str) -> String {
     FAMILY.with(|f| { let f = f.borrow(); if f.is_empty() { own.to_string() } else { f.clone() } })
 }
 
-pub fn layout(widget: &impl IsA<gtk::Widget>, cfg: &Config, text: &str, px: f64, face: Face) -> pango::Layout {
-    // Unhinted: GSK sizes a glyph's room by its unhinted outline, so a hinted bold capital that
-    // snaps a pixel taller loses its top row.
+/// A context for unhinted text: GSK sizes a glyph's room by its unhinted outline, so a hinted
+/// bold capital that snaps a pixel taller loses its top row.
+pub fn unhinted(widget: &impl IsA<gtk::Widget>) -> pango::Context {
     let ctx = widget.as_ref().create_pango_context();
     UNHINTED.with(|o| kit::paint::font_options(&ctx, o));
+    ctx
+}
+
+pub fn layout(widget: &impl IsA<gtk::Widget>, cfg: &Config, text: &str, px: f64, face: Face) -> pango::Layout {
+    let ctx = unhinted(widget);
     let l = pango::Layout::new(&ctx);
     l.set_text(text);
     let mut fd = pango::FontDescription::new();

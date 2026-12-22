@@ -41,6 +41,7 @@ pub(crate) fn ink_of(app: &App, widget: &str) -> Ink {
         "weather" => &p.desktop_weather_ink,
         "system" => &p.desktop_system_ink,
         "screentime" => &p.desktop_screentime_ink,
+        "lyrics" => &p.desktop_lyrics_ink,
         _ => "auto",
     })
 }
@@ -376,6 +377,7 @@ pub fn dock_moved() {
     let Some(app) = APP.with(|a| a.borrow().upgrade()) else { return };
     crate::batterywidget::apply(&app);
     apply(&app);
+    crate::lyricwidget::apply(&app);
 }
 
 fn clear() {
@@ -392,7 +394,7 @@ fn clear() {
 
 /// How far from the top a widget in a top corner of the screen `output` starts: under the bar,
 /// and under the clock when both are at the top left.
-fn top_margin(app: &App, output: &str, left: bool) -> i32 {
+pub(crate) fn top_margin(app: &App, output: &str, left: bool) -> i32 {
     app.reserve() + if left { crate::desk::room(app, output) } else { 0 }
 }
 
@@ -429,6 +431,7 @@ pub(crate) fn named_rects(app: &App, output: &str, screen: (i32, i32)) -> Vec<(&
             let pad = if backed { CARD_PAD * scale } else { 0.0 };
             Some((k.name(), CardRect { x: x - pad, y: y - pad, w: w + 2.0 * pad, h: h + 2.0 * pad }))
         })
+        .chain(crate::lyricwidget::rect(app, output, screen).map(|r| ("lyrics", r)))
         .collect()
 }
 
