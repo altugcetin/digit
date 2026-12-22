@@ -664,6 +664,9 @@ fn work_with(plan: Plan, password: Option<Secret>, st: &State, cancel: &gio::Can
         Plan::Pairs(pairs) => {
             note(st, |s| s.total = pairs.len() as u64);
             for (i, (src, dst)) in pairs.into_iter().enumerate() {
+                if cancel.is_cancelled() || ctx.policy == Some(Answer::Stop) {
+                    break;
+                }
                 if let Some(p) = dst.parent() {
                     let _ = p.make_directory_with_parents(Some(cancel));
                 }
@@ -1815,6 +1818,33 @@ mod tests {
         assert_eq!(s.errors.len(), 1);
         assert_eq!(t.names("dest"), ["ok"]);
         assert!(matches!(&s.undo, Some(Undo::Created(files)) if files.len() == 1 && files[0].equal(&file(&dest.join("ok")))));
+    }
+
+    #[test]
+    fn stopping_restore_skips_even_later_items_without_conflicts() {
+        let t = Scratch::new("stop-restore");
+        let first = t.write("trash/first", "restore");
+        let second = t.write("trash/second", "later");
+        let existing = t.write("dest/first", "keep");
+        let later = t.0.join("other/second");
+        let plan = Plan::Pairs(vec![(file(&first), file(&existing)), (file(&second), file(&later))]);
+        let st = state();
+        let worker = st.clone();
+        let job = std::thread::spawn(move || work(plan, &worker, &gio::Cancellable::new(), Vec::new()));
+        let (m, cv) = &*st;
+        let mut shared = m.lock().unwrap();
+        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        while shared.ask.is_none() {
+            assert!(std::time::Instant::now() < deadline, "Restore conflict was never asked");
+            shared = cv.wait_timeout(shared, Duration::from_millis(10)).unwrap().0;
+        }
+        shared.answer = Some((Answer::Stop, false));
+        cv.notify_all();
+        drop(shared);
+        job.join().unwrap();
+        assert_eq!(fs::read_to_string(existing).unwrap(), "keep");
+        assert!(first.exists() && second.exists());
+        assert!(!later.parent().unwrap().exists());
     }
 
     #[test]
