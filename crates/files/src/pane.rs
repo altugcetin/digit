@@ -1064,6 +1064,26 @@ impl Pane {
             .map(|image| (image, geometry.hotspot))
     }
 
+    /// The file at `pos` was clicked with another button than the first: its menu, or a new tab.
+    fn pressed(self: &Rc<Self>, g: &gtk::GestureClick, pos: u32, n: i32, x: f64, y: f64) {
+        let button = g.current_button();
+        if button == 3 {
+            g.set_state(gtk::EventSequenceState::Claimed);
+            if !self.sel.is_selected(pos) {
+                self.sel.select_item(pos, true);
+            }
+            if let Some(w) = g.widget() {
+                let (px, py) = w.compute_point(&self.root, &gtk::graphene::Point::new(x as f32, y as f32)).map(|pt| (pt.x() as f64, pt.y() as f64)).unwrap_or((x, y));
+                crate::menu(self, Some((px, py)), true);
+            }
+        } else if button == 2 && n == 1 {
+            g.set_state(gtk::EventSequenceState::Claimed);
+            if let Some(f) = self.info_at(pos).filter(is_dir).and_then(|i| target_of(&i)) {
+                crate::new_tab(&f);
+            }
+        }
+    }
+
     fn attach(self: &Rc<Self>, w: &gtk::Box, item: glib::WeakRef<glib::Object>) {
         let click = gtk::GestureClick::new();
         click.set_button(0);
@@ -1072,26 +1092,7 @@ impl Pane {
         click.connect_pressed(move |g, n, x, y| {
             let Some(p) = me.upgrade() else { return };
             let Some(pos) = position(&it) else { return };
-            let button = g.current_button();
-            if button == 3 {
-                g.set_state(gtk::EventSequenceState::Claimed);
-                if !p.sel.is_selected(pos) {
-                    p.sel.select_item(pos, true);
-                }
-                if let Some(w) = g.widget() {
-                    let (px, py) = w.compute_point(&p.root, &gtk::graphene::Point::new(x as f32, y as f32)).map(|pt| (pt.x() as f64, pt.y() as f64)).unwrap_or((x, y));
-                    crate::menu(&p, Some((px, py)), true);
-                }
-            } else if button == 2 && n == 1 {
-                g.set_state(gtk::EventSequenceState::Claimed);
-                if let Some(info) = p.info_at(pos) {
-                    if is_dir(&info) {
-                        if let Some(f) = target_of(&info) {
-                            crate::new_tab(&f);
-                        }
-                    }
-                }
-            }
+            p.pressed(g, pos, n, x, y);
         });
         w.add_controller(click);
         kit::tag::set(w, "digit-item", item.clone());
@@ -1270,10 +1271,13 @@ impl Pane {
             let click = gtk::GestureClick::new();
             click.set_button(0);
             let me = self.weak();
-            click.connect_pressed(move |g, _, x, y| {
+            click.connect_pressed(move |g, n, x, y| {
                 let Some(p) = me.upgrade() else { return };
                 crate::focus_pane(&p);
+                // A row is its file's all along, not only where the name is.
+                let on = g.widget().and_then(|w| Pane::item_at(&w, x, y));
                 match g.current_button() {
+                    2 | 3 if let Some(pos) = on => p.pressed(g, pos, n, x, y),
                     3 => {
                         p.sel.unselect_all();
                         let (px, py) = g.widget().and_then(|w| w.compute_point(&p.root, &gtk::graphene::Point::new(x as f32, y as f32))).map(|pt| (pt.x() as f64, pt.y() as f64)).unwrap_or((x, y));
@@ -1281,7 +1285,7 @@ impl Pane {
                     }
                     1 => {
                         let held = g.current_event_state().intersects(gdk::ModifierType::CONTROL_MASK | gdk::ModifierType::SHIFT_MASK);
-                        if !held && g.widget().is_some_and(|w| Pane::item_at(&w, x, y).is_none()) {
+                        if !held && on.is_none() {
                             p.sel.unselect_all();
                         }
                     }
@@ -2226,6 +2230,35 @@ mod rename_tests {
             }
         }
         done()
+    }
+
+    #[test]
+    fn in_the_list_a_row_is_its_files_all_along() {
+        if !crate::alone("pane::rename_tests::in_the_list_a_row_is_its_files_all_along") || gtk::init().is_err() {
+            return;
+        }
+        let dir = std::env::temp_dir().join(format!("digit-row-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        for i in 0..3 {
+            std::fs::write(dir.join(format!("{i}")), "x").unwrap();
+        }
+        let pane = Pane::new(&gio::File::for_path(&dir));
+        pane.stack.set_visible_child_name("list");
+        let win = gtk::Window::new();
+        win.set_default_size(900, 500);
+        win.set_child(Some(&pane.root));
+        win.present();
+        let list = pane.list.clone().upcast::<gtk::Widget>();
+        let at = |x: f64, y: f64| Pane::item_at(&list, x, y);
+        // Down along the name until each file was met, then across its row.
+        let rows = || (0..3).map(|pos| (0..list.height()).find(|y| at(40.0, *y as f64) == Some(pos))).collect::<Option<Vec<i32>>>();
+        assert!(settle(3000, || rows().is_some()), "the files never showed");
+        for (pos, top) in rows().unwrap().into_iter().enumerate() {
+            let missed: Vec<i32> = (8..list.width() - 8).step_by(20).filter(|x| at(*x as f64, top as f64 + 8.0) != Some(pos as u32)).collect();
+            assert!(missed.is_empty(), "row {pos} of {} misses {missed:?}", list.width());
+        }
+        assert_eq!(at(40.0, list.height() as f64 - 4.0), None, "below the last file is the folder");
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]
