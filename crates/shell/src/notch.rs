@@ -796,6 +796,13 @@ impl Notch {
         self.0.borrow().output.clone()
     }
 
+    /// Where the notch comes to rest, for the startup animation to close onto; none under a bar.
+    pub fn rest(&self) -> Option<crate::intro::Rest> {
+        let v = self.0.borrow();
+        let float = v.float.target().clamp(0.0, 1.0);
+        (v.app.dock() == Dock::Screen).then(|| crate::intro::Rest { top: v.lift_at(float), width: v.w.target(), depth: v.header() + v.depth.target().max(0.0), radius: v.r.target(), float })
+    }
+
     pub fn destroy(&self) {
         let (window, canvas, open, app) = {
             let v = self.0.borrow();
