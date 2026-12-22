@@ -1,3 +1,5 @@
+mod scale;
+
 use crate::ui;
 use gtk::{cairo, glib, prelude::*};
 use serde_json::Value;
@@ -50,7 +52,7 @@ enum Hdr {
 
 impl Out {
     fn size(&self) -> (f64, f64) {
-        let (w, h) = (self.mode.w as f64 / self.scale, self.mode.h as f64 / self.scale);
+        let (w, h) = ((self.mode.w as f64 / self.scale).round(), (self.mode.h as f64 / self.scale).round());
         if self.turn % 2 == 1 { (h, w) } else { (w, h) }
     }
 
@@ -196,7 +198,7 @@ fn apply_now(wm: Wm, outs: &[Out]) -> Result<(), String> {
         for argv in [
             vec!["niri", "msg", "output", &o.name, "on"],
             vec!["niri", "msg", "output", &o.name, "mode", &mode],
-            vec!["niri", "msg", "output", &o.name, "scale", &trim(o.scale)],
+            vec!["niri", "msg", "output", &o.name, "scale", &o.scale.to_string()],
             vec!["niri", "msg", "output", &o.name, "transform", &o.niri_transform()],
             vec!["niri", "msg", "output", &o.name, "position", "set", &x, &y],
         ] {
@@ -234,7 +236,7 @@ fn hypr_lua(outs: &[Out], old: &str) -> String {
         if o.on {
             props.push(format!("    mode = \"{}x{}@{:.3}\"", o.mode.w, o.mode.h, o.mode.mhz as f64 / 1000.0));
             props.push(format!("    position = \"{}x{}\"", o.x, o.y));
-            props.push(format!("    scale = {}", trim(o.scale)));
+            props.push(format!("    scale = {}", o.scale));
             if o.hypr_transform() != 0 {
                 props.push(format!("    transform = {}", o.hypr_transform()));
             }
@@ -335,7 +337,7 @@ fn persist(wm: Wm, outs: &[Out]) -> Result<String, String> {
                         o.mode.w,
                         o.mode.h,
                         o.mode.mhz as f64 / 1000.0,
-                        trim(o.scale),
+                        o.scale,
                         o.niri_transform(),
                         o.x,
                         o.y
@@ -382,6 +384,15 @@ struct State {
     fit: (f64, f64, f64),
     pending: Option<glib::SourceId>,
     undo: Option<Option<String>>,
+}
+
+impl State {
+    fn set_scale(&mut self, i: usize, scale: f64) {
+        if !scale::same(self.outs[i].scale, scale) {
+            self.outs[i].scale = scale;
+            snap(&mut self.outs, i);
+        }
+    }
 }
 
 fn normalize(outs: &mut [Out]) {
@@ -666,6 +677,7 @@ pub fn build() -> gtk::Widget {
         crate::desktop::night_light(&body, &crate::prefs::read());
         return scroll.upcast();
     }
+    let scaling = scale::Policy::read(wm);
     let st = Rc::new(RefCell::new(State { wm, saved: outs.clone(), outs, pick: 0, drag: None, fit: (0.1, 0.0, 0.0), pending: None, undo: None }));
     let area = gtk::DrawingArea::new();
     area.set_content_height(250);
@@ -764,6 +776,7 @@ pub fn build() -> gtk::Widget {
                     let best = s.outs[i].modes.iter().filter(|m| m.w == w && m.h == h).max_by_key(|m| m.mhz).copied();
                     if let Some(m) = best {
                         s.outs[i].mode = m;
+                        s.outs[i].scale = scaling.resolve(m, s.outs[i].scale).unwrap_or(1.0);
                     }
                     snap(&mut s.outs, i);
                 }
@@ -793,24 +806,11 @@ pub fn build() -> gtk::Widget {
             });
             end.append(&pick);
             detail.append(&row);
-            let mut scales = vec![0.75, 1.0, 1.25, 1.5, 1.75, 2.0, 2.5, 3.0];
-            if !scales.iter().any(|v: &f64| (v - o.scale).abs() < 0.001) {
-                scales.push(o.scale);
-                scales.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
-            }
-            let labels: Vec<String> = scales.iter().map(|v| format!("{}%", (v * 100.0).round())).collect();
-            let refs: Vec<&str> = labels.iter().map(String::as_str).collect();
-            let at = scales.iter().position(|v| (v - o.scale).abs() < 0.001).unwrap_or(1);
             let (row, end) = ui::row(Some("zoom_in"), "Scale", "Bigger text and controls at higher values");
-            let pick = kit::ui::dropdown(&refs, at as u32);
             let (s2, a2) = (st.clone(), area.clone());
-            pick.connect_selected_notify(move |p| {
-                let Some(v) = scales.get(p.selected() as usize).copied() else { return };
-                let mut s = s2.borrow_mut();
-                let i = s.pick;
-                s.outs[i].scale = v;
-                snap(&mut s.outs, i);
-                drop(s);
+            let i = st.borrow().pick;
+            let pick = scale::picker(scaling, o.mode, o.scale, move |v| {
+                s2.borrow_mut().set_scale(i, v);
                 a2.queue_draw();
             });
             end.append(&pick);
@@ -1085,6 +1085,22 @@ mod tests {
         // Full screen HDR is Hyprland's cm_auto_hdr, not a monitor setting.
         assert!(block("DP-3").contains("bitdepth = 10") && !block("DP-3").contains("cm ="));
         assert!(!block("HDMI-A-1").contains("bitdepth") && !block("HDMI-A-1").contains("cm ="));
+    }
+
+    #[test]
+    fn fractional_scale_survives_layout_rotation_and_lua_serialization() {
+        let mode = Mode { w: 1920, h: 1080, mhz: 60000 };
+        let mut output = Out {
+            name: "DP-2".into(), label: String::new(), modes: vec![mode], mode, x: 0, y: 0,
+            scale: scale::Policy::Hypr.resolve(mode, 1.75).unwrap(), turn: 1, flip: false, on: true,
+            ten_bit: false, hdr: Hdr::Off, sdr_brightness: 1.0, sdr_saturation: 1.0,
+        };
+        assert_eq!(output.size(), (648.0, 1152.0));
+        let lua = hypr_lua(std::slice::from_ref(&output), "");
+        let written = lua.lines().find_map(|l| l.trim().strip_prefix("scale = ")).unwrap().trim_end_matches(',');
+        assert_eq!(written.parse::<f64>().unwrap(), output.scale);
+        output.scale = 1.6666666;
+        assert_eq!(output.size(), (648.0, 1152.0));
     }
 
     #[test]
