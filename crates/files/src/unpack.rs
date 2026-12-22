@@ -119,18 +119,20 @@ async fn next(mut queue: VecDeque<Archive>) {
 }
 
 fn start(a: Archive, password: Option<Secret>) {
-    let target = ops::unique(&gio::File::for_path(&a.dir), ops::split_ext(&a.name).0);
-    let Some(out) = target.path() else { return };
-    let (path, into) = (a.path.to_string_lossy(), out.to_string_lossy());
-    let has = |bin: &str| glib::find_program_in_path(bin).is_some();
-    let argv = match command(&a.name, &path, &into, password.is_some(), has).and_then(|(argv, _)| guarded(argv, &a.path, &out, has)) {
-        Ok(argv) => argv,
-        Err(why) => return crate::toast(why),
-    };
-    if std::fs::create_dir_all(&out).is_err() {
+    // Keep the final name free even when the archive contains a folder of that name.
+    let Some(stage) = glib::mkdtemp_full(a.dir.join(".digit-extract-XXXXXX"), 0o777) else {
         return crate::toast("Couldn't create the folder");
-    }
-    let plan = Plan::Extract { argv, dir: a.dir.clone(), stage: out };
+    };
+    let (path, into) = (a.path.to_string_lossy(), stage.to_string_lossy());
+    let has = |bin: &str| glib::find_program_in_path(bin).is_some();
+    let argv = match command(&a.name, &path, &into, password.is_some(), has).and_then(|(argv, _)| guarded(argv, &a.path, &stage, has)) {
+        Ok(argv) => argv,
+        Err(why) => {
+            let _ = std::fs::remove_dir(stage);
+            return crate::toast(why);
+        }
+    };
+    let plan = Plan::Extract { argv, dir: a.dir.clone(), stage, name: ops::split_ext(&a.name).0 };
     match password {
         None => ops::run("Extracting", plan),
         Some(password) => ops::run_unlocking("Extracting", plan, password, move |wrong| {
@@ -143,17 +145,20 @@ fn start(a: Archive, password: Option<Secret>) {
 
 /// Publish just the sole entry when possible. Never replace a sibling, even
 /// if another extraction finishes between choosing a name and renaming.
-pub(super) fn finish(dir: &Path, stage: &Path) -> std::io::Result<PathBuf> {
+pub(super) fn finish(dir: &Path, stage: &Path, name: &str) -> std::io::Result<PathBuf> {
     use rustix::fs::{CWD, RenameFlags, renameat_with};
+    let parent = gio::File::for_path(dir);
+    let dest = ops::unique(&parent, name).path().ok_or_else(|| std::io::Error::other("Missing destination"))?;
     let mut entries = std::fs::read_dir(stage)?;
     if let (Some(Ok(only)), None) = (entries.next(), entries.next()) {
-        let dest = dir.join(only.file_name());
+        let dest = if only.file_name() == name { dest.clone() } else { dir.join(only.file_name()) };
         if renameat_with(CWD, only.path(), CWD, &dest, RenameFlags::NOREPLACE).is_ok() {
             let _ = std::fs::remove_dir(stage);
             return Ok(dest);
         }
     }
-    Ok(stage.to_path_buf())
+    renameat_with(CWD, stage, CWD, &dest, RenameFlags::NOREPLACE)?;
+    Ok(dest)
 }
 
 /// Asks for the archive's password and extracts it; `done` runs once that is answered.

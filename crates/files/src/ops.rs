@@ -77,7 +77,7 @@ pub enum Plan {
     Trash(Vec<gio::File>),
     Delete(Vec<gio::File>),
     Run(Vec<String>, PathBuf, Option<PathBuf>),
-    Extract { argv: Vec<String>, dir: PathBuf, stage: PathBuf },
+    Extract { argv: Vec<String>, dir: PathBuf, stage: PathBuf, name: String },
     Native(Box<dyn FnOnce() -> Result<(), String> + Send>),
 }
 
@@ -721,9 +721,9 @@ fn work_with(plan: Plan, password: Option<Secret>, st: &State, cancel: &gio::Can
                 note(st, |s| s.undo = Some(Undo::Created(vec![gio::File::for_path(path)])));
             }
         }
-        Plan::Extract { argv, dir, stage } => {
+        Plan::Extract { argv, dir, stage, name } => {
             if tool(&argv, &dir, Some(&stage), password, st, cancel, &mut errors) {
-                match crate::unpack::finish(&dir, &stage) {
+                match crate::unpack::finish(&dir, &stage, &name) {
                     Ok(path) => note(st, |s| s.undo = Some(Undo::Created(vec![gio::File::for_path(path)]))),
                     Err(e) => errors.push(format!("Extracted to {}: {e}", stage.display())),
                 }
@@ -1749,11 +1749,11 @@ mod tests {
 
     #[test]
     fn extraction_records_the_published_item_for_undo() {
-        for (entry, expected) in [("docs/doc", "docs"), ("doc", "doc")] {
+        for (entry, expected) in [("foo/doc", "foo"), ("docs/doc", "docs"), ("doc", "doc")] {
             let t = Scratch::new("extract");
-            t.write(&format!("foo/{entry}"), "data");
+            t.write(&format!("stage/{entry}"), "data");
             let plan = Plan::Extract {
-                argv: vec!["true".into()], dir: t.0.clone(), stage: t.0.join("foo"),
+                argv: vec!["true".into()], dir: t.0.clone(), stage: t.0.join("stage"), name: "foo".into(),
             };
             let st = state();
             work(plan, &st, &gio::Cancellable::new(), Vec::new());
@@ -1763,6 +1763,25 @@ mod tests {
             assert_eq!(fs::read_to_string(t.0.join(entry)).unwrap(), "data");
             assert!(matches!(&s.undo, Some(Undo::Created(files)) if files.len() == 1 && files[0].equal(&file(&t.0.join(expected)))));
         }
+    }
+
+    #[test]
+    fn extraction_keeps_the_wrapper_for_multiple_entries_or_an_occupied_name() {
+        let t = Scratch::new("extract-conflict");
+        std::os::unix::fs::symlink("missing", t.0.join("doc")).unwrap();
+        t.write("stage/doc", "data");
+        let finish = || crate::unpack::finish(&t.0, &t.0.join("stage"), "foo").unwrap();
+        assert_eq!(finish(), t.0.join("foo"));
+        assert!(t.0.join("doc").is_symlink());
+        assert_eq!(fs::read_to_string(t.0.join("foo/doc")).unwrap(), "data");
+        t.write("stage/a", "a");
+        t.write("stage/b", "b");
+        assert_eq!(finish(), t.0.join("foo (2)"));
+        assert_eq!(t.names("foo (2)"), ["a", "b"]);
+        t.write("stage/foo/doc", "new");
+        assert_eq!(finish(), t.0.join("foo (3)"));
+        assert_eq!(fs::read_to_string(t.0.join("foo (3)/doc")).unwrap(), "new");
+        assert_eq!(fs::read_to_string(t.0.join("foo/doc")).unwrap(), "data");
     }
 
     #[test]
