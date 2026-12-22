@@ -239,6 +239,8 @@ pub struct App {
     /// Power modes, the charger and the battery (see `power`).
     pub power: RefCell<crate::powermode::Power>,
     pub lights: RefCell<crate::privacy::Lights>,
+    /// When the screen was last no longer shared.
+    shared_until: Cell<Option<i64>>,
     pub spaces: RefCell<Vec<crate::compositor::Space>>,
     pub gadgets: RefCell<Vec<crate::devices::Gadget>>,
     pub battery: Cell<Option<crate::power::Own>>,
@@ -296,6 +298,7 @@ impl App {
             link: Cell::new(None),
             power: RefCell::new(crate::powermode::Power::default()),
             lights: RefCell::new(crate::privacy::Lights::default()),
+            shared_until: Cell::new(None),
             spaces: RefCell::new(Vec::new()),
             gadgets: RefCell::new(Vec::new()),
             battery: Cell::new(None),
@@ -478,6 +481,10 @@ impl App {
         if after == before {
             return;
         }
+        let now = glib::monotonic_time();
+        if before.screen > 0 && after.screen == 0 {
+            self.shared_until.set(Some(now));
+        }
         self.changed();
         self.history_changed();
         self.spot_call();
@@ -493,7 +500,7 @@ impl App {
                 _ => "Started",
             };
             Some((Light::Record, who.into()))
-        } else if before.screen == 0 && after.screen > 0 && after.record.is_none() {
+        } else if before.screen == 0 && after.screen > 0 && after.record.is_none() && crate::privacy::shared_anew(self.shared_until.get(), now) {
             Some((Light::Screen, "Started".into()))
         } else {
             None

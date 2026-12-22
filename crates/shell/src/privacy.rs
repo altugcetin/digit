@@ -58,6 +58,14 @@ impl Lights {
     }
 }
 
+/// Whether sharing the screen at `now` is worth telling of, when it was last shared `until` then.
+/// Hyprland has it end half a second after the last frame, and Sunshine, for one, takes none while
+/// nothing on the screen moves: it's still the same sharing when it goes on. The light shows it anyway.
+pub fn shared_anew(until: Option<i64>, now: i64) -> bool {
+    const PAUSE: i64 = 120_000_000;
+    until.is_none_or(|until| now - until > PAUSE)
+}
+
 pub fn start(app: &Rc<App>) {
     camera(app);
     crate::compositor::watch(app);
@@ -224,4 +232,16 @@ fn camera(app: &Rc<App>) {
         }
         glib::ControlFlow::Continue
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn sharing_that_goes_on_after_a_still_screen_is_not_told_of_again() {
+        assert!(shared_anew(None, 5_000_000));
+        assert!(!shared_anew(Some(5_000_000), 12_000_000));
+        assert!(shared_anew(Some(5_000_000), 200_000_000));
+    }
 }
