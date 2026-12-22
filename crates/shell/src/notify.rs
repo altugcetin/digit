@@ -397,17 +397,45 @@ fn resolve(app: &App, source_app: &str, look: &Look) -> Option<gdk::Paintable> {
         .or_else(|| look.image.as_ref().filter(|s| icon_like(s)).and_then(|s| paint(&theme, s, true)))
 }
 
-fn plain(text: &str) -> String {
-    let mut out = String::with_capacity(text.len());
-    let mut tag = false;
-    for c in text.chars() {
+// Only consume complete notification tags. A literal '<' can precede real markup.
+fn tag_end(text: &str) -> Option<usize> {
+    let mut quote = None;
+    for (i, c) in text.char_indices() {
         match c {
-            '<' => tag = true,
-            '>' if tag => tag = false,
-            _ if !tag => out.push(c),
+            '<' => return None,
+            _ if quote == Some(c) => quote = None,
+            _ if quote.is_some() => {}
+            '"' | '\'' => quote = Some(c),
+            '>' => return Some(i),
             _ => {}
         }
     }
+    None
+}
+
+fn plain(mut text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    while let Some((before, rest)) = text.split_once('<') {
+        out.push_str(before);
+        text = rest;
+        if let Some(end) = tag_end(rest) {
+            let tag = rest[..end].trim_end().trim_end_matches('/').trim_end();
+            let (name, attrs) = tag.split_once(char::is_whitespace).unwrap_or((tag, ""));
+            match name {
+                "b" | "/b" | "i" | "/i" | "u" | "/u" | "/a" | "/img" if attrs.is_empty() => {}
+                "a" | "img" if attrs.is_empty() || attrs.contains('=') => {}
+                "br" if attrs.is_empty() => out.push(' '),
+                _ => {
+                    out.push('<');
+                    continue;
+                }
+            }
+            text = &rest[end + 1..];
+        } else {
+            out.push('<');
+        }
+    }
+    out.push_str(text);
     out.replace("&amp;", "&").replace("&lt;", "<").replace("&gt;", ">").replace("&quot;", "\"").replace("&apos;", "'")
         .split_whitespace()
         .collect::<Vec<_>>()
@@ -594,6 +622,16 @@ async fn acquire(conn: zbus::Connection) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn plain_keeps_hearts_comparisons_and_incomplete_tags() {
+        for text in ["I <3 you, call me", "Disk < 10% left", "2 < 3 > 1", "Vec<T>", "still <b", "a < b && c > d"] {
+            assert_eq!(plain(text), text);
+        }
+        assert_eq!(plain("x < <b>five</b> &amp; <i>six</i>"), "x < five & six");
+        assert_eq!(plain(r#"<a href="x>y">link</a><br/><u>here</u> <img src='x'/>"#), "link here");
+        assert_eq!(plain("&lt;b&gt;"), "<b>");
+    }
 
     #[test]
     fn ingress_keeps_newest_in_arrival_order_and_reports_evictions() {
