@@ -37,7 +37,7 @@ pub(crate) fn save_many(values: &[(&str, toml::Value)]) -> bool {
         glib::idle_add_local_once(crate::reload_reductions);
     } else if values.iter().any(|(key, _)| Part::ALL.iter().any(|p| p.key() == *key)) {
         kit::motion::refresh();
-    } else if values.iter().any(|(key, _)| *key == "compositor_motion") {
+    } else if values.iter().any(|(key, _)| *key == "compositor_motion" || *key == "intro") {
         glib::idle_add_local_once(refresh_controlled);
     }
     // Compositor settings (and the accent, which colors niri's window border) go straight into
@@ -113,12 +113,13 @@ pub(crate) fn accent_tiles(card: &gtk::Box, current: &str, inherit: bool, pick: 
 pub(crate) fn controlled(key: &str) -> Option<&'static str> {
     let still = !prefs::get_bool(&prefs::read(), "compositor_motion", true);
     controlled_in(key, kit::motion::reduced(), kit::effects::reduced(), still)
+        .or_else(|| (key == "intro_sound" && !prefs::get_bool(&prefs::read(), "intro", true)).then_some("Off while Startup animation is off"))
 }
 
 /// `still`: Compositor animations is off, which stops the compositor's animations on its own.
 fn controlled_in(key: &str, motion: bool, effects: bool, still: bool) -> Option<&'static str> {
     match key {
-        "smooth_scroll" | "smooth_caret" | "intro" | "compositor_motion" | "hypr_window_anim" | "hypr_workspace_anim" | "niri_motion" | "desktop_motion" | "desktop_lyrics_beat" | "lock_motion" if motion => Some("Off while Reduce motion is on"),
+        "smooth_scroll" | "smooth_caret" | "intro" | "intro_sound" | "compositor_motion" | "hypr_window_anim" | "hypr_workspace_anim" | "niri_motion" | "desktop_motion" | "desktop_lyrics_beat" | "lock_motion" if motion => Some("Off while Reduce motion is on"),
         key if motion && Part::ALL.iter().any(|p| p.key() == key) => Some("Off while Reduce motion is on"),
         "hypr_window_anim" | "hypr_workspace_anim" | "niri_motion" if still => Some("Off while Compositor animations is off"),
         "hypr_blur" | "hypr_shadow" | "menubar_look" if effects => Some("Off while Reduce effects is on"),
@@ -1058,6 +1059,7 @@ fn effects(body: &gtk::Box, t: &toml::Table) {
         toggle(&look, "animation", "Compositor animations", "Windows opening and closing, and switching workspaces", "compositor_motion", prefs::get_bool(&t, "compositor_motion", true)),
         toggle(&look, "text_select_move_forward_character", "Smooth caret", "The caret in Spotlight glides as you type and blinks softly", "smooth_caret", prefs::get_bool(&t, "smooth_caret", true)),
         toggle(&look, "auto_awesome", "Startup animation", "Greet each start of the shell with a short full-screen animation", "intro", prefs::get_bool(&t, "intro", true)),
+        toggle(&look, "music_note", "Startup sound", "Short, soft notes in time with the startup animation", "intro_sound", prefs::get_bool(&t, "intro_sound", true)),
     ]);
     for row in rows {
         row.add_css_class("nested");
@@ -2798,7 +2800,7 @@ mod reduction_tests {
 
     #[test]
     fn each_child_is_controlled_only_by_its_own_master() {
-        for (key, motion) in [("smooth_scroll", true), ("smooth_caret", true), ("intro", true), ("compositor_motion", true), ("hypr_window_anim", true), ("hypr_workspace_anim", true), ("niri_motion", true), ("desktop_lyrics_beat", true), ("button_motion", true), ("dock_glide_motion", true), ("snap_motion", true), ("hypr_shadow", false), ("hypr_blur", false), ("menubar_look", false)] {
+        for (key, motion) in [("smooth_scroll", true), ("smooth_caret", true), ("intro", true), ("intro_sound", true), ("compositor_motion", true), ("hypr_window_anim", true), ("hypr_workspace_anim", true), ("niri_motion", true), ("desktop_lyrics_beat", true), ("button_motion", true), ("dock_glide_motion", true), ("snap_motion", true), ("hypr_shadow", false), ("hypr_blur", false), ("menubar_look", false)] {
             assert_eq!(controlled_in(key, false, false, false), None);
             assert_eq!(controlled_in(key, !motion, motion, false), None);
             assert_eq!(controlled_in(key, motion, !motion, false), Some(if motion { "Off while Reduce motion is on" } else { "Off while Reduce effects is on" }));

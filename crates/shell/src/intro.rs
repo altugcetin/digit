@@ -7,6 +7,7 @@ use std::cell::Cell;
 use std::rc::Rc;
 
 mod scene;
+mod sound;
 pub use scene::Rest;
 
 /// Covers every screen when the shell starts: a dot becomes the wordmark, then the backdrop
@@ -17,12 +18,13 @@ pub fn play(app: &Rc<App>) {
     }
     // All screens count from the first frame any of them draws, so none misses the beginning.
     let start = Rc::new(Cell::new(None));
+    let sound = Rc::new(Cell::new(app.cfg.intro_sound.then(sound::ready).flatten()));
     for monitor in kit::screens::all() {
-        cover(app, &monitor, &start);
+        cover(app, &monitor, &start, &sound);
     }
 }
 
-fn cover(app: &Rc<App>, monitor: &gdk::Monitor, start: &Rc<Cell<Option<i64>>>) {
+fn cover(app: &Rc<App>, monitor: &gdk::Monitor, start: &Rc<Cell<Option<i64>>>, sound: &Rc<Cell<Option<std::path::PathBuf>>>) {
     let window = gtk::Window::new();
     window.init_layer_shell();
     window.set_layer(Layer::Overlay);
@@ -37,11 +39,15 @@ fn cover(app: &Rc<App>, monitor: &gdk::Monitor, start: &Rc<Cell<Option<i64>>>) {
     let paint = Paint::new(-1, -1);
     window.set_child(Some(&paint));
     let (a, p, begun) = (Rc::downgrade(app), paint.downgrade(), start.clone());
+    let sound = sound.clone();
     let (mark, output) = (scene::Mark::new(), kit::screens::name(monitor));
     paint.on_draw(move |s| {
         let (Some(app), Some(paint)) = (a.upgrade(), p.upgrade()) else { return };
         let now = paint.frame_clock().map(|c| c.frame_time()).unwrap_or_else(glib::monotonic_time);
-        if begun.get().is_none() { begun.set(Some(now)); }
+        if begun.get().is_none() {
+            begun.set(Some(now));
+            if let Some(path) = sound.take() { sound::play(&path); }
+        }
         let pal = app.palette_at(now);
         let colors = scene::Colors { body: pal.body, ink: pal.ink_main, accent: pal.accent };
         let rest = app.notches.borrow().iter().find(|n| n.output() == output).and_then(|n| n.rest());
