@@ -49,6 +49,30 @@ fn settings_controls_and_dialogs() {
         eprintln!("Skipping GTK checks without a display: {e}");
         return;
     }
+    // A custom scale is only staged after accepting the preview.
+    for accept in [false, true] {
+        let (window, layer) = host();
+        let staged = Rc::new(Cell::new(None));
+        let result = staged.clone();
+        let picker = crate::displays::test_scale_picker(move |value, custom| result.set(Some((value, custom))));
+        layer.set_child(Some(&picker));
+        let previous = picker.selected();
+        picker.set_selected(picker.model().unwrap().n_items() - 1);
+        assert_eq!(picker.selected(), previous);
+        let root = layer.last_child().unwrap();
+        let input = widgets(&root).into_iter().find_map(|w| w.downcast::<gtk::Entry>().ok()).unwrap();
+        let button = |name: &str| widgets(&root).into_iter().filter_map(|w| w.downcast::<gtk::Button>().ok())
+            .find(|b| b.label().as_deref() == Some(name)).unwrap();
+        input.set_text("0");
+        assert!(!button("Set Scale").is_sensitive());
+        input.emit_activate();
+        assert_eq!(staged.get(), None);
+        input.set_text("1,75");
+        assert!(widgets(&root).iter().filter_map(|w| w.downcast_ref::<gtk::Label>()).any(|l| l.text().contains("166.67% · 1152 × 648")));
+        if accept { input.emit_activate(); } else { button("Cancel").emit_clicked(); }
+        assert_eq!(staged.get(), accept.then_some((5.0 / 3.0, true)));
+        window.destroy();
+    }
     // Modes save each change at once, and a refresh keeps an open card and its focus.
     let modes = crate::modes::build();
     let read = || kit::modes::Modes::read(&prefs::read()).unwrap();

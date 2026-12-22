@@ -807,11 +807,15 @@ pub fn build() -> gtk::Widget {
             end.append(&pick);
             detail.append(&row);
             let (row, end) = ui::row(Some("zoom_in"), "Scale", "Bigger text and controls at higher values");
-            let (s2, a2) = (st.clone(), area.clone());
+            let (s2, a2, r2) = (st.clone(), area.clone(), refill.clone());
             let i = st.borrow().pick;
-            let pick = scale::picker(scaling, o.mode, o.scale, move |v| {
+            let selected = st.clone();
+            let pick = scale::picker(scaling, o.mode, o.scale, move || selected.borrow().outs[i].turn, move |v, custom| {
                 s2.borrow_mut().set_scale(i, v);
                 a2.queue_draw();
+                if custom && let Some(f) = r2.borrow().clone() {
+                    glib::idle_add_local_once(move || f());
+                }
             });
             end.append(&pick);
             detail.append(&row);
@@ -1055,6 +1059,11 @@ pub fn build() -> gtk::Widget {
     }
     crate::desktop::night_light(&body, &crate::prefs::read());
     scroll.upcast()
+}
+
+#[cfg(test)]
+pub(super) fn test_scale_picker(changed: impl Fn(f64, bool) + 'static) -> gtk::DropDown {
+    scale::picker(scale::Policy::Hypr, Mode { w: 1920, h: 1080, mhz: 60000 }, 1.25, || 0, changed)
 }
 
 #[cfg(test)]

@@ -226,7 +226,7 @@ impl Dialog {
     pub fn close(&self) { (self.0)(); }
 }
 
-fn dialog_content(title: &str, detail: &str) -> gtk::Box {
+pub(super) fn dialog_content(title: &str, detail: &str) -> gtk::Box {
     let content = gtk::Box::new(gtk::Orientation::Vertical, 10);
     content.add_css_class("dialog");
     content.set_size_request(420, -1);
@@ -243,7 +243,7 @@ fn dialog_content(title: &str, detail: &str) -> gtk::Box {
     content
 }
 
-fn dialog_buttons(content: &gtk::Box, cancel: &str, action: &str, kind: &str) -> (gtk::Button, gtk::Button) {
+pub(super) fn dialog_buttons(content: &gtk::Box, cancel: &str, action: &str, kind: &str) -> (gtk::Button, gtk::Button) {
     let buttons = gtk::Box::new(gtk::Orientation::Horizontal, 10);
     buttons.set_halign(gtk::Align::End);
     buttons.set_margin_top(10);
@@ -255,7 +255,7 @@ fn dialog_buttons(content: &gtk::Box, cancel: &str, action: &str, kind: &str) ->
     (no, go)
 }
 
-fn present_dialog(parent: Option<gtk::Window>, content: &gtk::Box, focus: &gtk::Widget, cancelled: impl FnOnce() + 'static) -> Dialog {
+pub(super) fn present_dialog(parent: Option<gtk::Window>, content: &gtk::Box, focus: &gtk::Widget, cancelled: impl FnOnce() + 'static) -> Dialog {
     let parent = parent.or_else(|| crate::main_window().map(|w| w.upcast()));
     let cancelled: Rc<RefCell<Option<Box<dyn FnOnce()>>>> = Rc::new(RefCell::new(Some(Box::new(cancelled))));
     let cancel: Rc<dyn Fn()> = {

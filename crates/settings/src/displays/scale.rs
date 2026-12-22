@@ -1,6 +1,8 @@
 use super::{Mode, Wm, run};
 use crate::ui;
 use gtk::prelude::*;
+use std::cell::Cell;
+use std::rc::Rc;
 
 /// Fractional scales are communicated in 120ths on Wayland.
 const STEPS: f64 = 120.0;
@@ -70,18 +72,107 @@ fn label(scale: f64) -> String {
     format!("{}%", s.trim_end_matches('0').trim_end_matches('.'))
 }
 
-pub(super) fn picker(policy: Policy, mode: Mode, current: f64, changed: impl Fn(f64) + 'static) -> gtk::DropDown {
+fn parse(text: &str, policy: Policy) -> Option<f64> {
+    let text = text.trim();
+    let percent = text.ends_with('%');
+    let multiplier = text.ends_with(['x', 'X', '×']);
+    let number = text.strip_suffix(['%', 'x', 'X', '×']).unwrap_or(text);
+    let number = number.trim().replace(',', ".");
+    if !number.chars().all(|c| c.is_ascii_digit() || c == '.') {
+        return None;
+    }
+    let value = number.parse::<f64>().ok()?;
+    let scale = if percent || (!multiplier && value > 10.0) { value / 100.0 } else { value };
+    let min = if policy == Policy::Niri { 0.1 } else { 0.25 };
+    (min..=10.0).contains(&scale).then_some(scale)
+}
+
+pub(super) fn picker(
+    policy: Policy,
+    mode: Mode,
+    current: f64,
+    turn: impl Fn() -> u8 + 'static,
+    changed: impl Fn(f64, bool) + 'static,
+) -> gtk::DropDown {
     let scales = policy.choices(mode, current);
-    let labels: Vec<_> = scales.iter().copied().map(label).collect();
+    let mut labels: Vec<String> = scales.iter().copied().map(label).collect();
+    labels.push("Custom…".into());
     let refs: Vec<_> = labels.iter().map(String::as_str).collect();
     let at = scales.iter().position(|&v| same(v, current)).unwrap_or(0) as u32;
     let picker = ui::dropdown(&refs, at);
+    let previous = Cell::new(at);
+    let changed = Rc::new(changed);
     picker.connect_selected_notify(move |p| {
-        if let Some(&v) = scales.get(p.selected() as usize) {
-            changed(v);
+        let index = p.selected();
+        if index == previous.get() {
+            return;
+        }
+        if let Some(&v) = scales.get(index as usize) {
+            previous.set(index);
+            changed(v, false);
+        } else if index as usize == scales.len() {
+            // Custom is an action. Restore the selection before asking so Escape is a no-op.
+            p.set_selected(previous.get());
+            let changed = changed.clone();
+            let current = scales[previous.get() as usize];
+            custom(ui::root(p), policy, mode, turn() % 2 == 1, current, move |v| changed(v, true));
         }
     });
     picker
+}
+
+fn custom(parent: Option<gtk::Window>, policy: Policy, mode: Mode, rotated: bool, current: f64, done: impl Fn(f64) + 'static) {
+    let content = ui::dialog_content("Custom scale", "Enter a percentage or multiplier, like 125% or 1.25×.");
+    let entry = gtk::Entry::new();
+    entry.add_css_class("search");
+    entry.set_input_purpose(gtk::InputPurpose::Number);
+    entry.set_max_length(24);
+    content.append(&entry);
+    let preview = ui::text("", "sub");
+    content.append(&preview);
+    let (cancel, set) = ui::dialog_buttons(&content, "Cancel", "Set Scale", "accent");
+    let button = set.downgrade();
+    let selected = Rc::new(Cell::new(None));
+    let value = selected.clone();
+    entry.connect_changed(move |e| {
+        let Some(button) = button.upgrade() else { return };
+        let requested = parse(&e.text(), policy);
+        let scale = requested.and_then(|v| policy.resolve(mode, v));
+        value.set(scale);
+        button.set_sensitive(scale.is_some());
+        match (requested, scale) {
+            (Some(input), Some(scale)) => {
+                let (w, h) = if rotated { (mode.h, mode.w) } else { (mode.w, mode.h) };
+                let size = format!("{:.0} × {:.0}", w as f64 / scale, h as f64 / scale);
+                let note = if !same(input, scale) && policy == Policy::Hypr {
+                    format!("Hyprland suggests {} · {size}", label(scale))
+                } else {
+                    format!("{} · {size}", label(scale))
+                };
+                preview.set_text(&note);
+            }
+            (Some(_), None) => preview.set_text("No nearby scale fits this resolution"),
+            _ if policy == Policy::Niri => preview.set_text("Enter 10% to 1000%"),
+            _ => preview.set_text("Enter 25% to 1000%"),
+        }
+    });
+    entry.set_text(&label(current));
+    let pending = selected.clone();
+    let dialog = ui::present_dialog(parent, &content, entry.upcast_ref(), move || pending.set(None));
+    entry.select_region(0, -1);
+    let close = dialog.clone();
+    cancel.connect_clicked(move |_| close.close());
+    set.connect_clicked(move |_| {
+        if let Some(v) = selected.take() {
+            dialog.close();
+            done(v);
+        }
+    });
+    entry.connect_activate(move |_| {
+        if set.is_sensitive() {
+            set.emit_clicked();
+        }
+    });
 }
 
 #[cfg(test)]
@@ -119,7 +210,28 @@ mod tests {
             for v in values {
                 assert!(fits(m, v));
                 assert_eq!(Policy::Hypr.resolve(m, v), Some(v), "{w}×{h} at {v}");
+                assert_eq!(Policy::Hypr.resolve(m, parse(&label(v), Policy::Hypr).unwrap()), Some(v));
             }
         }
+    }
+
+    #[test]
+    fn custom_accepts_percentages_and_multipliers_without_invalid_numbers() {
+        for text in ["125", "125 %", "125,0%", "1.25", "1,25x", "1.25×"] {
+            assert_eq!(parse(text, Policy::Hypr), Some(1.25), "{text}");
+        }
+        for text in ["", "NaN", "0", "-1", "inf", "24%", "1001%", "1xx", "1.2.3", "25x"] {
+            assert_eq!(parse(text, Policy::Hypr), None, "{text}");
+        }
+    }
+
+    #[test]
+    fn other_policies_preserve_custom_scales_and_avoid_duplicate_labels() {
+        let m = mode(1920, 1080);
+        assert_eq!(Policy::Niri.resolve(m, 1.75), Some(1.75));
+        assert_eq!(Policy::Niri.resolve(m, 1.333), Some(4.0 / 3.0));
+        assert_eq!(Policy::Unchecked.resolve(m, 1.75), Some(1.75));
+        assert!(Policy::Unchecked.choices(m, 1.75).contains(&1.75));
+        assert_eq!(Policy::Hypr.choices(m, 1.6666666), Policy::Hypr.choices(m, 1.0));
     }
 }
