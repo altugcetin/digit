@@ -263,6 +263,7 @@ dependencies = [
  "kit",
  "libc",
  "pulldown-cmark",
+ "rustix",
  "toml",
 ]
 

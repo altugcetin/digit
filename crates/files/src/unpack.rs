@@ -130,17 +130,30 @@ fn start(a: Archive, password: Option<Secret>) {
     if std::fs::create_dir_all(&out).is_err() {
         return crate::toast("Couldn't create the folder");
     }
-    let plan = Plan::Run(argv, a.dir.clone(), Some(out.clone()));
+    let plan = Plan::Extract { argv, dir: a.dir.clone(), stage: out };
     match password {
-        None => ops::run_then("Extracting", plan, move || ops::flatten(&out)),
+        None => ops::run("Extracting", plan),
         Some(password) => ops::run_unlocking("Extracting", plan, password, move |wrong| {
             if wrong {
                 ask(a, true, || {});
-            } else {
-                ops::flatten(&out);
             }
         }),
     }
+}
+
+/// Publish just the sole entry when possible. Never replace a sibling, even
+/// if another extraction finishes between choosing a name and renaming.
+pub(super) fn finish(dir: &Path, stage: &Path) -> std::io::Result<PathBuf> {
+    use rustix::fs::{CWD, RenameFlags, renameat_with};
+    let mut entries = std::fs::read_dir(stage)?;
+    if let (Some(Ok(only)), None) = (entries.next(), entries.next()) {
+        let dest = dir.join(only.file_name());
+        if renameat_with(CWD, only.path(), CWD, &dest, RenameFlags::NOREPLACE).is_ok() {
+            let _ = std::fs::remove_dir(stage);
+            return Ok(dest);
+        }
+    }
+    Ok(stage.to_path_buf())
 }
 
 /// Asks for the archive's password and extracts it; `done` runs once that is answered.

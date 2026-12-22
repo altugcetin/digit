@@ -77,6 +77,7 @@ pub enum Plan {
     Trash(Vec<gio::File>),
     Delete(Vec<gio::File>),
     Run(Vec<String>, PathBuf, Option<PathBuf>),
+    Extract { argv: Vec<String>, dir: PathBuf, stage: PathBuf },
     Native(Box<dyn FnOnce() -> Result<(), String> + Send>),
 }
 
@@ -180,6 +181,7 @@ pub fn run(label: &str, plan: Plan) {
 /// other jobs are still going. A tool is given `password`, and `after` told whether it was wrong.
 fn run_with(label: &str, plan: Plan, password: Option<Secret>, after: Option<Box<dyn FnOnce(bool)>>) {
     let mut after = after;
+    let extracting = matches!(plan, Plan::Extract { .. });
     let mut seen = std::collections::HashSet::new();
     let flights = match &plan {
         Plan::Trash(files) => crate::panes().iter().flat_map(|p| p.trash_flights(files)).filter(|flight| seen.insert(flight.uri.clone())).take(3).collect(),
@@ -233,6 +235,9 @@ fn run_with(label: &str, plan: Plan, password: Option<Secret>, after: Option<Box
         drop(s);
         crate::jobs_done(&row.0);
         if let Some(u) = undo {
+            if extracting && let Undo::Created(files) = &u && let Some(file) = files.first() {
+                crate::select_later(file);
+            }
             push_undo(u);
         }
         if !errors.is_empty() {
@@ -710,7 +715,22 @@ fn work_with(plan: Plan, password: Option<Secret>, st: &State, cancel: &gio::Can
             }
         }
         Plan::Run(argv, cwd, made) => {
-            tool(&argv, &cwd, made, password, st, cancel, &mut errors);
+            if tool(&argv, &cwd, made.as_deref(), password, st, cancel, &mut errors)
+                && let Some(path) = made
+            {
+                note(st, |s| s.undo = Some(Undo::Created(vec![gio::File::for_path(path)])));
+            }
+        }
+        Plan::Extract { argv, dir, stage } => {
+            if tool(&argv, &dir, Some(&stage), password, st, cancel, &mut errors) {
+                match crate::unpack::finish(&dir, &stage) {
+                    Ok(path) => note(st, |s| s.undo = Some(Undo::Created(vec![gio::File::for_path(path)]))),
+                    Err(e) => errors.push(format!("Extracted to {}: {e}", stage.display())),
+                }
+            } else {
+                // A spawn failure leaves the empty directory we made before launching.
+                let _ = std::fs::remove_dir(stage);
+            }
         }
     }
     if cancel.is_cancelled() {
@@ -771,7 +791,7 @@ pub fn empty_trash() {
 }
 
 /// Runs a tool to its end, giving it `password` if it has one to read.
-fn tool(argv: &[String], cwd: &std::path::Path, made: Option<PathBuf>, password: Option<Secret>, st: &State, cancel: &gio::Cancellable, errors: &mut Vec<String>) {
+fn tool(argv: &[String], cwd: &std::path::Path, made: Option<&std::path::Path>, password: Option<Secret>, st: &State, cancel: &gio::Cancellable, errors: &mut Vec<String>) -> bool {
     use std::process::Stdio;
     let name = program(argv);
     note(st, |s| s.now = name.clone());
@@ -780,7 +800,10 @@ fn tool(argv: &[String], cwd: &std::path::Path, made: Option<PathBuf>, password:
     detach(&mut cmd);
     let mut child = match cmd.spawn() {
         Ok(child) => child,
-        Err(e) => return errors.push(format!("{name}: {e}")),
+        Err(e) => {
+            errors.push(format!("{name}: {e}"));
+            return false;
+        }
     };
     // Read while it runs: a full pipe would stop the tool for good.
     let complaint = child.stderr.take().map(|e| std::thread::spawn(move || complaint(e)));
@@ -790,9 +813,10 @@ fn tool(argv: &[String], cwd: &std::path::Path, made: Option<PathBuf>, password:
         let _ = stdin.write_all(&password.0);
     }
     let unmake = || {
-        if let Some(m) = &made {
+        if let Some(m) = made {
             let _ = remove_tree(&gio::File::for_path(m), &gio::Cancellable::new());
         }
+        false
     };
     loop {
         if cancel.is_cancelled() {
@@ -801,12 +825,7 @@ fn tool(argv: &[String], cwd: &std::path::Path, made: Option<PathBuf>, password:
             return unmake();
         }
         match child.try_wait() {
-            Ok(Some(status)) if status.success() => {
-                if let Some(m) = made {
-                    note(st, |s| s.undo = Some(Undo::Created(vec![gio::File::for_path(m)])));
-                }
-                return;
-            }
+            Ok(Some(status)) if status.success() => return true,
             Ok(Some(_)) => {
                 let (last, wrong) = complaint.and_then(|c| c.join().ok()).unwrap_or_default();
                 if locked && wrong {
@@ -820,7 +839,10 @@ fn tool(argv: &[String], cwd: &std::path::Path, made: Option<PathBuf>, password:
                 return unmake();
             }
             Ok(None) => std::thread::sleep(Duration::from_millis(80)),
-            Err(e) => return errors.push(e.to_string()),
+            Err(e) => {
+                errors.push(e.to_string());
+                return false;
+            }
         }
     }
 }
@@ -1331,20 +1353,6 @@ pub fn run_unlocking(label: &str, plan: Plan, password: Secret, after: impl FnOn
     run_with(label, plan, Some(password), Some(Box::new(after)));
 }
 
-pub fn flatten(out: &std::path::Path) {
-    let Ok(entries) = std::fs::read_dir(out).map(|r| r.flatten().collect::<Vec<_>>()) else { return };
-    if let [only] = entries.as_slice() {
-        let Some(parent) = out.parent() else { return };
-        let dest = parent.join(only.file_name());
-        if !dest.exists() && std::fs::rename(only.path(), &dest).is_ok() {
-            let _ = std::fs::remove_dir(out);
-            crate::select_later(&gio::File::for_path(dest));
-            return;
-        }
-    }
-    crate::select_later(&gio::File::for_path(out));
-}
-
 pub fn terminal(dir: &gio::File) {
     let Some(path) = dir.path() else {
         crate::toast("Terminals open only in local folders");
@@ -1737,6 +1745,24 @@ mod tests {
         work(Plan::Run(sh("printf x > 'out (smaller).pdf'"), t.0.clone(), Some(out.clone())), &st, &gio::Cancellable::new(), Vec::new());
         assert!(out.exists());
         assert!(st.0.lock().unwrap().errors.is_empty());
+    }
+
+    #[test]
+    fn extraction_records_the_published_item_for_undo() {
+        for (entry, expected) in [("docs/doc", "docs"), ("doc", "doc")] {
+            let t = Scratch::new("extract");
+            t.write(&format!("foo/{entry}"), "data");
+            let plan = Plan::Extract {
+                argv: vec!["true".into()], dir: t.0.clone(), stage: t.0.join("foo"),
+            };
+            let st = state();
+            work(plan, &st, &gio::Cancellable::new(), Vec::new());
+            let s = st.0.lock().unwrap();
+            assert!(s.errors.is_empty(), "{:?}", s.errors);
+            assert_eq!(t.names(""), [expected]);
+            assert_eq!(fs::read_to_string(t.0.join(entry)).unwrap(), "data");
+            assert!(matches!(&s.undo, Some(Undo::Created(files)) if files.len() == 1 && files[0].equal(&file(&t.0.join(expected)))));
+        }
     }
 
     #[test]
