@@ -402,6 +402,22 @@ fn is_real_dir(f: &gio::File, cancel: &gio::Cancellable) -> bool {
     f.query_file_type(gio::FileQueryInfoFlags::NOFOLLOW_SYMLINKS, Some(cancel)) == gio::FileType::Directory
 }
 
+/// Reserve the name exclusively before using OVERWRITE. Only a completed copy
+/// gets to keep it, even when the job's cancellable can no longer be used.
+fn copy_new(dst: &gio::File, cancel: &gio::Cancellable, copy: impl FnOnce() -> Result<(), String>) -> Result<(), String> {
+    let out = dst.create(gio::FileCreateFlags::NONE, Some(cancel)).map_err(|e| format!("{}: {}", name(dst), e.message()))?;
+    drop(out);
+    if let Err(error) = copy() {
+        if let Err(cleanup) = dst.delete(gio::Cancellable::NONE)
+            && !cleanup.matches(gio::IOErrorEnum::NotFound)
+        {
+            return Err(format!("{error}; couldn't remove {}: {}", name(dst), cleanup.message()));
+        }
+        return Err(error);
+    }
+    Ok(())
+}
+
 enum Transfer {
     Done,
     CopiedForMove,
@@ -460,11 +476,11 @@ impl Ctx<'_> {
         let base = self.base;
         let st = self.st.clone();
         let mut progress = |cur: i64, _: i64| note(&st, |s| s.done = base + cur.max(0) as u64);
-        let out = dst.create(gio::FileCreateFlags::NONE, Some(self.cancel)).map_err(|e| format!("{}: {}", name(dst), e.message()))?;
-        self.made.push(dst.clone());
-        drop(out);
         let flags = gio::FileCopyFlags::NOFOLLOW_SYMLINKS | gio::FileCopyFlags::ALL_METADATA | gio::FileCopyFlags::OVERWRITE;
-        src.copy(dst, flags, Some(self.cancel), Some(&mut progress)).map_err(|e| format!("{}: {}", name(src), e.message()))?;
+        copy_new(dst, self.cancel, || {
+            src.copy(dst, flags, Some(self.cancel), Some(&mut progress)).map_err(|e| format!("{}: {}", name(src), e.message()))
+        })?;
+        self.made.push(dst.clone());
         let size = src.query_info("standard::size", gio::FileQueryInfoFlags::NOFOLLOW_SYMLINKS, None::<&gio::Cancellable>).map(|i| i.size().max(0) as u64).unwrap_or(0);
         self.base += size;
         note(self.st, |s| s.done = self.base);
@@ -607,13 +623,14 @@ fn work_with(plan: Plan, password: Option<Secret>, st: &State, cancel: &gio::Can
                 }
                 let dst = if f.parent().is_some_and(|p| p.equal(&dest)) { unique(&dest, f.basename().unwrap_or_default()) } else { dest.child(f.basename().unwrap_or_default()) };
                 let before = ctx.made.len();
-                if let Err(e) = ctx.place(&f, dst, false) {
+                let result = ctx.place(&f, dst, false);
+                tops.extend(tops_of(&ctx.made[before..]));
+                if let Err(e) = result {
                     errors.push(e);
                     if cancel.is_cancelled() || ctx.policy == Some(Answer::Stop) {
                         break;
                     }
                 }
-                tops.extend(tops_of(&ctx.made[before..]));
             }
             note(st, |s| s.undo = (!tops.is_empty()).then(|| Undo::Created(tops)));
         }
@@ -1720,6 +1737,39 @@ mod tests {
         work(Plan::Run(sh("printf x > 'out (smaller).pdf'"), t.0.clone(), Some(out.clone())), &st, &gio::Cancellable::new(), Vec::new());
         assert!(out.exists());
         assert!(st.0.lock().unwrap().errors.is_empty());
+    }
+
+    #[test]
+    fn cancelling_after_reserving_a_copy_removes_only_the_new_file() {
+        let t = Scratch::new("cancel-copy");
+        let src = file(&t.write("src", "data"));
+        let dst = file(&t.0.join("dst"));
+        let cancel = gio::Cancellable::new();
+        let result = copy_new(&dst, &cancel, || {
+            assert!(exists(&dst, None));
+            cancel.cancel();
+            src.copy(&dst, gio::FileCopyFlags::OVERWRITE, Some(&cancel), None).map_err(|e| e.to_string())
+        });
+        assert!(result.is_err());
+        assert_eq!(t.names(""), ["src"]);
+        let existing = t.write("dst", "keep");
+        assert!(copy_new(&dst, &gio::Cancellable::new(), || panic!("name already taken")).is_err());
+        assert_eq!(fs::read_to_string(existing).unwrap(), "keep");
+    }
+
+    #[test]
+    fn failed_copy_removes_the_reserved_name_and_keeps_completed_copies_undoable() {
+        let t = Scratch::new("failed-copy");
+        let src = t.write("source/ok", "data");
+        let dest = t.0.join("dest");
+        fs::create_dir(&dest).unwrap();
+        let st = state();
+        let plan = Plan::Copy(vec![file(&src), file(&t.0.join("source/missing"))], file(&dest));
+        work(plan, &st, &gio::Cancellable::new(), Vec::new());
+        let s = st.0.lock().unwrap();
+        assert_eq!(s.errors.len(), 1);
+        assert_eq!(t.names("dest"), ["ok"]);
+        assert!(matches!(&s.undo, Some(Undo::Created(files)) if files.len() == 1 && files[0].equal(&file(&dest.join("ok")))));
     }
 
     #[test]
