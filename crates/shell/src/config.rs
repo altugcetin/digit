@@ -150,7 +150,7 @@ pub struct Config {
     pub desktop_lyrics_online: bool,
     /// The words move with the music.
     pub desktop_lyrics_beat: bool,
-    /// Light along the edges of the screen that moves with the music.
+    /// Light along the edges of the screen that moves with the music. Off unless asked for.
     pub desktop_glow: bool,
     /// Each widget's color (see `kit::deskwidget`): "auto", "white", "black" or "accent".
     pub desktop_clock_ink: String,
@@ -305,7 +305,7 @@ impl Default for Config {
             desktop_lyrics_bg: false,
             desktop_lyrics_online: true,
             desktop_lyrics_beat: true,
-            desktop_glow: true,
+            desktop_glow: false,
             desktop_clock_ink: "auto".into(),
             desktop_battery_ink: "auto".into(),
             desktop_media_ink: "auto".into(),
