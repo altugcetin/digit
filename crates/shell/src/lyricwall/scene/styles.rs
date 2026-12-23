@@ -51,11 +51,11 @@ fn enter_pose(kind: Enter, e: f32, tau: f64, key: u64) -> EnterPose {
             p.alpha = q;
         }
         Enter::ZoomBig => {
-            p.scale = lerp(2.0, 1.0, q);
+            p.scale = lerp(3.2, 1.0, q);
             p.alpha = q;
         }
         Enter::ZoomSmall => {
-            p.scale = lerp(0.25, 1.0, ease_out_back(e).max(0.0));
+            p.scale = lerp(0.1, 1.0, ease_out_back(e).max(0.0));
             p.alpha = fade;
         }
         Enter::SlideLeft => {
@@ -604,7 +604,7 @@ impl Builder<'_, '_> {
                 spec.deco = if pr.enter == Enter::Ticker { Deco::None } else { pr.deco };
                 match (pr.enter, pr.exit) {
                     (Enter::Ticker, _) => spec.cy -= fe * ps * 1.1,
-                    (_, Exit::Zoom) => spec.size *= 1.0 + 0.5 * fe,
+                    (_, Exit::Zoom) => (spec.size, spec.clamp) = (spec.size * (1.5 * fe).exp(), false),
                     (_, Exit::Fall) => {
                         spec.cy += fe * fe * ps * 1.2;
                         spec.rot = fe * 14.0;
@@ -623,7 +623,7 @@ impl Builder<'_, '_> {
                                 sx: 1.0 - 0.4 * fe,
                                 sy: 1.0 - 0.4 * fe,
                                 alpha: 1.0 - fe,
-                                swap: None,
+                                ..Pose::REST
                             }
                         };
                         spec.clamp = true;
@@ -648,6 +648,8 @@ impl Builder<'_, '_> {
         spec.extrude = pr.extrude;
         spec.icon = self.icon_for(&w.text).map(|i| (i, ease_out_cubic(e)));
         spec.rot = repeat_tilt(w, t);
+        // Closer for as long as it's held.
+        spec.size *= 1.0 + 0.08 * clamp01(tau / 2.5);
         if matches!(pr.deco, Deco::Card | Deco::Tag) {
             spec.color = self.ctx.theme.box_text.with_alpha(alpha_k);
         }
@@ -668,7 +670,7 @@ impl Builder<'_, '_> {
                 let settle = ease_out_cubic(clamp01(tau / 0.4));
                 spec.color = Rgba::new(1.0, 1.0, 1.0, spec.color.a).lerp(spec.color, settle);
             }
-            Enter::Burst => self.ring_burst(ax, ay, size, adv * size, tau, alpha_k, key),
+            Enter::Burst => self.spark(super::sparks::Spark::Rings, key, tau as f32, (ax, ay), (adv * size * 0.3).max(size * 0.62), alpha_k),
             Enter::Heartbeat => {
                 let pink = Rgba::from_u8(255, 77, 109).with_alpha(spec.color.a);
                 spec.color = spec.color.lerp(pink, 0.45);
@@ -696,7 +698,7 @@ impl Builder<'_, '_> {
                         sx: 1.0,
                         sy: 1.0,
                         alpha: clamp01f(q * 1.5),
-                        swap: None,
+                        ..Pose::REST
                     }
                 };
                 self.letters(spec, &pose);
@@ -743,38 +745,6 @@ impl Builder<'_, '_> {
         }
     }
 
-    /// Graduation-style rings shooting out from behind the word.
-    #[allow(clippy::too_many_arguments)]
-    fn ring_burst(&mut self, cx: f32, cy: f32, size: f32, width: f32, tau: f64, alpha_k: f32, key: u64) {
-        const COLORS: [(u8, u8, u8); 4] = [(255, 79, 163), (255, 244, 190), (58, 73, 216), (232, 33, 138)];
-        let (cx, cy) = (cx + self.drift.0, cy + self.drift.1);
-        let big = (width * 0.62).max(size * 1.2);
-        for k in 0..3 {
-            let p = clamp01((tau - k as f64 * 0.08) / 0.7);
-            if p <= 0.0 || p >= 1.0 {
-                continue;
-            }
-            let e = ease_out_cubic(p);
-            let r = big * (0.35 + 0.95 * e);
-            let a = (1.0 - p).powf(1.3) * alpha_k;
-            let (cr, cg, cb) = COLORS[((key as usize) + k) % COLORS.len()];
-            let Some(oval) = crate::lyricwall::geom::Rect::from_ltrb(-r, -r * 0.45, r, r * 0.45) else { continue };
-            let mut pb = PathBuilder::new();
-            pb.push_oval(oval);
-            let Some(path) = pb.finish() else { continue };
-            let ts = Transform::from_translate(cx, cy).pre_rotate(-14.0 + k as f32 * 9.0);
-            self.push(Item::Shape {
-                path: std::sync::Arc::new(path),
-                ts,
-                color: Rgba::new(0.0, 0.0, 0.0, 0.0),
-                shadow: None,
-                gradient: None,
-                glow: None,
-                stroke: Some((Rgba::from_u8(cr, cg, cb).with_alpha(a), size * 0.11 * (1.0 - 0.5 * e))),
-            });
-        }
-    }
-
     /// Two strings from a nail to the tag's top corners (pendulum preset).
     fn hanging_string(&mut self, spec: &WordSpec, adv: f32) {
         let s = spec.size;
@@ -815,7 +785,7 @@ impl Builder<'_, '_> {
                 let mut ps = self.ctx.base * 2.1;
                 let padv = self.measure(&pw.text, W_BLACK, 1.0).max(0.01);
                 ps = ps.min(self.ctx.w * 0.84 / padv);
-                let spec = WordSpec::new(&pw.text, W_BLACK, ps * (1.0 + 0.6 * f), ax, ay, self.ctx.theme.passive.with_alpha(alpha_k * (1.0 - f) * 0.8));
+                let spec = WordSpec::new(&pw.text, W_BLACK, ps * (1.4 * f).exp(), ax, ay, self.ctx.theme.passive.with_alpha(alpha_k * (1.0 - f) * 0.8));
                 self.word(spec);
             }
         }

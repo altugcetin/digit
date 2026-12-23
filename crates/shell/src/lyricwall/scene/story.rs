@@ -3,6 +3,8 @@
 //! that, and once for the whole song, the style of each line.
 
 use std::collections::{HashMap, HashSet};
+use std::ops::Range;
+use std::sync::Arc;
 
 use crate::lyricwall::config::StyleCfg;
 use crate::lyricwall::fx::{self, Effect};
@@ -11,7 +13,8 @@ use crate::lyricwall::lyrics::{Line, Lyrics};
 use crate::lyricwall::text::Fonts;
 
 use super::presets::{self, Layout, Preset};
-use super::{Ctx, mix64, rand01};
+use super::sparks::{self, Lit};
+use super::{Ctx, LINE_FADE, mix64, rand01};
 
 /// A line's place in the song.
 pub(crate) struct Part {
@@ -26,6 +29,10 @@ pub(crate) struct Part {
     pub acts: Vec<(usize, Effect)>,
     /// How it moves with the music.
     pub way: Way,
+    /// How long it takes to leave.
+    pub fade: f64,
+    /// One of the pieces of a line: how much larger than the line it is.
+    pub piece: Option<f32>,
 }
 
 /// A word of the song, when it's first sung.
@@ -36,11 +43,15 @@ pub(crate) struct Star {
 
 pub struct Story {
     pub(crate) seed: u64,
+    /// The song's lines as they're shown, some of them in pieces, and what goes for each.
+    pub(crate) lines: Arc<Lyrics>,
     pub(crate) parts: Vec<Part>,
     /// The words that come most, the first of them the most.
     pub(crate) most: Vec<String>,
     /// Its words, for the sky some songs leave them in. None for others.
     pub(crate) sky: Vec<Star>,
+    /// What goes off behind the words, in order.
+    pub(crate) lit: Vec<Lit>,
 }
 
 /// How long the screen is empty before a word that stands alone.
@@ -130,6 +141,7 @@ impl Story {
             }
         }
         let ways = ways(&styles, &chorus, seed);
+        let tr = turkish(lines);
         let mut parts: Vec<Part> = Vec::new();
         for (i, style) in styles.iter().enumerate() {
             let (line, next) = (&lines[i], lines.get(i + 1));
@@ -143,16 +155,16 @@ impl Story {
                 }
             }
             // Nor can a word act when it's sung if that isn't known.
-            let mut acts: Vec<(usize, Effect)> = line.words.iter().enumerate().filter(|_| !line.whole).map(|(i, w)| (i, fx::analyze(&w.text).effect)).filter(|(_, e)| e.acts()).collect();
+            let mut acts: Vec<(usize, Effect)> = line.words.iter().enumerate().filter(|(_, w)| !line.whole && (tr || !spanish(&w.text))).map(|(i, w)| (i, fx::analyze(&w.text).effect)).filter(|(_, e)| e.acts()).collect();
             // A script's cues go first.
             if let Some(script) = cfg.script {
                 let own = script.acts(line);
                 acts.retain(|(i, _)| !own.iter().any(|o| o.0 == *i));
                 acts.extend(own);
             }
-            parts.push(Part { style: *style, chorus: chorus[i], end, on, acts, way: ways[i] });
+            parts.push(Part { style: *style, chorus: chorus[i], end, on, acts, way: ways[i], fade: LINE_FADE, piece: None });
         }
-        let turkish = turkish(lines);
+        let turkish = tr;
         let mut count: HashMap<String, usize> = HashMap::new();
         let mut firsts: Vec<(String, Star)> = Vec::new();
         for w in lines.iter().flat_map(|l| &l.words) {
@@ -174,8 +186,83 @@ impl Story {
         let starry = styles.iter().any(|s| s.layout == Layout::Stars);
         let every = firsts.len().div_ceil(STARS).max(1);
         let sky = firsts.into_iter().filter(|_| starry).step_by(every).map(|w| w.1).collect();
-        Self { seed, parts, most, sky }
+        let auto = cfg.style.eq_ignore_ascii_case("auto");
+        let (lines, parts) = if auto { in_pieces(lines, parts) } else { (lines.clone(), parts) };
+        let lines = Arc::new(Lyrics { lines });
+        let lit = if auto { sparks::lit(&lines, &parts, seed) } else { Vec::new() };
+        Self { seed, lines, parts, most, sky, lit }
     }
+}
+
+/// Whether `word` says one thing in Turkish, and another in Spanish or English.
+fn spanish(word: &str) -> bool {
+    matches!(fx::normalize(word).as_str(), "para" | "kar")
+}
+
+/// The words of `line` in pieces to be shown one after the other: a single one if there's the
+/// time for it, or a few when they come fast. Each stays for about `least` seconds, and has no
+/// more than `most` words.
+fn pieces(line: &Line, least: f64, most: usize) -> Vec<Range<usize>> {
+    let words = &line.words;
+    let mut out: Vec<Range<usize>> = Vec::new();
+    let mut from = 0;
+    for i in 1..words.len() {
+        let lasted = words[i].start - words[from].start;
+        let long = words[from..=i].iter().map(|w| w.text.chars().count()).sum::<usize>() > 18;
+        let pause = words[i - 1].text.ends_with([',', '.', '?', '!', ';', ':']);
+        if lasted >= least || i - from >= most || (lasted >= least * 0.5 && (long || pause)) {
+            out.push(from..i);
+            from = i;
+        }
+    }
+    // The last of it goes along with those before when it would be gone at once.
+    match out.last_mut() {
+        Some(last) if line.end - words[from].start < least * 0.7 && words.len() - last.start <= most + 1 => last.end = words.len(),
+        _ => out.push(from..words.len()),
+    }
+    out
+}
+
+/// The song with the lines that would stand on the screen as a whole a few words at a time.
+fn in_pieces(lines: &[Line], parts: Vec<Part>) -> (Vec<Line>, Vec<Part>) {
+    let (mut out, mut its) = (Vec::new(), Vec::new());
+    for (line, part) in lines.iter().zip(parts) {
+        if line.whole || !part.style.stands() {
+            out.push(line.clone());
+            its.push(part);
+            continue;
+        }
+        let all = match part.style.layout {
+            Layout::Wide => pieces(line, 0.6, 2),
+            _ => pieces(line, if part.style.runs() { 0.8 } else { 0.42 }, 4),
+        };
+        let big = match part.style.layout {
+            Layout::Rows => 1.75,
+            Layout::Morph => 1.5,
+            Layout::Stars => 1.35,
+            Layout::Duet => 1.3,
+            _ => 1.0,
+        };
+        for (n, r) in all.iter().enumerate() {
+            let next = all.get(n + 1).map(|r| line.words[r.start].start);
+            out.push(Line {
+                start: if n == 0 { line.start } else { line.words[r.start].start },
+                end: next.unwrap_or(line.end),
+                words: line.words[r.clone()].to_vec(),
+                sung: next.map_or(line.sung, |n| line.words[r.end - 1].end.min(n)),
+                ..*line
+            });
+            its.push(Part {
+                end: next.unwrap_or(part.end),
+                on: if next.is_some() { part.style.runs() } else { part.on },
+                acts: part.acts.iter().filter(|a| r.contains(&a.0)).map(|a| (a.0 - r.start, a.1)).collect(),
+                fade: if next.is_some() { 0.25 } else { part.fade },
+                piece: Some(big),
+                ..part
+            });
+        }
+    }
+    (out, its)
 }
 
 /// How each line moves with the music: a chorus always the same way, what's between them another
@@ -190,7 +277,8 @@ fn ways(styles: &[Preset], chorus: &[Option<(usize, usize)>], seed: u64) -> Vec<
             Layout::Vinyl => &[Way::Turn, Way::Nod],
             Layout::Stars => &[Way::Deep, Way::Orbit],
             Layout::Duet => &[Way::Slide, Way::Deep],
-            Layout::Marquee => &[Way::Wave, Way::Nod],
+            Layout::Marquee | Layout::Ribbon => &[Way::Wave, Way::Nod],
+            Layout::Camera | Layout::Tunnel | Layout::Torque | Layout::Orbit | Layout::Wide | Layout::Dive | Layout::Warp => &[Way::Orbit, Way::Deep, Way::Turn],
             Layout::Focus | Layout::Sticker | Layout::Solo => &[Way::Rock, Way::Orbit, Way::Nod, Way::Turn, Way::Slide],
             Layout::Arc | Layout::Spiral => &[Way::Orbit, Way::Rock, Way::Turn, Way::Slide],
             _ => &[Way::Turn, Way::Orbit, Way::Rock, Way::Nod, Way::Wave, Way::Bend, Way::Deep, Way::Slide],
@@ -226,7 +314,11 @@ fn styles(ly: &Lyrics, cfg: &StyleCfg, seed: u64, chorus: &[Option<(usize, usize
     let verse = if has && !calm.is_empty() { &calm } else { &pool };
     let refrain: Vec<&Line> = lines.iter().zip(chorus).filter(|(_, c)| c.is_some()).map(|(l, _)| l).collect();
     let fits = |p: &&&Preset| refrain.iter().filter(|l| p.suits(l)).count() * 10 >= refrain.len() * 8;
-    let kept: Vec<&&Preset> = loud.iter().filter(fits).collect();
+    let mut kept: Vec<&&Preset> = loud.iter().filter(fits).collect();
+    // Where it's known when each word is sung, it's one that's on the move.
+    if refrain.iter().any(|l| !l.whole) && kept.iter().any(|p| p.travels()) {
+        kept.retain(|p| p.travels());
+    }
     let own = if kept.is_empty() { None } else { Some(*kept[(mix64(seed ^ 0xC0) % kept.len() as u64) as usize]) };
     let mut out: Vec<Preset> = (0..lines.len())
         .map(|i| match (chorus[i], own) {
@@ -242,17 +334,18 @@ fn styles(ly: &Lyrics, cfg: &StyleCfg, seed: u64, chorus: &[Option<(usize, usize
     if runs.is_empty() {
         return out;
     }
-    let free = |i: usize, p: &Preset| chorus[i].is_none() && !solo[i] && !duet[i] && p.suits(&lines[i]);
+    // On a record all of a line is there to read before long: only for those shown whole anyway.
+    let free = |i: usize, p: &Preset| chorus[i].is_none() && !solo[i] && !duet[i] && p.suits(&lines[i]) && (lines[i].whole || p.layout != Layout::Vinyl);
     let its = |b: usize, p: &Preset| -> Vec<usize> {
         let its: Vec<usize> = (b * 5..((b + 1) * 5).min(lines.len())).filter(|i| free(*i, p)).collect();
         if its.windows(2).any(|w| w[1] == w[0] + 1) { its } else { Vec::new() }
     };
     let mut turn = (mix64(seed ^ 0x52) % runs.len() as u64) as usize;
-    // One such stretch at least, where there's room for it.
+    // One such stretch at least, where there's room for it, in songs whose lines are shown whole.
     let blocks: Vec<usize> = (0..lines.len().div_ceil(5)).filter(|b| runs.iter().any(|p| !its(*b, p).is_empty())).collect();
-    let sure = blocks.get((mix64(seed ^ 0x51) % blocks.len().max(1) as u64) as usize).copied();
+    let sure = blocks.get((mix64(seed ^ 0x51) % blocks.len().max(1) as u64) as usize).copied().filter(|b| lines[b * 5].whole);
     for b in blocks {
-        if Some(b) != sure && rand01(seed, b as u64 + 9000) > 0.34 {
+        if Some(b) != sure && rand01(seed, b as u64 + 9000) > if lines[b * 5].whole { 0.34 } else { 0.16 } {
             continue;
         }
         let Some((own, p)) = (0..runs.len()).map(|k| runs[(turn + k) % runs.len()]).map(|p| (its(b, p), p)).find(|(own, _)| !own.is_empty()) else { continue };
@@ -265,13 +358,18 @@ fn styles(ly: &Lyrics, cfg: &StyleCfg, seed: u64, chorus: &[Option<(usize, usize
 /// How much larger than usual a line's words are: a chorus grows each time it comes, and the last
 /// time it's as large as the screen lets it.
 pub(crate) fn grown(ctx: &Ctx, fonts: &mut Fonts, line: &Line, part: &Part) -> f32 {
-    let Some((n, of)) = part.chorus.filter(|_| ctx.moves) else { return 1.0 };
+    // Word by word, a column is larger, next to styles with a single large one.
+    let big = part.piece.unwrap_or(if part.style.flows() && !line.whole { 1.35 } else { 1.0 });
+    let (n, of) = part.chorus.filter(|_| ctx.moves).unwrap_or((0, 1));
     // In a corner, the words are large for their space already.
     let most = (ctx.h * 0.21 / ctx.base).clamp(1.0, 1.7);
     // A column has to have room for what's above and below the word being sung.
     let col = part.style.col;
-    let most = if part.style.flows() { most.min(ctx.h * 0.9 / (ctx.base * col.size * part.style.size * (3.15 + col.drop))).max(1.0) } else { most };
-    let mut k = 1.0 + (most - 1.0) * n as f32 / (of - 1).max(1) as f32;
+    let room = if part.style.flows() { (ctx.h * 0.9 / (ctx.base * col.size * part.style.size * (3.15 + col.drop))).clamp(1.0, 2.5) } else { 2.5 };
+    let mut k = (big * (1.0 + (most.min(room) - 1.0) * n as f32 / of.saturating_sub(1).max(1) as f32)).min(room);
+    if k <= 1.0 {
+        return 1.0;
+    }
     if matches!(part.style.layout, Layout::Rows | Layout::Poster) || (line.whole && part.style.layout == Layout::Focus) {
         let em = line.words.iter().map(|w| fonts.letters(&w.text, part.style.weight).advance + 0.32).sum::<f32>();
         let high = |k: f32| {
@@ -358,6 +456,39 @@ mod tests {
             assert!(Story::new(&ly, &own, seed).parts.iter().zip(&ly.lines).all(|(p, l)| !l.whole || p.style.whole()));
         }
         assert!(seen.len() > 15, "{seen:?}");
+    }
+
+    #[test]
+    fn lines_with_times_for_their_words_never_stand_there_whole() {
+        // Slow and fast lines, one with a word that acts.
+        let src: String = (0..40)
+            .map(|i| {
+                let (n, each) = if i % 2 == 0 { (6, 0.5) } else { (12, 0.14) };
+                let at = |s: f64| format!("{:02}:{:05.2}", (s / 60.0) as u32, s % 60.0);
+                let words: String = (0..n).map(|k| format!("<{}>{} ", at(4.0 * i as f64 + each * k as f64), if k == 4 { "falling".into() } else { format!("w{i}x{k}") })).collect();
+                format!("[{}]{words}\n", at(4.0 * i as f64))
+            })
+            .collect();
+        let ly = crate::lyricwall::lrc::parse(&src, None, 2.5).unwrap();
+        let (mut cut, mut moving, mut names) = (0, 0, HashSet::new());
+        for seed in 0..40 {
+            let s = story(&ly, seed);
+            assert_eq!(s.lines.lines.len(), s.parts.len());
+            let all = |l: &[Line]| l.iter().flat_map(|l| &l.words).cloned().collect::<Vec<_>>();
+            assert!(all(&s.lines.lines) == all(&ly.lines), "each word once, in order");
+            for (l, p) in s.lines.lines.iter().zip(&s.parts) {
+                assert!((!p.style.stands() || l.words.len() <= 5) && p.style.layout != Layout::Vinyl);
+                assert!(l.end > l.start && p.end > l.start && p.acts.iter().all(|a| l.words[a.0].text == "falling"));
+                cut += p.piece.is_some() as u32;
+                names.insert(p.style.name);
+            }
+            assert_eq!(s.parts.iter().map(|p| p.acts.len()).sum::<usize>(), 40);
+            assert!(s.lines.lines.windows(2).all(|w| w[0].start < w[1].start));
+            assert!(s.lit.windows(2).all(|w| w[1].at - w[0].at >= 1.5) && !s.lit.is_empty());
+            moving += s.parts.iter().filter(|p| p.style.travels()).count();
+        }
+        assert!(cut > 100 && moving * 10 > 40 * 40 * 6, "{cut} {moving}");
+        assert!(["marquee", "camera", "ribbon", "drum", "lens", "trio"].iter().all(|n| names.contains(n)), "{names:?}");
     }
 
     #[test]

@@ -167,6 +167,17 @@ const EFFECTS: &[(Effect, &[&str])] = &[
 
 /// Words that do something of their own (`scene/stunts`). They go before the others.
 const STUNTS: &[(Stunt, &[&str])] = &[
+    (Stunt::Party, &["party", "parties", "partying", "parti", "partide", "partiye", "disco", "disko", "club", "clubs", "kulüp", "rave", "fiesta", "eğlence", "eğlenelim", "kutla", "kutlama", "celebrate", "celebration", "birthday"]),
+    (Stunt::Police, &["police", "policeman", "policemen", "cop", "cops", "siren", "sirens", "polis", "polisler", "polizei", "polizia", "policía", "policia"]),
+    (Stunt::Music, &["music", "müzik", "müziğ", "song", "songs", "şarkı", "melody", "melodi", "singing", "música", "musique"]),
+    (Stunt::Cheers, &["champagne", "şampanya", "cheers", "şerefe", "drink", "drinks", "drinking", "içki", "içelim", "beer", "bira", "wine", "şarap", "kadeh", "whiskey", "whisky", "viski", "vodka", "votka", "tequila", "tekila", "rakı"]),
+    (Stunt::Kisses, &["kiss", "kisses", "kissing", "öpücük", "öpüşmek", "öpsem", "öper", "beso", "besos"]),
+    (Stunt::Petals, &["flower", "flowers", "rose", "roses", "blossom", "çiçek", "papatya", "bahar", "flores"]),
+    (Stunt::Snow, &["snow", "snowing", "snowflake", "kar", "karlar", "nieve"]),
+    (Stunt::Starry, &["stars", "starlight", "yıldız", "estrella", "estrellas"]),
+    (Stunt::Smoke, &["smoke", "smoking", "smoked", "duman", "sigara", "cigarette", "cigarettes"]),
+    (Stunt::Cash, &["money", "cash", "para", "paralar", "dolar", "dollar", "dollars", "dinero"]),
+    (Stunt::Sunny, &["sun", "sunshine", "sunlight", "sunrise", "güneş", "summer", "summertime"]),
     (Stunt::King, &["king", "kings", "queen", "queens", "crown", "kral", "kralı", "kraliçe", "taç", "reina"]),
     (Stunt::Angel, &["angel", "angels", "heaven", "melek", "cennet"]),
     (Stunt::Demon, &["devil", "devils", "demon", "demons", "şeytan"]),
@@ -273,14 +284,20 @@ mod tests {
         assert_eq!(analyze("ateş").effect, Effect::Fire);
         assert_eq!(analyze("yanar").effect, Effect::Fire);
         assert_eq!(analyze("rüzgarda").effect, Effect::Blow);
-        assert_eq!(analyze("money").effect, Effect::Gold);
+        assert_eq!(analyze("gold").effect, Effect::Gold);
         assert!(analyze("table").is_none());
     }
 
     #[test]
     fn words_that_do_something_of_their_own() {
         for (words, does) in [
-            (&["kraliçe", "king"][..], Stunt::King),
+            (&["Party", "partiye", "PARTİ", "partide", "disco"][..], Stunt::Party),
+            (&["Police,", "POLİS", "polisi", "polisler", "polisten", "cops", "sirens"], Stunt::Police),
+            (&["müziği", "müzik", "Songs", "şarkılar"], Stunt::Music),
+            (&["şampanya", "champagne", "Cheers!"], Stunt::Cheers),
+            (&["yıldızlar", "stars"], Stunt::Starry),
+            (&["para", "Money,"], Stunt::Cash),
+            (&["kraliçe", "king"], Stunt::King),
             (&["uçuyorum", "flying"], Stunt::Levitate),
         ] {
             for w in words {

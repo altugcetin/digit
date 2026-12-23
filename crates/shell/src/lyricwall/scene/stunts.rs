@@ -14,9 +14,11 @@ use std::sync::Arc;
 use crate::lyricwall::color::Rgba;
 use crate::lyricwall::fx::{Effect, Fx};
 use crate::lyricwall::geom::{Path, PathBuilder, Transform};
+use crate::lyricwall::icons::{self, Icon};
 use crate::lyricwall::text::W_BLACK;
 
 use super::acts::Act;
+use super::sparks::Spark;
 use super::{Builder, Ctx, Gradient, Item, WordSpec, clamp01f, ease_in_out, ease_out_back, ease_out_bounce, ease_out_cubic, ease_out_expo, lerp, rand01, spring, stroke_fill, wobble};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -109,6 +111,25 @@ pub enum Stunt {
     Reload,
     /// Stuck: green, and dripping.
     Glue,
+    /// Hops under a mirror ball, among lights and confetti.
+    Party,
+    /// Notes fly up from it.
+    Music,
+    /// It bubbles.
+    Cheers,
+    Kisses,
+    /// Petals come down.
+    Petals,
+    Snow,
+    /// Stars come out around it.
+    Starry,
+    Smoke,
+    /// It rains money.
+    Cash,
+    /// The sun is behind it.
+    Sunny,
+    /// Pulls up under a light bar that flashes red and blue.
+    Police,
 }
 
 /// The shapes it's all made of, one em large or high.
@@ -122,6 +143,8 @@ pub(super) enum Shape {
     Streak,
     Halo,
     Ring,
+    /// Between the two.
+    Band,
     Crown,
     Horn,
     Star,
@@ -136,6 +159,15 @@ pub(super) enum Shape {
     /// One of the loops of a scribble.
     Loop,
     Drop,
+    /// The mirrors on a ball.
+    Mirrors,
+    Flake,
+    Heart,
+    Note,
+    /// A thin part of a circle.
+    Arc,
+    /// Half a circle, on its flat side.
+    Dome,
 }
 
 fn made(shape: Shape) -> Option<Path> {
@@ -152,6 +184,7 @@ fn made(shape: Shape) -> Option<Path> {
         Shape::Streak => polygon(&[(0.0, 0.0), (0.7, -0.5), (1.0, 0.0), (0.7, 0.5)]),
         Shape::Halo => PathBuilder::from_circle(0.0, 0.0, 1.0).and_then(|p| stroke_fill(p, 0.2)),
         Shape::Ring => PathBuilder::from_circle(0.0, 0.0, 1.0).and_then(|p| stroke_fill(p, 0.05)),
+        Shape::Band => PathBuilder::from_circle(0.0, 0.0, 1.0).and_then(|p| stroke_fill(p, 0.1)),
         Shape::Crown => {
             let mut pb = PathBuilder::new();
             let points = [(-0.5, 0.0), (-0.56, -0.5), (-0.27, -0.24), (0.0, -0.62), (0.27, -0.24), (0.56, -0.5), (0.5, 0.0)];
@@ -226,6 +259,45 @@ fn made(shape: Shape) -> Option<Path> {
             pb.finish().and_then(|p| stroke_fill(p, 0.16))
         }
         Shape::Drop => super::acts::drop_path(),
+        Shape::Mirrors => {
+            let mut pb = PathBuilder::new();
+            for i in -3..=3 {
+                // Rows, and the columns between them, closer together toward the edge.
+                let a = i as f32 / 4.0 * PI / 2.0;
+                let (y, half) = (a.sin(), a.cos());
+                pb.move_to(-half, y);
+                pb.line_to(half, y);
+                pb.move_to(0.0, -1.0);
+                pb.cubic_to(1.33 * a.sin(), -0.75, 1.33 * a.sin(), 0.75, 0.0, 1.0);
+            }
+            pb.finish().and_then(|p| stroke_fill(p, 0.045))
+        }
+        Shape::Flake => {
+            let mut pb = PathBuilder::new();
+            for i in 0..6 {
+                let way = |r: f32, off: f32| { let a = i as f32 * PI / 3.0 + off; (r * a.cos(), r * a.sin()) };
+                pb.move_to(0.0, 0.0);
+                pb.line_to(way(1.0, 0.0).0, way(1.0, 0.0).1);
+                pb.move_to(way(0.9, 0.3).0, way(0.9, 0.3).1);
+                pb.line_to(way(0.55, 0.0).0, way(0.55, 0.0).1);
+                pb.line_to(way(0.9, -0.3).0, way(0.9, -0.3).1);
+            }
+            pb.finish().and_then(|p| stroke_fill(p, 0.13))
+        }
+        Shape::Dome => {
+            let mut pb = PathBuilder::new();
+            pb.move_to(-1.0, 0.0);
+            pb.cubic_to(-1.0, -1.33, 1.0, -1.33, 1.0, 0.0);
+            pb.close();
+            pb.finish()
+        }
+        Shape::Heart => icons::path(Icon::Heart),
+        Shape::Note => icons::path(Icon::Note),
+        Shape::Arc => {
+            let mut pb = PathBuilder::new();
+            (0..=18).map(|i| (i as f32 * 3.0).to_radians()).enumerate().for_each(|(i, a)| if i == 0 { pb.move_to(a.cos(), a.sin()) } else { pb.line_to(a.cos(), a.sin()) });
+            pb.finish().and_then(|p| stroke_fill(p, 0.012))
+        }
     }
 }
 
@@ -245,12 +317,21 @@ const RED: Rgba = rgb(0.86, 0.1, 0.12);
 const GREEN: Rgba = rgb(0.3, 1.0, 0.45);
 const SICK: Rgba = rgb(0.56, 0.75, 0.38);
 const ICE: Rgba = rgb(0.5, 0.82, 1.0);
+const PINK: Rgba = rgb(1.0, 0.36, 0.56);
 const VIOLET: Rgba = rgb(0.62, 0.42, 1.0);
+const SIREN: [Rgba; 2] = [rgb(1.0, 0.16, 0.2), rgb(0.24, 0.48, 1.0)];
+
+/// How bright the red and the blue light are at `tau`: in turns, and slow enough to look at.
+fn siren(tau: f32) -> [f32; 2] {
+    let x = (tau * TAU * 1.25).sin();
+    [x, -x].map(|x| clamp01f(0.5 + 1.1 * x))
+}
+
 impl Stunt {
     /// The color it has, and what else is done with that.
     pub fn look(self) -> Fx {
         let (color, effect) = match self {
-            Stunt::Divine | Stunt::King | Stunt::Frame | Stunt::Fame | Stunt::Braid => (None, Effect::Gold),
+            Stunt::Divine | Stunt::King | Stunt::Frame | Stunt::Fame | Stunt::Braid | Stunt::Cash => (None, Effect::Gold),
             Stunt::Demon | Stunt::Blaze | Stunt::Meteor => (None, Effect::Fire),
             Stunt::Angel => (None, Effect::Silver),
             Stunt::Robot | Stunt::Glue => (Some(GREEN), Effect::None),
@@ -258,6 +339,9 @@ impl Stunt {
             Stunt::Bolt => (Some(ICE), Effect::Neon),
             Stunt::Portal => (Some(VIOLET), Effect::Neon),
             Stunt::Zombie => (Some(SICK), Effect::None),
+            Stunt::Snow => (None, Effect::Ice),
+            Stunt::Kisses => (Some(PINK), Effect::None),
+            Stunt::Sunny => (Some(rgb(1.0, 0.84, 0.36)), Effect::None),
             _ => (None, Effect::None),
         };
         Fx { color, effect }
@@ -265,7 +349,7 @@ impl Stunt {
 
     /// Whether its letters go each their own way.
     pub fn parts(self) -> bool {
-        matches!(self, Stunt::Robot | Stunt::Hop | Stunt::Chatter | Stunt::Somersault | Stunt::Blast | Stunt::Melt | Stunt::Zombie | Stunt::Tug | Stunt::Piano | Stunt::Reload | Stunt::Buried)
+        matches!(self, Stunt::Robot | Stunt::Hop | Stunt::Party | Stunt::Police | Stunt::Music | Stunt::Chatter | Stunt::Somersault | Stunt::Blast | Stunt::Melt | Stunt::Zombie | Stunt::Tug | Stunt::Piano | Stunt::Reload | Stunt::Buried)
     }
 
     /// What it does to the word as a whole.
@@ -318,6 +402,14 @@ impl Stunt {
                 s.skew += 0.14 + 0.5 * k - 0.32 * (rest(15.0, 0.3) - k).clamp(-1.0, 1.0) * clamp01f(tau * 8.0);
                 s.cy += (wall * 60.0).sin() * z * 0.008;
             }
+            Stunt::Police => {
+                // It brakes, and leans into that.
+                let k = into(0.6);
+                s.cx -= k * z * 5.0;
+                // The lights color it, not how far it's sung.
+                s.sing = None;
+                s.skew += 0.45 * k - 0.22 * (rest(13.0, 0.3) - k).clamp(-1.0, 1.0) * clamp01f(tau * 6.0);
+            }
             Stunt::Bolt => {
                 let hit = (1.0 - tau / 0.5).clamp(0.0, 1.0);
                 s.cx += wobble(ctx.wall, 2.0) * z * 0.09 * hit;
@@ -361,6 +453,11 @@ impl Stunt {
                 s.rot += 10.0 * q;
                 s.sy *= 1.0 + 0.05 * (wall * 2.0).sin() * q;
             }
+            Stunt::Cheers => {
+                s.rot += 5.0 * (wall * 2.6).sin() * clamp01f(tau / 0.4);
+                s.cy += z * 0.03 * (wall * 3.1).cos();
+            }
+            Stunt::Party => s.rot += 3.0 * (tau * TAU * 1.0).sin() * clamp01f(tau / 0.3),
             Stunt::Bass => s.size *= 1.0 + 0.16 * (1.0 - (tau / 0.42).fract()).powi(3) * clamp01f((2.2 - tau) / 0.6),
             Stunt::Tug => s.cx += z * 0.12 * (tau * 11.0).sin() * clamp01f((1.6 - tau) / 0.5),
             Stunt::Grow => s.size *= lerp(lerp(1.0, 1.42, ease_out_back(clamp01f(tau / 0.5))), room, ease_in_out(clamp01f((tau - 0.7) / 0.5))),
@@ -385,10 +482,11 @@ impl Stunt {
                 let jerk = |salt: u64| ((rand01(tick ^ salt, i as u64) * 3.0).floor() - 1.0) * if rand01(tick, i as u64 + 9) < 0.35 { 1.0 } else { 0.0 };
                 (0.0, jerk(1) * 0.07 + (1.0 - q) * 0.5, jerk(2) * 7.0, 1.0, 1.0, q)
             }
-            Stunt::Hop => {
+            Stunt::Hop | Stunt::Party => {
                 let up = (PI * (tau * 3.0 - k * 0.2)).sin().abs() * clamp01f((tau - k * 0.05) * 9.0) * calm(2.4);
                 (0.0, -0.36 * up, 9.0 * up * if i % 2 == 0 { 1.0 } else { -1.0 }, 1.0 - 0.08 * up, 1.0 + 0.12 * up, 1.0)
             }
+            Stunt::Music => (0.0, -0.13 * (tau * 6.5 - k * 0.7).sin() * clamp01f(tau / 0.25), 5.0 * (tau * 6.5 - k * 0.7).cos() * clamp01f(tau / 0.25), 1.0, 1.0, 1.0),
             Stunt::Chatter => {
                 let open = (tau * 27.0 + k * 1.3).sin() * calm(1.5);
                 (0.0, 0.05 * open, 0.0, 1.0 - 0.12 * open, 1.0 + 0.4 * open, 1.0)
@@ -436,8 +534,28 @@ impl Builder<'_, '_> {
             // The ground stays where it is while the letter sinks: 0.2 under the word's middle.
             *path = Arc::new(path.cut(&[(-2.0, -3.0), (2.0, -3.0), (2.0, 0.2 - dy), (-2.0, 0.2 - dy)]));
         }
+        if let (Stunt::Party, Item::Shape { color, gradient: None, .. }) = (st, &mut item) {
+            // The lights go over it.
+            let on = (act.tau * 3.2) as usize + i;
+            *color = self.ctx.theme.tints[on % 4].lerp(self.ctx.theme.active, 0.25).with_alpha(color.a);
+        }
+        if let (Stunt::Police, Item::Shape { color, gradient: None, .. }) = (st, &mut item) {
+            // Its left in the red light and its right in the blue one, and then the other way.
+            let on = siren(act.tau);
+            let side = clamp01f(0.5 + 1.4 * cx / (n as f32 * 0.55).max(0.6));
+            let (red, blue) = (lerp(on[0], on[1], side), lerp(on[1], on[0], side));
+            let lit = SIREN[0].lerp(SIREN[1], blue / (red + blue).max(0.01));
+            *color = lit.lerp(rgb(1.0, 1.0, 1.0), if self.ctx.theme.dark { 0.24 } else { 0.0 }).with_alpha(color.a);
+        }
         super::acts::fade(&mut item, seen);
         self.push(item);
+    }
+
+    /// A line of light across the middle, so long and high.
+    pub(super) fn streak(&mut self, (long, high): (f32, f32), color: Rgba) {
+        if let Some(path) = shape(Shape::Dot) {
+            self.push(Item::Shape { path, ts: Transform::from_translate(self.ctx.anchor.0, self.ctx.anchor.1).pre_scale(long / 2.0, high / 2.0), color, shadow: None, gradient: None, glow: None, stroke: None });
+        }
     }
 
     /// Draws `shape` as `to` has it, in ems around the middle of the word `s`.
@@ -454,6 +572,25 @@ impl Builder<'_, '_> {
         self.push(Item::Shape { path, ts, color, shadow: None, gradient, glow: None, stroke: None });
     }
 
+    /// `n` of `kind` on their way up from the word, or down on it, for as long as it's there: how
+    /// large they are, and the color of each.
+    fn drifting(&mut self, s: &WordSpec, act: &Act, half: f32, (kind, n, size): (Shape, usize, f32), up: bool, color: impl Fn(usize) -> Rgba) {
+        for i in 0..n {
+            let r = |salt: u64| rand01(act.key ^ (salt * 131), i as u64);
+            let q = act.tau * (0.42 + 0.26 * r(1)) - 0.9 * i as f32 / n as f32;
+            if q <= 0.0 {
+                continue;
+            }
+            let q = q.fract();
+            let x = (r(2) - 0.5) * 2.0 * (half + 0.7) + 0.16 * (q * 9.0 + i as f32).sin();
+            let y = if up { 0.35 - 2.1 * q } else { -1.7 + 2.6 * q };
+            let big = size * lerp(0.65, 1.3, r(3)) * clamp01f(q * 6.0);
+            let turn = if up { 16.0 * (q * 7.0 + i as f32).sin() } else { 360.0 * (r(4) + q * (r(5) - 0.5) * 2.0) };
+            let seen = s.color.a * (1.0 - q).min(q * 3.0).clamp(0.0, 0.4) / 0.4;
+            self.prop(s, kind, Transform::from_translate(x, y).pre_rotate(turn).pre_scale(big, big), color(i).mul_alpha(seen));
+        }
+    }
+
     /// What's behind the word, `half` as wide, in ems.
     pub(super) fn stunt_behind(&mut self, st: Stunt, act: &Act, s: &WordSpec, half: f32) {
         let (tau, wall, a) = (act.tau, self.ctx.wall as f32, s.color.a);
@@ -461,6 +598,76 @@ impl Builder<'_, '_> {
         let at = |x: f32, y: f32, sx: f32, sy: f32| Transform::from_translate(x, y).pre_scale(sx, sy);
         let theme = self.ctx.theme;
         match st {
+            Stunt::Party => {
+                // Beams from above that swing, each in a color of its own.
+                let k = a * 0.3 * clamp01f(tau / 0.3);
+                for i in 0..5 {
+                    let c = theme.tints[i % 4];
+                    let light = Arc::new(Gradient { stops: vec![(0.0, c.with_alpha(k)), (1.0, c.with_alpha(0.0))], p0: (0.0, 0.0), p1: (0.0, 1.0), repeat: false });
+                    let to = at(0.0, -1.55, 1.0, 1.0).pre_rotate((i as f32 - 2.0) * 34.0 + 16.0 * (wall * (1.3 + 0.3 * i as f32) + i as f32).sin()).pre_scale(1.3, 3.6);
+                    self.prop_with(s, Shape::Cone, to, c.with_alpha(k), Some(light));
+                }
+                // What the mirrors throw about.
+                for i in 0..18 {
+                    let turn = i as f32 * 2.4 + wall * 0.9;
+                    let far = 0.5 + 1.1 * r(7, i);
+                    self.prop(s, Shape::Dot, at(turn.cos() * (half + 0.6) * far, turn.sin() * 0.9 * far, 0.045, 0.045), theme.tints[i % 4].with_alpha(a * 0.75 * clamp01f(tau / 0.4) * (0.5 + 0.5 * (wall * 6.0 + i as f32 * 1.9).sin())));
+                }
+                self.spark(Spark::Confetti, act.key, tau, (s.cx, s.cy), s.size * 0.8, a);
+            }
+            Stunt::Police => {
+                let q = clamp01f((tau - 0.12) / 0.35);
+                for (i, (c, on)) in SIREN.into_iter().zip(siren(tau)).enumerate() {
+                    let side = if i == 0 { -1.0 } else { 1.0 };
+                    // The light on what's around it.
+                    for ring in 0..8 {
+                        let far = 1.9 - 0.21 * ring as f32;
+                        self.prop(s, Shape::Dot, at(side * (0.35 + half * 0.55), -0.55, far * 1.5, far), c.with_alpha(a * q * 0.036 * on));
+                    }
+                    // Two beams each, that go round.
+                    for k in 0..2 {
+                        let turn = (tau * 2.6 + i as f32 * PI + k as f32 * PI * 0.5).sin();
+                        let light = c.with_alpha(a * q * 0.42 * (0.3 + 0.7 * on));
+                        let fall = Arc::new(Gradient { stops: vec![(0.0, light), (1.0, c.with_alpha(0.0))], p0: (0.0, 0.0), p1: (0.0, 1.0), repeat: false });
+                        self.prop_with(s, Shape::Cone, at(side * 0.3, -0.95, 1.0, 1.0).pre_rotate(-side * 90.0 + 62.0 * turn).pre_scale(1.0, 3.6 + half * 0.5), light, Some(fall));
+                    }
+                }
+            }
+            Stunt::Sunny => {
+                let q = ease_out_cubic(clamp01f(tau / 0.6));
+                let k = a * 0.34 * q;
+                let c = rgb(1.0, 0.76, 0.2);
+                let light = Arc::new(Gradient { stops: vec![(0.0, c.with_alpha(k)), (1.0, c.with_alpha(0.0))], p0: (0.0, 0.0), p1: (1.0, 0.0), repeat: false });
+                self.prop(s, Shape::Dot, at(0.0, 0.0, 0.95 * q, 0.95 * q), c.with_alpha(k));
+                for i in 0..12 {
+                    let long = (half + if i % 2 == 0 { 1.4 } else { 0.9 }) * q;
+                    self.prop_with(s, Shape::Ray, at(0.0, 0.0, 1.0, 1.0).pre_rotate(30.0 * i as f32 + wall * 14.0).pre_scale(long, long * 1.3), c.with_alpha(k), Some(light.clone()));
+                }
+            }
+            Stunt::Smoke => {
+                for i in 0..14 {
+                    let q = tau * (0.3 + 0.16 * r(1, i)) - i as f32 / 14.0 * 0.6;
+                    if q <= 0.0 {
+                        continue;
+                    }
+                    let q = q.fract();
+                    let size = lerp(0.16, 0.75, q) * (0.7 + 0.6 * r(2, i));
+                    let to = at((r(3, i) - 0.5) * 2.0 * half + 0.35 * (q * 4.0 + i as f32).sin() * q, 0.2 - 1.7 * q, size, size);
+                    // Softer toward the edge.
+                    for (k, seen) in [(1.0, 0.045), (0.8, 0.05), (0.58, 0.05), (0.36, 0.045)] {
+                        self.prop(s, Shape::Dot, to.pre_scale(k, k), theme.passive.with_alpha(a * seen * (PI * q).sin()));
+                    }
+                }
+            }
+            Stunt::Starry => {
+                for i in 0..13 {
+                    let q = ease_out_back(clamp01f((tau - 0.05 * i as f32) / 0.35)).max(0.0);
+                    let turn = TAU * (i as f32 + 0.6 * r(1, i)) / 13.0;
+                    let size = q * lerp(0.05, 0.17, r(2, i)) * (0.75 + 0.25 * (wall * 4.0 + i as f32 * 2.0).sin());
+                    let to = at(turn.cos() * (half + 0.35 + 0.5 * r(3, i)), turn.sin() * (0.75 + 0.4 * r(4, i)), 1.0, 1.0).pre_rotate(wall * 20.0).pre_scale(size, size);
+                    self.prop(s, Shape::Star, to, theme.tints[i % 4].lerp(rgb(1.0, 0.95, 0.75), 0.6).with_alpha(a * clamp01f(q)));
+                }
+            }
             Stunt::Divine => {
                 let long = (half + 1.5) * ease_out_expo(clamp01f(tau / 0.7));
                 let k = a * lerp(0.5, 0.2, clamp01f((tau - 0.3) / 1.2));
@@ -603,6 +810,60 @@ impl Builder<'_, '_> {
         // How far something is that comes a little after the word.
         let pop = |from: f32, len: f32| clamp01f((tau - from) / len);
         match st {
+            Stunt::Party => {
+                // Down on its cord, and round it goes.
+                let q = ease_out_back(clamp01f(tau / 0.55));
+                let (y, big) = (lerp(-4.0, -1.18, q), 0.4);
+                self.prop(s, Shape::Square, at(0.0, y - big - 1.5, 0.025, 3.0), theme.passive.with_alpha(a * 0.6));
+                self.prop(s, Shape::Dot, at(0.0, y, big, big), rgb(0.66, 0.7, 0.78).with_alpha(a));
+                for i in 0..7 {
+                    // Light runs over it from one side to the other.
+                    let k = (wall * 0.55 + i as f32 / 7.0).fract() * 2.0 - 1.0;
+                    let row = ((i * 3) % 7) as f32 / 7.0 * 1.5 - 0.65;
+                    let wide = (1.0 - row * row).max(0.0).sqrt();
+                    self.prop(s, Shape::Square, at(k * wide * big * 0.9, y + row * big, 0.13 * (1.0 - k * k).max(0.05), 0.085), theme.tints[i % 4].lerp(rgb(1.0, 1.0, 1.0), 0.45).with_alpha(a * (1.0 - k * k)));
+                }
+                self.prop(s, Shape::Mirrors, at(0.0, y, big, big), rgb(0.2, 0.22, 0.3).with_alpha(a * 0.55));
+                let glint = (wall * 3.0).sin().max(0.0);
+                self.prop(s, Shape::Star, at(-0.16, y - 0.17, 1.0, 1.0).pre_rotate(wall * 60.0).pre_scale(0.15 * glint, 0.15 * glint), rgb(1.0, 1.0, 1.0).with_alpha(a));
+            }
+            Stunt::Police => {
+                // The bar drops on it once it stands.
+                let q = ease_out_bounce(pop(0.12, 0.45));
+                let (y, seen, on) = (lerp(-2.2, -0.74, q), a * pop(0.12, 0.1), siren(tau));
+                for (i, side) in [-1.0f32, 1.0].into_iter().enumerate() {
+                    let (c, dark) = (SIREN[i], SIREN[i].lerp(rgb(0.0, 0.0, 0.0), 0.55));
+                    self.prop(s, Shape::Dome, at(side * 0.3, y, 0.21, 0.25), dark.lerp(c.lerp(rgb(1.0, 1.0, 1.0), 0.3), on[i]).with_alpha(seen));
+                    self.prop(s, Shape::Dot, at(side * 0.3, y - 0.1, 0.36, 0.3), c.with_alpha(seen * 0.35 * on[i]));
+                    self.prop(s, Shape::Dot, at(side * 0.3 - 0.06, y - 0.13, 0.045, 0.045), rgb(1.0, 1.0, 1.0).with_alpha(seen * (0.3 + 0.7 * on[i])));
+                }
+                self.prop(s, Shape::Square, at(0.0, y - 0.07, 0.12, 0.14), rgb(0.86, 0.88, 0.92).with_alpha(seen));
+                self.prop(s, Shape::Square, at(0.0, y + 0.03, 1.16, 0.075), rgb(0.16, 0.17, 0.21).with_alpha(seen));
+                self.prop(s, Shape::Square, at(0.0, y + 0.09, 0.86, 0.05), rgb(0.55, 0.57, 0.63).with_alpha(seen));
+            }
+            Stunt::Music => self.drifting(s, act, half, (Shape::Note, 7, 0.42), true, |i| theme.tints[i % 4]),
+            Stunt::Kisses => self.drifting(s, act, half, (Shape::Heart, 9, 0.36), true, |i| PINK.lerp(rgb(1.0, 0.75, 0.82), 0.3 * (i % 3) as f32)),
+            Stunt::Cheers => {
+                self.drifting(s, act, half, (Shape::Dot, 12, 0.05), true, |_| rgb(1.0, 0.93, 0.7).with_alpha(0.8));
+                self.drifting(s, act, half, (Shape::Band, 11, 0.09), true, |_| rgb(1.0, 0.88, 0.5));
+            }
+            Stunt::Petals => self.drifting(s, act, half, (Shape::Leaf, 13, 0.24), false, |i| rgb(1.0, 0.6, 0.72).lerp(rgb(1.0, 0.92, 0.95), 0.4 * (i % 3) as f32)),
+            Stunt::Snow => self.drifting(s, act, half, (Shape::Flake, 15, 0.1), false, |_| rgb(0.92, 0.97, 1.0)),
+            Stunt::Cash => {
+                for i in 0..9 {
+                    let q = tau * (0.4 + 0.2 * r(1, i)) - i as f32 / 9.0 * 0.8;
+                    if q <= 0.0 {
+                        continue;
+                    }
+                    let q = q.fract();
+                    let flip = (q * 11.0 + i as f32).cos();
+                    let x = (r(2, i) - 0.5) * 2.0 * (half + 0.6) + 0.25 * (q * 6.0 + i as f32).sin();
+                    let to = at(x, -1.7 + 2.7 * q, 1.0, 1.0).pre_rotate(28.0 * (q * 5.0 + i as f32).sin()).pre_scale(0.5, 0.25 * flip.abs().max(0.1));
+                    let seen = a * (PI * q).sin().min(0.5) * 2.0;
+                    self.prop(s, Shape::Square, to, rgb(0.33, 0.62, 0.38).lerp(rgb(0.6, 0.85, 0.6), 0.5 * flip.max(0.0)).with_alpha(seen));
+                    self.prop(s, Shape::Dot, to.pre_scale(0.16, 0.32), rgb(0.85, 0.95, 0.8).with_alpha(seen));
+                }
+            }
             Stunt::Divine | Stunt::Angel => {
                 let q = ease_out_back(pop(0.12, 0.4)).max(0.0);
                 let c = if st == Stunt::Angel { rgb(1.0, 0.95, 0.72) } else { GOLD };

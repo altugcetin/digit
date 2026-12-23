@@ -18,12 +18,21 @@ pub enum Icon {
     Note,
     Map,
     Sparkle,
+    // Digit's own.
+    Rain,
+    City,
+    Home,
+    Clock,
+    Film,
+    Butterfly,
+    Phone,
+    Key,
 }
 
 const WORDS: &[(Icon, &[&str])] = &[
     (Icon::Eye, &["eye", "eyes", "göz", "gözler", "gözlerin", "gözlerim", "gözüm", "gözün", "ojos", "yeux", "augen"]),
     (Icon::Moon, &["night", "nights", "tonight", "midnight", "moon", "gece", "geceler", "geceyi", "gecede", "ay", "noche", "nuit", "nacht", "luna"]),
-    (Icon::Waves, &["sea", "ocean", "wave", "waves", "water", "river", "rain", "deniz", "denize", "okyanus", "dalga", "dalgalar", "yağmur", "mar", "mer"]),
+    (Icon::Waves, &["sea", "ocean", "wave", "waves", "water", "river", "deniz", "denize", "okyanus", "dalga", "dalgalar", "mar", "mer"]),
     (Icon::Heart, &["love", "heart", "hearts", "aşk", "aşkım", "kalp", "kalbim", "kalbin", "sevgi", "amor", "corazón", "coeur", "liebe"]),
     (Icon::Star, &["star", "stars", "yıldız", "yıldızlar", "estrella", "étoile"]),
     (Icon::Sun, &["sun", "sunshine", "sunrise", "güneş", "sol", "soleil", "sonne"]),
@@ -31,6 +40,14 @@ const WORDS: &[(Icon, &[&str])] = &[
     (Icon::Note, &["song", "songs", "music", "melody", "sing", "singing", "şarkı", "şarkılar", "müzik", "canción", "musique"]),
     (Icon::Map, &["map", "maps", "harita"]),
     (Icon::Sparkle, &["dream", "dreams", "magic", "rüya", "rüyalar", "sueño", "rêve"]),
+    (Icon::Rain, &["rain", "rains", "raining", "cloud", "clouds", "yağmur", "yağmurlar", "yağmurda", "bulut", "bulutlar", "lluvia", "pluie", "regen"]),
+    (Icon::City, &["city", "cities", "town", "downtown", "şehir", "şehri", "şehirde", "şehirler", "ciudad", "ville", "stadt"]),
+    (Icon::Home, &["home", "house", "ev", "eve", "evim", "evde", "evimde", "casa", "maison"]),
+    (Icon::Clock, &["time", "clock", "hour", "hours", "minute", "minutes", "zaman", "saat", "saatler", "dakika", "tiempo", "zeit"]),
+    (Icon::Film, &["movie", "movies", "film", "films", "cinema", "scene", "filmi", "filmler", "sinema", "sahne", "película", "cine"]),
+    (Icon::Butterfly, &["butterfly", "butterflies", "kelebek", "kelebekler", "mariposa", "papillon"]),
+    (Icon::Phone, &["phone", "telephone", "phones", "telefon", "telefonu", "telefonum", "teléfono", "téléphone"]),
+    (Icon::Key, &["key", "keys", "anahtar", "anahtarı", "llave"]),
 ];
 
 pub fn icon_for(word: &str) -> Option<Icon> {
@@ -61,6 +78,14 @@ fn make(icon: Icon) -> Option<Path> {
         Icon::Note => note(),
         Icon::Map => map(),
         Icon::Sparkle => sparkle(),
+        Icon::Rain => rain(),
+        Icon::City => city(),
+        Icon::Home => home(),
+        Icon::Clock => clock(),
+        Icon::Film => film(),
+        Icon::Butterfly => butterfly(),
+        Icon::Phone => phone(),
+        Icon::Key => key(),
     }
 }
 
@@ -231,6 +256,87 @@ fn sparkle() -> Option<Path> {
     pb.finish()
 }
 
+/// Lines from point to point, each `width` wide.
+fn lines(all: &[&[(f32, f32)]], width: f32) -> Option<Path> {
+    let mut pb = PathBuilder::new();
+    for line in all {
+        line.iter().enumerate().for_each(|(i, (x, y))| if i == 0 { pb.move_to(*x, *y) } else { pb.line_to(*x, *y) });
+    }
+    stroke_to_fill(pb.finish()?, width)
+}
+
+fn both(a: Option<Path>, b: Option<Path>) -> Option<Path> {
+    let mut pb = PathBuilder::new();
+    pb.push_path(&a?);
+    pb.push_path(&b?);
+    pb.finish()
+}
+
+fn rain() -> Option<Path> {
+    let mut pb = PathBuilder::new();
+    pb.move_to(-0.28, 0.12);
+    pb.cubic_to(-0.56, 0.12, -0.56, -0.24, -0.29, -0.23);
+    pb.cubic_to(-0.24, -0.54, 0.2, -0.54, 0.24, -0.23);
+    pb.cubic_to(0.54, -0.26, 0.54, 0.12, 0.28, 0.12);
+    pb.close();
+    both(pb.finish(), lines(&[&[(-0.22, 0.27), (-0.28, 0.44)], &[(0.02, 0.27), (-0.04, 0.44)], &[(0.26, 0.27), (0.2, 0.44)]], 0.09))
+}
+
+fn city() -> Option<Path> {
+    let mut pb = PathBuilder::new();
+    pb.move_to(-0.48, 0.44);
+    for (x, y) in [(-0.48, -0.04), (-0.24, -0.04), (-0.24, -0.34), (-0.12, -0.46), (0.0, -0.34), (0.0, 0.04), (0.08, 0.04), (0.08, -0.2), (0.28, -0.2), (0.28, 0.12), (0.48, 0.12), (0.48, 0.44)] {
+        pb.line_to(x, y);
+    }
+    pb.close();
+    pb.finish()
+}
+
+fn home() -> Option<Path> {
+    lines(&[&[(-0.46, -0.02), (0.0, -0.42), (0.46, -0.02)], &[(-0.32, -0.08), (-0.32, 0.4), (0.32, 0.4), (0.32, -0.08)], &[(0.0, 0.38), (0.0, 0.14)]], 0.1)
+}
+
+fn clock() -> Option<Path> {
+    let face = PathBuilder::from_circle(0.0, 0.0, 0.42).and_then(|p| stroke_to_fill(p, 0.09));
+    both(face, lines(&[&[(0.0, -0.24), (0.0, 0.0), (0.16, 0.1)]], 0.09))
+}
+
+fn film() -> Option<Path> {
+    // A clapper, open.
+    let mut pb = PathBuilder::new();
+    pb.move_to(-0.46, -0.08);
+    for (x, y) in [(0.46, -0.08), (0.46, 0.42), (-0.46, 0.42)] {
+        pb.line_to(x, y);
+    }
+    pb.close();
+    both(pb.finish(), lines(&[&[(-0.42, -0.2), (-0.26, -0.24)], &[(-0.1, -0.28), (0.08, -0.33)], &[(0.24, -0.37), (0.4, -0.41)]], 0.13))
+}
+
+fn butterfly() -> Option<Path> {
+    let mut pb = PathBuilder::new();
+    for k in [-1.0f32, 1.0] {
+        pb.move_to(0.03 * k, -0.04);
+        pb.cubic_to(0.12 * k, -0.46, 0.5 * k, -0.52, 0.48 * k, -0.24);
+        pb.cubic_to(0.47 * k, -0.02, 0.24 * k, 0.04, 0.03 * k, 0.02);
+        pb.close();
+        pb.move_to(0.03 * k, 0.05);
+        pb.cubic_to(0.24 * k, 0.04, 0.42 * k, 0.12, 0.35 * k, 0.32);
+        pb.cubic_to(0.27 * k, 0.5, 0.08 * k, 0.36, 0.03 * k, 0.05);
+        pb.close();
+    }
+    both(pb.finish(), lines(&[&[(0.0, -0.16), (0.0, 0.28)], &[(-0.1, -0.4), (0.0, -0.18), (0.1, -0.4)]], 0.045))
+}
+
+fn phone() -> Option<Path> {
+    let edge = [(-0.24, -0.44), (0.24, -0.44), (0.24, 0.44), (-0.24, 0.44), (-0.24, -0.44), (0.24, -0.44)];
+    lines(&[&edge, &[(-0.05, 0.3), (0.05, 0.3)]], 0.09)
+}
+
+fn key() -> Option<Path> {
+    let bow = PathBuilder::from_circle(-0.26, 0.0, 0.19).and_then(|p| stroke_to_fill(p, 0.1));
+    both(bow, lines(&[&[(-0.07, 0.0), (0.46, 0.0), (0.46, 0.18)], &[(0.27, 0.0), (0.27, 0.14)]], 0.1))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -239,7 +345,7 @@ mod tests {
     fn all_icons_build() {
         for icon in [
             Icon::Eye, Icon::Moon, Icon::Waves, Icon::Heart, Icon::Star, Icon::Sun, Icon::Flame, Icon::Note,
-            Icon::Map, Icon::Sparkle,
+            Icon::Map, Icon::Sparkle, Icon::Rain, Icon::City, Icon::Home, Icon::Clock, Icon::Film, Icon::Butterfly, Icon::Phone, Icon::Key,
         ] {
             assert!(path(icon).is_some(), "{icon:?}");
         }

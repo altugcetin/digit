@@ -13,6 +13,8 @@ pub struct Theme {
     /// 3D offset color for giant words.
     pub extrude: Rgba,
     pub shadow: Rgba,
+    /// What flies about behind the words: some colors that go with the accent.
+    pub tints: [Rgba; 4],
     /// Background under the text is dark.
     pub dark: bool,
 }
@@ -34,6 +36,10 @@ impl Theme {
             box_text: if dark { white } else { ensure_contrast(accent, box_fill, 4.5, false) },
             extrude: if dark { Hsl::new(hue.h, hue.s.min(0.6), 0.24).to_rgba() } else { Hsl::new(hue.h, hue.s, 0.66).to_rgba() },
             shadow: black.with_alpha(if dark { 0.4 } else { 0.14 }),
+            tints: {
+                let near = |turn: f32, l: f32| ensure_contrast(Hsl::new(hue.h + turn, hue.s.max(0.35), l).to_rgba(), behind, 1.8, dark);
+                [near(0.0, 0.6), near(28.0, 0.68), near(-32.0, 0.55), near(8.0, 0.8)]
+            },
             dark,
         }
     }

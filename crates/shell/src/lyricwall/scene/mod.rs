@@ -15,10 +15,14 @@
 
 mod acts;
 mod chat;
+mod cuts;
+mod moves;
 mod presets;
+mod sparks;
 mod story;
 mod stunts;
 mod styles;
+mod wheel;
 mod wild;
 
 use std::hash::{Hash, Hasher};
@@ -32,7 +36,7 @@ use crate::lyricwall::config::StyleCfg;
 use crate::lyricwall::fx::{self, Effect, Fx};
 use crate::lyricwall::lean::{Lean, Way};
 use crate::lyricwall::icons::{self, Icon};
-use crate::lyricwall::lyrics::{Lyrics, Word};
+use crate::lyricwall::lyrics::{Line, Lyrics, Word};
 use crate::lyricwall::palette::Theme;
 use crate::lyricwall::player::Snapshot;
 use crate::lyricwall::text::{Fonts, Shaped, W_BOLD, W_HEAVY};
@@ -40,6 +44,7 @@ use crate::lyricwall::text::{Fonts, Shaped, W_BOLD, W_HEAVY};
 #[cfg(test)]
 pub use presets::preset_names;
 use presets::{Layout, Preset};
+use story::Part;
 pub use story::Story;
 pub use stunts::Stunt;
 pub use wild::StarLetter;
@@ -138,11 +143,18 @@ pub fn build(snap: &Snapshot, ctx: &Ctx, fonts: &mut Fonts, items: &mut Vec<Item
 
     if let Some(ly) = snap.lyrics.as_deref() {
         let cur = ly.line_index_at(t);
+        // Behind all of it.
+        for l in story.lit.iter().rev().skip_while(|l| l.at > t).take_while(|l| t - l.at < sparks::BURN).filter(|_| ctx.moves) {
+            let mut b = Builder::new(ctx, fonts, items);
+            let alpha = b.opacity();
+            b.spark(l.what, l.key, (t - l.at) as f32, ctx.anchor, ctx.base * 1.9 * l.big, alpha);
+            (timing.fast, timing.visible) = (true, true);
+        }
         if let Some(c) = cur {
             let preset = story.parts[c].style;
             // Lines in the same flowing preset continue one column.
             let mut first = c;
-            if preset.flows() {
+            if preset.flows() || preset.rolls() {
                 while first > 0
                     && c - first < 3
                     && story.parts[first - 1].style.name == preset.name
@@ -155,13 +167,13 @@ pub fn build(snap: &Snapshot, ctx: &Ctx, fonts: &mut Fonts, items: &mut Vec<Item
             // The line before the group leaves with its own preset's exit, unless it turns into
             // this one.
             if first > 0 && !story.parts[first - 1].on {
-                let exit = ((t - story.parts[first - 1].end) / LINE_FADE).clamp(0.0, 1.0) as f32;
+                let exit = ((t - story.parts[first - 1].end) / story.parts[first - 1].fade).clamp(0.0, 1.0) as f32;
                 if exit < 1.0 {
                     draw_lines(ctx, fonts, items, ly, (first - 1, first - 1), exit.max(0.001));
                     timing.fast = true;
                 }
             }
-            let exit = ((t - story.parts[c].end) / LINE_FADE).clamp(0.0, 1.0) as f32;
+            let exit = ((t - story.parts[c].end) / story.parts[c].fade).clamp(0.0, 1.0) as f32;
             if exit < 1.0 {
                 draw_lines(ctx, fonts, items, ly, (first, c), exit);
                 timing.visible = true;
@@ -174,7 +186,7 @@ pub fn build(snap: &Snapshot, ctx: &Ctx, fonts: &mut Fonts, items: &mut Vec<Item
                 timing.fast = true;
             }
             // Effects and some presets animate continuously while visible.
-            if preset.always_moving() || group.clone().any(|w| w.start <= t && (w.repeat > 0 || !fx::analyze(&w.text).is_none())) || (first..=c).any(|i| !story.parts[i].acts.is_empty()) {
+            if preset.always_moving() || (story.parts[c].piece.is_some() && t < story.parts[c].end) || group.clone().any(|w| w.start <= t && (w.repeat > 0 || !fx::analyze(&w.text).is_none())) || (first..=c).any(|i| !story.parts[i].acts.is_empty()) {
                 timing.fast = true;
             }
         }
@@ -245,7 +257,30 @@ fn draw_lines(ctx: &Ctx, fonts: &mut Fonts, items: &mut Vec<Item>, ly: &Lyrics, 
             b.acts.extend(ctx.story.parts[i].acts.iter().map(|(w, e)| (&ly.lines[i].words[*w], *e)));
         }
     }
+    if ctx.moves {
+        if part.piece.is_some() && !part.style.runs() && part.style.layout != Layout::Wide {
+            b.glide = glide(&ly.lines[last], part, ctx);
+        }
+        let (comes, goes) = cuts::cuts(&part.style);
+        if comes {
+            b.glide = b.glide.post_concat(cuts::between(ctx.story.seed, first).come((ctx.t - ly.lines[first].start) as f32, own.base, ctx.anchor));
+        }
+        b.cut = goes.then(|| cuts::between(ctx.story.seed, last + 1));
+    }
     b.lines(&part.style, ly, (first, last), ctx.story.seed, exit);
+}
+
+/// Where a piece of a line has got to: it never stands still.
+fn glide(line: &Line, part: &Part, ctx: &Ctx) -> Transform {
+    let tau = (ctx.t - line.start) as f32;
+    let on = tau.min(4.0);
+    let (b, (ax, ay)) = (ctx.base, ctx.anchor);
+    // To the left for the most part, or closer.
+    let (x, k) = match mix64(ctx.story.seed ^ (part.chorus.map_or(0, |c| c.0 as u64 + 1)) ^ hash_str(part.style.name)) % 3 {
+        0 => (0.0, 0.94 + 0.07 * on.min(2.5)),
+        _ => (b * (0.35 - 0.62 * on), 1.0),
+    };
+    Transform::from_translate(ax + x, ay).pre_scale(k, k).pre_translate(-ax, -ay)
 }
 
 fn title_visible(ly: &Lyrics, cur: Option<usize>, t: f64) -> bool {
@@ -423,13 +458,17 @@ pub(crate) struct Builder<'a, 'b> {
     drift: (f32, f32),
     /// Applied after every item's own transform (rocking, exits).
     group: Transform,
+    /// How far a piece of a line has moved.
+    glide: Transform,
+    /// How the line leaves, when that isn't by its style's own exit.
+    cut: Option<cuts::Cut>,
     /// The words that act out what they say (`acts.rs`).
     acts: Vec<(&'a Word, Effect)>,
 }
 
 impl<'a, 'b> Builder<'a, 'b> {
     fn new(ctx: &'a Ctx<'b>, fonts: &'a mut Fonts, items: &'a mut Vec<Item>) -> Self {
-        Self { ctx, fonts, items, drift: drift(ctx), group: Transform::identity(), acts: Vec::new() }
+        Self { ctx, fonts, items, drift: drift(ctx), group: Transform::identity(), glide: Transform::identity(), cut: None, acts: Vec::new() }
     }
 }
 
@@ -467,6 +506,8 @@ pub(crate) struct WordSpec<'s> {
     pub sy: f32,
     /// Horizontal shear.
     pub skew: f32,
+    /// How much further down its right side is, for its width.
+    pub rise: f32,
     /// Rotation pivot, in em above (negative) or below the word center.
     pub pivot_y: f32,
     pub color: Rgba,
@@ -507,6 +548,7 @@ impl<'s> WordSpec<'s> {
             sx: 1.0,
             sy: 1.0,
             skew: 0.0,
+            rise: 0.0,
             pivot_y: 0.0,
             color,
             extrude: false,
@@ -532,6 +574,8 @@ pub(crate) struct Pose {
     pub dx: f32,
     pub dy: f32,
     pub rot: f32,
+    /// How far to the right its top is, for its height.
+    pub lean: f32,
     pub sx: f32,
     pub sy: f32,
     pub alpha: f32,
@@ -540,7 +584,7 @@ pub(crate) struct Pose {
 }
 
 impl Pose {
-    pub const REST: Pose = Pose { dx: 0.0, dy: 0.0, rot: 0.0, sx: 1.0, sy: 1.0, alpha: 1.0, swap: None };
+    pub const REST: Pose = Pose { dx: 0.0, dy: 0.0, rot: 0.0, lean: 0.0, sx: 1.0, sy: 1.0, alpha: 1.0, swap: None };
 }
 
 impl Builder<'_, '_> {
@@ -729,7 +773,7 @@ impl Builder<'_, '_> {
             .pre_translate(0.0, s.pivot_y * s.size)
             .pre_rotate(s.rot)
             .pre_translate(0.0, -s.pivot_y * s.size)
-            .pre_concat(Transform::from_row(1.0, 0.0, -s.skew, 1.0, 0.0, 0.0))
+            .pre_concat(Transform::from_row(1.0, s.rise * s.sx.signum(), -s.skew, 1.0, 0.0, 0.0))
             .pre_scale(s.size * s.stretch * s.sx, s.size * s.sy)
             .pre_translate(-adv / 2.0, cap / 2.0)
     }
@@ -922,24 +966,17 @@ impl Builder<'_, '_> {
             }
         }
 
-        if let Some((icon, pop)) = s.icon {
-            if let Some(path) = icons::path(icon) {
-                let r = 0.62 * pop;
-                let ts_i = ts.pre_translate(adv + 0.38 / s.stretch / s.sx.abs().max(0.01) + 0.31, -cap / 2.0).pre_scale(
-                    r / s.stretch / s.sx.abs().max(0.01),
-                    r,
-                );
-                self.push(Item::Shape {
-                    path: Arc::new(path),
-                    ts: ts_i,
-                    color: self.ctx.theme.passive.with_alpha(a * 0.95),
-                    shadow: None,
-                    gradient: None,
-                    glow: None,
-                    stroke: None,
-                });
-            }
+        if let Some(icon) = s.icon {
+            self.beside(icon, ts.pre_translate(adv + 0.31 + 0.38 / s.stretch / s.sx.abs().max(0.01), -cap / 2.0), s.stretch * s.sx.abs().max(0.01), a);
         }
+    }
+
+    /// Draws a word's icon at `ts`, where things are `wide` times as wide.
+    fn beside(&mut self, (icon, pop): (Icon, f32), ts: Transform, wide: f32, alpha: f32) {
+        let Some(path) = icons::path(icon) else { return };
+        let r = 0.62 * pop;
+        let color = self.ctx.theme.passive.with_alpha(alpha * 0.95);
+        self.push(Item::Shape { path: Arc::new(path), ts: ts.pre_scale(r / wide, r), color, shadow: None, gradient: None, glow: None, stroke: None });
     }
 
     /// Paint a word glyph by glyph; `pose(i, n, glyph_cx)` animates each letter.
@@ -1007,6 +1044,7 @@ impl Builder<'_, '_> {
             let ts = word_ts
                 .pre_translate(g.cx * s.stretch + p.dx, p.dy)
                 .pre_rotate(p.rot)
+                .pre_concat(Transform::from_row(1.0, 0.0, -p.lean, 1.0, 0.0, 0.0))
                 .pre_scale(p.sx, p.sy);
             let grad = grad.map(|g| {
                 Arc::new(Gradient {
@@ -1041,6 +1079,12 @@ impl Builder<'_, '_> {
         if let Some((st, act, half)) = &stunt {
             self.stunt_over(*st, act, &s, *half);
         }
+        if let Some(icon) = s.icon {
+            // Past the last letter, and turned as that is.
+            let p = pose(n.saturating_sub(1), n, letters.advance / 2.0);
+            let ts = word_ts.pre_translate(letters.advance / 2.0 * s.stretch + p.dx + 0.55, p.dy).pre_rotate(p.rot).pre_scale(1.0, p.sy);
+            self.beside(icon, ts, 1.0, base_color.a);
+        }
     }
 
     fn lines(&mut self, preset: &Preset, ly: &Lyrics, (first, idx): (usize, usize), seed: u64, exit: f32) {
@@ -1048,7 +1092,7 @@ impl Builder<'_, '_> {
         let Some(last) = lines.last() else { return };
         let ls = seed ^ (last.start * 1000.0) as u64;
         let saved = self.group;
-        self.group = self.exit_transform(preset, exit);
+        self.group = self.exit_transform(preset, exit).pre_concat(self.glide);
         match preset.layout {
             Layout::Column | Layout::Arc | Layout::Spiral | Layout::Diagonal => self.column(preset, lines, seed, exit),
             Layout::Rows | Layout::Poster | Layout::Vertical => self.rows(preset, last, ls, exit),
@@ -1062,6 +1106,22 @@ impl Builder<'_, '_> {
             Layout::Duet => self.duet(preset, ly, idx, exit),
             Layout::Solo => self.solo(preset, last, exit),
             Layout::Message => self.message(preset, last, exit),
+            Layout::Camera => self.camera(preset, last, ls, exit),
+            Layout::Tunnel => self.tunnel(preset, last, ls, exit),
+            Layout::Ribbon => self.ribbon(preset, last, ls, exit),
+            Layout::Dust => self.dust_words(preset, last, exit),
+            Layout::Wide => self.wide(preset, last, exit),
+            Layout::Dive => self.dive(preset, last, ls, exit),
+            Layout::Warp => self.warp(preset, last, exit),
+            Layout::Drum | Layout::Lens | Layout::Trio | Layout::Torque | Layout::Orbit => {
+                // With the first word of the next line, if that goes on in the same way.
+                let next = ly.lines.get(idx + 1).filter(|n| {
+                    let (a, b) = (&self.ctx.story.parts[idx], &self.ctx.story.parts[idx + 1]);
+                    a.style.name == b.style.name && a.chorus == b.chorus && n.start - last.sung < CONTINUE_GAP
+                });
+                let words: Vec<&Word> = lines.iter().flat_map(|l| &l.words).chain(next.and_then(|n| n.words.first())).collect();
+                self.round(preset, &words, exit);
+            }
         }
         self.group = saved;
     }
@@ -1070,6 +1130,9 @@ impl Builder<'_, '_> {
     fn exit_transform(&self, preset: &Preset, exit: f32) -> Transform {
         if exit <= 0.0 {
             return Transform::identity();
+        }
+        if let Some(cut) = self.cut {
+            return cut.go(exit, self.ctx.base, self.ctx.anchor);
         }
         let e = ease_in_out(exit);
         let (ax, ay) = self.ctx.anchor;

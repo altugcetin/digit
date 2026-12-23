@@ -40,6 +40,33 @@ pub enum Layout {
     Solo,
     /// Typed into a chat bubble, sent and seen (`chat.rs`).
     Message,
+    // These are drawn in `moves.rs`.
+    /// A camera goes from word to word along a wall.
+    Camera,
+    /// The words come from far away and go by.
+    Tunnel,
+    /// The line is carried off to the left, up and down waves.
+    Ribbon,
+    /// Dust gathers to make each word.
+    Dust,
+    // These are drawn in `wheel.rs`.
+    /// The words come round on a drum, bent to it.
+    Drum,
+    /// They go by behind a lens.
+    Lens,
+    /// The word with a small one before and after it, some on labels.
+    Trio,
+    /// They turn round a pole on their way down.
+    Torque,
+    /// They swing by along a circle.
+    Orbit,
+    /// A word or two as wide as the screen.
+    Wide,
+    // These are drawn in `cuts.rs`.
+    /// Each word is in a letter of the one before.
+    Dive,
+    /// Each is pulled out into a streak, and the next one comes out of it.
+    Warp,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -135,7 +162,7 @@ impl StackParams {
 pub const STACK: StackParams = StackParams {
     w_passive: W_BOLD,
     size: 1.0,
-    slots: [(1.3, 0.0), (1.0, 1.0), (0.66, 0.9), (0.6, 0.75), (0.56, 0.45), (0.52, 0.0), (0.5, 0.0)],
+    slots: [(1.9, 0.0), (1.0, 1.0), (0.66, 0.9), (0.6, 0.75), (0.56, 0.45), (0.52, 0.0), (0.5, 0.0)],
     leading: 1.0,
     max_slot: 3.0,
     jitter: 0.0,
@@ -171,7 +198,7 @@ pub const ROCK: StackParams = StackParams {
 pub const SCATTER: StackParams = StackParams {
     w_passive: W_BOLD,
     size: 1.12,
-    slots: [(1.6, 0.0), (1.0, 1.0), (0.8, 0.95), (0.72, 0.9), (0.66, 0.85), (0.6, 0.65), (0.56, 0.0)],
+    slots: [(2.3, 0.0), (1.0, 1.0), (0.8, 0.95), (0.72, 0.9), (0.66, 0.85), (0.6, 0.65), (0.56, 0.0)],
     leading: 1.08,
     max_slot: 4.0,
     jitter: 1.9,
@@ -183,7 +210,7 @@ pub const SCATTER: StackParams = StackParams {
 pub const CARDS: StackParams = StackParams {
     w_passive: W_HEAVY,
     size: 0.9,
-    slots: [(1.3, 0.0), (1.0, 1.0), (0.9, 0.95), (0.82, 0.9), (0.76, 0.6), (0.7, 0.0), (0.7, 0.0)],
+    slots: [(1.8, 0.0), (1.0, 1.0), (0.9, 0.95), (0.82, 0.9), (0.76, 0.6), (0.7, 0.0), (0.7, 0.0)],
     leading: 1.35,
     max_slot: 3.0,
     jitter: 0.5,
@@ -381,9 +408,15 @@ impl Preset {
     pub fn always_moving(&self) -> bool {
         self.rock != 0.0
             || self.glow
-            || matches!(self.layout, Layout::Spiral | Layout::Vinyl)
+            || matches!(self.layout, Layout::Spiral | Layout::Vinyl | Layout::Camera | Layout::Tunnel | Layout::Ribbon | Layout::Dust | Layout::Wide | Layout::Dive | Layout::Warp)
+            || self.rolls()
             || matches!(self.letter, Letter::Wave | Letter::Jelly | Letter::Ripple | Letter::Typewriter | Letter::Scramble)
             || matches!(self.enter, Enter::Swing | Enter::Neon | Enter::Glitch | Enter::Heartbeat)
+    }
+
+    /// The words come round one after the other, those of consecutive lines too.
+    pub fn rolls(&self) -> bool {
+        matches!(self.layout, Layout::Drum | Layout::Lens | Layout::Trio | Layout::Torque | Layout::Orbit)
     }
 
     /// Consecutive lines turn into each other, and are drawn by the one that's on.
@@ -403,6 +436,17 @@ impl Preset {
         }
     }
 
+    /// Leaves all of a line standing on the screen. Where it's known when each word is sung, the
+    /// line comes a few words at a time instead (`story::pieces`).
+    pub fn stands(&self) -> bool {
+        matches!(self.layout, Layout::Rows | Layout::Poster | Layout::Vertical | Layout::Morph | Layout::Stars | Layout::Duet | Layout::Wide)
+    }
+
+    /// The line itself is on the move while it's sung.
+    pub fn travels(&self) -> bool {
+        self.rolls() || matches!(self.layout, Layout::Marquee | Layout::Camera | Layout::Tunnel | Layout::Ribbon | Layout::Wide | Layout::Dive | Layout::Warp)
+    }
+
     /// Strong enough to be kept for a chorus.
     pub fn loud(&self) -> bool {
         LOUD.contains(&self.name)
@@ -417,16 +461,19 @@ impl Preset {
         // One word at a time or all of them in rows isn't as many.
         let most = match line.whole {
             true if self.layout == Layout::Focus => 10,
+            // In pieces it's never too many, nor one by one while each has its time.
+            false if self.stands() || (self.layout == Layout::Focus && pace < 3.2) => usize::MAX,
             _ => self.max_words,
         };
-        n >= self.min_words && n <= most && pace <= self.max_pace && (!line.whole || self.whole())
+        let least = if !line.whole && self.stands() { 1 } else { self.min_words };
+        n >= least && n <= most && pace <= self.max_pace && (!line.whole || self.whole())
     }
 }
 
 /// The styles kept for the chorus, in songs that have one.
 const LOUD: &[&str] = &[
-    "scatter", "sticker", "marquee", "punch", "glitch", "rock", "cards", "skew", "spin", "arc", "spin-letters", "jelly", "outline", "poster", "assemble", "explode",
-    "zoom", "flip", "elastic", "bounce", "stamp", "neon", "echo", "flash", "rings",
+    "scatter", "sticker", "punch", "glitch", "rock", "cards", "skew", "spin", "arc", "spin-letters", "jelly", "outline", "poster", "assemble", "explode",
+    "zoom", "flip", "elastic", "bounce", "stamp", "neon", "echo", "flash", "rings", "tunnel", "torque", "orbit", "wide", "warp",
 ];
 
 use Layout as L;
@@ -437,7 +484,7 @@ pub static PRESETS: &[Preset] = &[
     Preset::new("thin", L::Column).col(&THIN).enter(Enter::ZoomSmall).weight(W_LIGHT).main(),
     Preset::new("scatter", L::Column).col(&SCATTER).enter(Enter::ZoomBig).main(),
     Preset::new("sticker", L::Sticker).words(1, 6).slow(3.2),
-    Preset::new("marquee", L::Marquee).exit(Exit::Left).words(3, 8),
+    Preset::new("marquee", L::Marquee).exit(Exit::Left).words(3, 99),
     Preset::new("letters", L::Rows).letter(Letter::Drop).words(1, 9),
     Preset::new("wave", L::Rows).letter(Letter::Wave).words(1, 8),
     Preset::new("punch", L::Focus).enter(Enter::Punch).weight(W_BLACK).extrude().exit(Exit::Zoom).words(1, 6),
@@ -474,21 +521,21 @@ pub static PRESETS: &[Preset] = &[
     Preset::new("assemble", L::Focus).letter(Letter::Assemble).weight(W_BLACK).caption().exit(Exit::Explode).words(1, 6),
     Preset::new("explode", L::Focus).enter(Enter::ZoomBig).weight(W_BLACK).exit(Exit::Explode).words(1, 6),
     Preset::new("accordion", L::Focus).letter(Letter::Accordion).caption().words(1, 6),
-    Preset::new("cinema", L::Focus).enter(Enter::ZoomBig).weight(W_LIGHT).size(0.85).caption().words(1, 7),
-    Preset::new("zoom", L::Focus).enter(Enter::ZoomSmall).weight(W_BLACK).words(1, 6),
+    Preset::new("cinema", L::Focus).enter(Enter::ZoomBig).weight(W_LIGHT).size(0.85).caption().exit(Exit::Zoom).words(1, 7),
+    Preset::new("zoom", L::Focus).enter(Enter::ZoomSmall).weight(W_BLACK).exit(Exit::Zoom).words(1, 6),
     Preset::new("flip", L::Focus).enter(Enter::Flip).deco(Deco::Card).size(0.75).words(1, 6),
-    Preset::new("elastic", L::Focus).enter(Enter::Elastic).weight(W_BLACK).words(1, 6),
+    Preset::new("elastic", L::Focus).enter(Enter::Elastic).weight(W_BLACK).exit(Exit::Zoom).words(1, 6),
     Preset::new("bounce", L::Focus).enter(Enter::Bounce).weight(W_BLACK).mirror().exit(Exit::Fall).words(1, 6),
     Preset::new("stamp", L::Focus).enter(Enter::Stamp).weight(W_BLACK).deco(Deco::Stamp).size(0.8).words(1, 6),
     Preset::new("pendulum", L::Focus).enter(Enter::Swing).deco(Deco::Tag).size(0.7).words(1, 6).slow(3.5),
     Preset::new("curtain", L::Focus).enter(Enter::Curtain).caption().words(1, 7),
     Preset::new("neon", L::Focus).enter(Enter::Neon).weight(W_BOLD).glow().caption().size(0.85).words(1, 7),
-    Preset::new("echo", L::Focus).enter(Enter::ZoomSmall).weight(W_BLACK).ghosts().words(1, 6),
+    Preset::new("echo", L::Focus).enter(Enter::ZoomSmall).weight(W_BLACK).ghosts().exit(Exit::Zoom).words(1, 6),
     Preset::new("mirror", L::Focus).enter(Enter::Rise).mirror().caption().size(0.85).words(1, 7),
     Preset::new("calm", L::Focus).enter(Enter::Fade).weight(W_LIGHT).caption().size(0.8).words(1, 8),
     // --- signature animations for song/album profiles ---
-    Preset::new("flash", L::Focus).enter(Enter::Flash).weight(W_BLACK).words(1, 7).signature(),
-    Preset::new("rings", L::Focus).enter(Enter::Burst).weight(W_BLACK).words(1, 7).signature(),
+    Preset::new("flash", L::Focus).enter(Enter::Flash).weight(W_BLACK).exit(Exit::Zoom).words(1, 7).signature(),
+    Preset::new("rings", L::Focus).enter(Enter::Burst).weight(W_BLACK).exit(Exit::Zoom).words(1, 7),
     Preset::new("heartbeat", L::Focus).enter(Enter::Heartbeat).weight(W_HEAVY).caption().words(1, 8).signature(),
     Preset::new("ticker", L::Focus).enter(Enter::Ticker).deco(Deco::Card).size(0.7).words(1, 8),
     // --- digit's own: lines that turn into each other, and what a song's story asks for ---
@@ -498,6 +545,19 @@ pub static PRESETS: &[Preset] = &[
     Preset::new("duet", L::Duet).signature(),
     Preset::new("solo", L::Solo).weight(W_BLACK).exit(Exit::Zoom).signature(),
     Preset::new("message", L::Message).weight(W_BOLD).signature(),
+    // --- and those where the line is on the move ---
+    Preset::new("camera", L::Camera).weight(W_BLACK).exit(Exit::Zoom).words(2, 99).slow(5.5),
+    Preset::new("tunnel", L::Tunnel).weight(W_BLACK).exit(Exit::Zoom).words(2, 99).slow(4.2),
+    Preset::new("ribbon", L::Ribbon).exit(Exit::Left).words(2, 99),
+    Preset::new("dust", L::Dust).weight(W_BLACK).slow(2.8),
+    Preset::new("drum", L::Drum).weight(W_BLACK).slow(5.5),
+    Preset::new("lens", L::Lens).weight(W_BLACK).exit(Exit::Zoom).slow(4.5),
+    Preset::new("trio", L::Trio).weight(W_BLACK).slow(4.8),
+    Preset::new("torque", L::Torque).weight(W_BLACK).slow(5.0),
+    Preset::new("orbit", L::Orbit).weight(W_BLACK).exit(Exit::Zoom).slow(3.2),
+    Preset::new("wide", L::Wide).weight(W_BLACK).exit(Exit::Left).slow(5.5),
+    Preset::new("dive", L::Dive).weight(W_BLACK).exit(Exit::Zoom).words(2, 99).slow(4.4),
+    Preset::new("warp", L::Warp).weight(W_BLACK).exit(Exit::Zoom).words(2, 99).slow(4.4),
 ];
 
 #[cfg(test)]
@@ -550,8 +610,18 @@ pub fn pick(pool: &[&'static Preset], line: &Line, idx: usize, seed: u64) -> Pre
         }
         return if fits.is_empty() { named("rise") } else { *fits[(mix64(seed ^ (idx as u64).wrapping_mul(0x9E3779B1)) % fits.len() as u64) as usize] };
     }
-    if rand01(seed, idx as u64 + 4242) < 0.3 {
+    // A few lines in a row have one that's on the move, also in songs some styles were picked for,
+    // and now and then there's something else.
+    let block = (idx / 3) as u64;
+    let what = rand01(seed, block + 4242);
+    if what < 0.12 {
         return *main;
+    }
+    let loud = pool.iter().all(|p| p.loud());
+    let moving: Vec<&Preset> = PRESETS.iter().filter(|pr| pr.travels() && loud == pr.loud()).collect();
+    let from = mix64(seed ^ 0x51ED) as usize % moving.len() + block as usize;
+    if let Some(pr) = (0..moving.len()).map(|k| moving[(from + k) % moving.len()]).find(|pr| what < 0.82 && pr.fits(line, p)) {
+        return *pr;
     }
     let eligible: Vec<&&Preset> = pool.iter().filter(|pr| !pr.main && pr.fits(line, p)).collect();
     if eligible.is_empty() {

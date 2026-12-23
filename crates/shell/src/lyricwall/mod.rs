@@ -1,4 +1,4 @@
-//! The animated lyrics of lyricwall: 53 styles of moving words, mixed for each song, with the
+//! The animated lyrics of lyricwall: 71 styles of moving words, mixed for each song, with the
 //! effects some words and some songs have of their own. The choreography (`scene`, `fx`, `icons`,
 //! `profiles`) is lyricwall's. Digit adds what goes on across a song: words that follow the music
 //! (`beat`), a chorus with a style of its own (`scene/story`), words that act out what they say
@@ -143,11 +143,11 @@ impl Stage {
             beat: if shot.still { Beat::default() } else { shot.beat },
             moves: !shot.still,
         };
-        let snap = player::Snapshot { track: Some(song.track.clone()), lyrics: Some(song.words.clone()) };
+        let snap = player::Snapshot { track: Some(song.track.clone()), lyrics: Some(shown.story.lines.clone()) };
         let timing = scene::build(&snap, &ctx, &mut self.fonts, &mut self.items);
         let mut lean = Lean::default();
         if !shot.still {
-            lean = scene::lean(&song.words, &shown.story, ctx.t, shot.beat);
+            lean = scene::lean(&shown.story.lines, &shown.story, ctx.t, shot.beat);
             let moved = self.last.replace((at, shot.wall)).map_or(0.0, |(a, wall)| at - a - (shot.wall - wall));
             if moved.abs() > 1.5 {
                 self.thrown = Some((shot.wall, moved.signum() as f32));

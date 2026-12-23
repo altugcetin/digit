@@ -49,6 +49,7 @@ pub struct Fonts {
     cache: HashMap<(String, u16, u16), Arc<Shaped>>,
     letter_cache: HashMap<(String, u16, u16), Arc<Letters>>,
     star_cache: HashMap<(String, u16), Arc<Vec<StarLetter>>>,
+    dot_cache: HashMap<(String, u16), Dots>,
     /// How much heavier than asked for the words are.
     heft: f32,
     /// The font's heaviest weight, or 0 when it can't change it little by little.
@@ -58,6 +59,9 @@ pub struct Fonts {
 /// The least a word's weight changes by, too little to be seen as a step. Each weight is laid out
 /// and drawn anew.
 const HEFT: f32 = 10.0;
+
+/// Spots around the middle of a word.
+type Dots = Arc<Vec<(f32, f32)>>;
 
 /// Pango's units to an em.
 const EM: f32 = UNIT * pango::SCALE as f32;
@@ -74,7 +78,7 @@ fn joins(c: char) -> bool {
 
 impl Fonts {
     pub fn new(context: pango::Context, families: String) -> Fonts {
-        Fonts { context, families, caps: HashMap::new(), cache: HashMap::new(), letter_cache: HashMap::new(), star_cache: HashMap::new(), heft: 0.0, most: None }
+        Fonts { context, families, caps: HashMap::new(), cache: HashMap::new(), letter_cache: HashMap::new(), star_cache: HashMap::new(), dot_cache: HashMap::new(), heft: 0.0, most: None }
     }
 
     pub fn set_families(&mut self, families: &str) {
@@ -83,6 +87,7 @@ impl Fonts {
         self.cache.clear();
         self.letter_cache.clear();
         self.star_cache.clear();
+        self.dot_cache.clear();
         self.most = None;
     }
 
@@ -184,6 +189,22 @@ impl Fonts {
             self.star_cache.clear();
         }
         self.star_cache.entry(key).or_insert_with(|| Arc::new(letters.glyphs.iter().map(|g| StarLetter::new(g.path.as_deref(), g.cx)).collect())).clone()
+    }
+
+    /// Spots along the outlines of `text`, from its middle, to make it of dust with. Cached.
+    pub fn dots(&mut self, text: &str, weight: u16) -> Dots {
+        const MOST: usize = 130;
+        let letters = self.letters_at(text, weight, weight);
+        if self.dot_cache.len() > 100 {
+            self.dot_cache.clear();
+        }
+        let key = (text.to_string(), weight);
+        let made = || {
+            let all: Vec<(f32, f32)> = letters.glyphs.iter().filter_map(|g| Some((g.cx, g.path.as_ref()?))).flat_map(|(cx, p)| p.points(0.13).into_iter().flatten().map(move |(x, y)| (x + cx, y))).collect();
+            let every = all.len().div_ceil(MOST).max(1);
+            Arc::new(all.into_iter().step_by(every).collect())
+        };
+        self.dot_cache.entry(key).or_insert_with(made).clone()
     }
 
     fn letters_uncached(&mut self, text: &str, weight: u16, own: u16) -> Letters {

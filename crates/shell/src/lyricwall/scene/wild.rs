@@ -150,12 +150,12 @@ impl Builder<'_, '_> {
                         // From where it was, in a bow, to where it's needed.
                         let (dx, dy) = ((o.x - spots[j].x) / page.size, (o.y - spots[j].y) / page.size);
                         let k = lerp(old / page.size, 1.0, q) * (1.0 + 0.12 * bow);
-                        Pose { dx: dx * (1.0 - q) - dy * 0.2 * bow * side, dy: dy * (1.0 - q) + (dx * 0.2 * side - 0.25) * bow, rot: 24.0 * bow * side, sx: k, sy: k, alpha: lerp(3.0, 1.0, q), swap: None }
+                        Pose { dx: dx * (1.0 - q) - dy * 0.2 * bow * side, dy: dy * (1.0 - q) + (dx * 0.2 * side - 0.25) * bow, rot: 24.0 * bow * side, sx: k, sy: k, alpha: lerp(3.0, 1.0, q), ..Pose::REST }
                     }
                     None => {
                         let e = ease_out_back(q).max(0.0);
                         let (rx, ry) = (rand01(key, k as u64 + 40) - 0.5, rand01(key, k as u64 + 80) - 0.5);
-                        Pose { dx: rx * 5.0 * (1.0 - q), dy: ry * 4.0 * (1.0 - q), rot: rx * 200.0 * (1.0 - q), sx: lerp(0.2, 1.0, e), sy: lerp(0.2, 1.0, e), alpha: q, swap: None }
+                        Pose { dx: rx * 5.0 * (1.0 - q), dy: ry * 4.0 * (1.0 - q), rot: rx * 200.0 * (1.0 - q), sx: lerp(0.2, 1.0, e), sy: lerp(0.2, 1.0, e), alpha: q, ..Pose::REST }
                     }
                 }
             };
@@ -334,7 +334,9 @@ impl Builder<'_, '_> {
                 let color = if age == 0 && self.current(l, k) { self.ctx.theme.active } else { self.ctx.theme.box_text };
                 // A groove further in is shorter, and its words smaller.
                 let size = own.0 * r / outer;
-                let mut spec = WordSpec::new(&w.text, pr.weight, size, ax, ay, color.with_alpha(alpha * seen));
+                // It's cut into the record as it's sung.
+                let cut = if l.whole { 1.0 } else { clamp01((self.ctx.t - w.start) / 0.2) };
+                let mut spec = WordSpec::new(&w.text, pr.weight, size, ax, ay, color.with_alpha(alpha * seen * cut));
                 (spec.clamp, spec.flat) = (false, true);
                 spec.sing = if age == 0 { sing(w, self.ctx.t_sing) } else { None };
                 let x = own.1[k];
