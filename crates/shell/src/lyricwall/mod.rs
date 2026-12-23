@@ -2,7 +2,7 @@
 //! effects some words and some songs have of their own. The choreography (`scene`, `fx`, `icons`,
 //! `profiles`) is lyricwall's. Digit adds what goes on across a song: words that follow the music
 //! (`beat`), a chorus with a style of its own (`scene/story`), words that act out what they say
-//! (`scene/acts`), styles in which lines turn into each other (`scene/wild`), and a space for it
+//! (`scene/acts`), a script for some songs (`script`, `scene/stunts`), styles in which lines turn into each other (`scene/wild`), and a space for it
 //! all to sway and turn in (`lean`). GTK draws it: Pango shapes the words (`text`), and the GPU
 //! moves, turns, sizes and colors them (`geom`, `render`), in digit's colors.
 
@@ -20,6 +20,7 @@ mod palette;
 mod player;
 mod profiles;
 mod render;
+mod script;
 // What's lyricwall's (`presets`, `styles` and most of `mod`) is kept as it has it, so that its
 // changes can be brought over.
 #[allow(clippy::arc_with_non_send_sync, clippy::collapsible_if, clippy::manual_is_multiple_of, clippy::some_filter, clippy::unnecessary_lazy_evaluations)]
@@ -117,6 +118,7 @@ impl Stage {
             // A song or an album some styles were picked for.
             let mix = profiles::profile_for(&song.track).map(|p| p.styles).unwrap_or_default();
             style.mix.clone_from(&mix);
+            style.script = script::script_for(&song.track);
             let story = scene::Story::new(&song.words, &style, scene::seed(&song.track));
             (self.last, self.thrown) = (None, None);
             self.song = Some(Shown { song: song.clone(), mix, style: style.style.clone(), story });

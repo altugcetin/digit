@@ -4,6 +4,7 @@
 //! Turkish and English vocabulary (with common Turkish suffixes).
 
 use crate::lyricwall::color::Rgba;
+use crate::lyricwall::scene::Stunt;
 
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
 pub enum Effect {
@@ -46,11 +47,13 @@ pub enum Effect {
     Alone,
     /// Turns around itself.
     Turn,
+    /// What some words do as a whole (`scene/stunts.rs`).
+    Stunt(Stunt),
 }
 
 impl Effect {
     pub fn acts(self) -> bool {
-        matches!(self, Effect::Spill | Effect::Drip | Effect::Blow | Effect::Crack | Effect::Forget | Effect::Alone | Effect::Turn)
+        matches!(self, Effect::Spill | Effect::Drip | Effect::Blow | Effect::Crack | Effect::Forget | Effect::Alone | Effect::Turn | Effect::Stunt(_))
     }
 }
 
@@ -162,6 +165,30 @@ const EFFECTS: &[(Effect, &[&str])] = &[
     (Effect::Turn, &["dön", "turn", "turned", "turning", "spin", "spinning", "round", "around", "circles", "whirl", "rotate"]),
 ];
 
+/// Words that do something of their own (`scene/stunts`). They go before the others.
+const STUNTS: &[(Stunt, &[&str])] = &[
+    (Stunt::King, &["king", "kings", "queen", "queens", "crown", "kral", "kralı", "kraliçe", "taç", "reina"]),
+    (Stunt::Angel, &["angel", "angels", "heaven", "melek", "cennet"]),
+    (Stunt::Demon, &["devil", "devils", "demon", "demons", "şeytan"]),
+    (Stunt::Robot, &["robot", "robots"]),
+    (Stunt::Blast, &["boom", "explode", "explosion", "patladı", "patlıyor", "patlar", "patlat", "patlama"]),
+    (Stunt::Hop, &["jump", "jumping", "zıpla", "zıplıyor", "bounce", "bouncing"]),
+    (Stunt::Race, &["race", "racing", "speed", "speeding", "fast", "faster", "hızlı", "hızla"]),
+    (Stunt::Bolt, &["thunder", "lightning", "şimşek", "yıldırım"]),
+    (Stunt::Launch, &["rocket", "rockets", "spaceship", "roket"]),
+    (Stunt::Levitate, &["fly", "flying", "float", "floating", "uçuyor", "uçuyorum", "uçalım"]),
+    (Stunt::Sleep, &["sleep", "sleeping", "asleep", "uyku", "uykum", "uykusuz", "uyudum", "uyuyor", "uyuyorum"]),
+    (Stunt::Drunk, &["drunk", "dizzy", "sarhoş"]),
+    (Stunt::Fame, &["famous", "fame", "superstar", "ünlü", "şöhret"]),
+    (Stunt::Curtain, &["curtain", "curtains", "perde"]),
+    (Stunt::Censor, &["secret", "secrets", "sır", "sırlar", "sırrım", "gizli"]),
+    (Stunt::Piano, &["piano", "piyano"]),
+    (Stunt::Bass, &["bass", "speaker", "speakers", "hoparlör"]),
+    (Stunt::Melt, &["melt", "melting", "eriyor", "eriyorum"]),
+    (Stunt::Zombie, &["zombie", "zombies", "zombi"]),
+    (Stunt::Meteor, &["meteor", "comet"]),
+];
+
 /// The beginnings of Turkish verbs, which take far more endings than can be listed.
 const VERBS: &[(Effect, &[&str])] = &[
     (Effect::Spill, &["düştü", "düştün", "düşer", "düşüyo", "düşece", "düşmüş", "düşsem", "düşsen", "düşse", "döküldü", "dökülü", "döküle", "yıkıldı", "yıkılı", "devrildi", "devrili"]),
@@ -214,6 +241,9 @@ pub fn analyze(word: &str) -> Fx {
     if let Some((e, _)) = EFFECTS.iter().find(|(_, words)| words.iter().any(|stem| matches(&w, stem))) {
         fx.effect = *e;
     }
+    if let Some((st, _)) = STUNTS.iter().find(|(_, words)| words.iter().any(|stem| matches(&w, stem))) {
+        fx.effect = Effect::Stunt(*st);
+    }
     if fx.effect == Effect::None && let Some((e, _)) = VERBS.iter().find(|(_, stems)| stems.iter().any(|stem| w.starts_with(stem))) {
         fx.effect = *e;
     }
@@ -245,6 +275,22 @@ mod tests {
         assert_eq!(analyze("rüzgarda").effect, Effect::Blow);
         assert_eq!(analyze("money").effect, Effect::Gold);
         assert!(analyze("table").is_none());
+    }
+
+    #[test]
+    fn words_that_do_something_of_their_own() {
+        for (words, does) in [
+            (&["kraliçe", "king"][..], Stunt::King),
+            (&["uçuyorum", "flying"], Stunt::Levitate),
+        ] {
+            for w in words {
+                assert_eq!(analyze(w).effect, Effect::Stunt(does), "{w}");
+            }
+        }
+        // Words that only begin alike.
+        for w in ["partner", "part", "stare", "start", "sung", "kara", "karar", "parça", "parmak", "breakfast", "raced", "kingdom", "baharat", "sırt", "şarkıcı"] {
+            assert!(!matches!(analyze(w).effect, Effect::Stunt(_)), "{w}");
+        }
     }
 
     #[test]

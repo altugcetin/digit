@@ -10,27 +10,33 @@ use crate::lyricwall::fx::Effect;
 use crate::lyricwall::geom::{PathBuilder, Transform};
 use crate::lyricwall::lyrics::Word;
 
-use super::{Builder, Gradient, Item, WordSpec, clamp01f, ease_in_out, ease_out_bounce, ease_out_cubic, ease_out_expo, lerp, rand01, stroke_fill, word_key};
+use super::stunts::Stunt;
+use super::{Builder, Ctx, Gradient, Item, WordSpec, clamp01f, ease_in_out, ease_out_bounce, ease_out_cubic, ease_out_expo, lerp, rand01, stroke_fill, word_key};
 
 /// A word that acts, some time after it's sung.
 #[derive(Clone, Copy)]
 pub(crate) struct Act {
-    effect: Effect,
+    pub effect: Effect,
     /// Seconds since it began, and how long it's sung for.
-    tau: f32,
+    pub tau: f32,
     dur: f32,
-    key: u64,
+    pub key: u64,
 }
 
 impl Act {
     /// Whether its letters go each their own way.
     pub fn parts(&self) -> bool {
-        matches!(self.effect, Effect::Spill | Effect::Drip | Effect::Blow | Effect::Crack | Effect::Forget)
+        matches!(self.effect, Effect::Spill | Effect::Drip | Effect::Blow | Effect::Crack | Effect::Forget) || self.stunt().is_some_and(Stunt::parts)
+    }
+
+    pub fn stunt(&self) -> Option<Stunt> {
+        if let Effect::Stunt(st) = self.effect { Some(st) } else { None }
     }
 
     /// What it does to the word as a whole.
-    pub fn pose(&self, s: &mut WordSpec) {
+    pub fn pose(&self, s: &mut WordSpec, ctx: &Ctx) {
         match self.effect {
+            Effect::Stunt(st) => st.pose(self, s, ctx),
             Effect::Alone => s.size *= lerp(1.0, 0.34, self.shrunk()),
             Effect::Turn => {
                 let q = ease_in_out(clamp01f(self.tau / self.dur.clamp(0.9, 1.8)));
@@ -51,7 +57,7 @@ fn moved(ts: Transform, dx: f32, dy: f32) -> Transform {
 }
 
 /// Makes an item of a letter's fainter.
-fn fade(item: &mut Item, k: f32) {
+pub(super) fn fade(item: &mut Item, k: f32) {
     let Item::Shape { color, shadow, gradient, glow, stroke, .. } = item else { return };
     if k >= 0.999 {
         return;
@@ -99,6 +105,9 @@ impl<'a> Builder<'a, '_> {
     /// Draws `item`, the letter `i` of the `n` of a word that acts, whose middle is `cx` from the
     /// word's.
     pub(super) fn act_letter(&mut self, act: &Act, mut item: Item, i: usize, n: usize, cx: f32) {
+        if let Some(st) = act.stunt() {
+            return self.stunt_letter(st, act, item, i, n, cx);
+        }
         let Item::Shape { ts, .. } = &mut item else { return self.push(item) };
         let Some((angle, _, sx, sy)) = ts.parts() else { return };
         let (size, k, wall) = (sy.abs(), i as u64, self.ctx.wall);
@@ -210,7 +219,7 @@ impl<'a> Builder<'a, '_> {
 }
 
 /// A drop, one high, hanging from the point its tip is at.
-fn drop_path() -> Option<crate::lyricwall::geom::Path> {
+pub(super) fn drop_path() -> Option<crate::lyricwall::geom::Path> {
     let mut pb = PathBuilder::new();
     pb.move_to(0.0, -0.5);
     pb.cubic_to(0.1, -0.15, 0.36, 0.0, 0.36, 0.26);

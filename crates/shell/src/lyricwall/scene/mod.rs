@@ -16,6 +16,7 @@
 mod acts;
 mod presets;
 mod story;
+mod stunts;
 mod styles;
 mod wild;
 
@@ -39,6 +40,7 @@ use crate::lyricwall::text::{Fonts, Shaped, W_BOLD, W_HEAVY};
 pub use presets::preset_names;
 use presets::{Layout, Preset};
 pub use story::Story;
+pub use stunts::Stunt;
 pub use wild::StarLetter;
 
 /// Linear gradient in the item's local coordinates.
@@ -171,7 +173,7 @@ pub fn build(snap: &Snapshot, ctx: &Ctx, fonts: &mut Fonts, items: &mut Vec<Item
                 timing.fast = true;
             }
             // Effects and some presets animate continuously while visible.
-            if preset.always_moving() || group.clone().any(|w| w.start <= t && (w.repeat > 0 || !fx::analyze(&w.text).is_none())) {
+            if preset.always_moving() || group.clone().any(|w| w.start <= t && (w.repeat > 0 || !fx::analyze(&w.text).is_none())) || (first..=c).any(|i| !story.parts[i].acts.is_empty()) {
                 timing.fast = true;
             }
         }
@@ -555,7 +557,9 @@ impl Builder<'_, '_> {
     }
 
     pub fn icon_for(&self, text: &str) -> Option<Icon> {
-        if self.ctx.cfg.icons { icons::icon_for(text) } else { None }
+        // What a word does says enough.
+        let does = matches!(fx::analyze(text).effect, Effect::Stunt(_));
+        if self.ctx.cfg.icons && !does { icons::icon_for(text) } else { None }
     }
 
     fn push(&mut self, mut item: Item) {
@@ -590,13 +594,25 @@ impl Builder<'_, '_> {
         (size * k, cx, cy)
     }
 
+    /// What the word looks like for what it means, or for what the song's script has it do.
+    fn fx_of(&self, s: &WordSpec) -> Fx {
+        if !s.fx {
+            return Fx::default();
+        }
+        let fx = match self.acts.iter().find(|(w, _)| std::ptr::eq(w.text.as_str(), s.text)).filter(|_| self.ctx.cfg.script.is_some()) {
+            Some((_, effect)) => Fx { effect: *effect, ..fx::analyze(s.text) },
+            None => fx::analyze(s.text),
+        };
+        if let Effect::Stunt(st) = fx.effect { st.look() } else { fx }
+    }
+
     /// Color/gradient/glow and pose tweaks from the word's meaning.
     #[allow(clippy::type_complexity)]
     fn effect(&self, s: &mut WordSpec, adv: f32, cap: f32) -> (Rgba, Option<Arc<Gradient>>, Option<(Rgba, f32)>) {
         let theme = self.ctx.theme;
         let wall = self.ctx.wall;
         let a = s.color.a;
-        let f: Fx = if s.fx { fx::analyze(s.text) } else { Fx::default() };
+        let f = self.fx_of(s);
         let key = (hash_str(s.text) % 1000) as f32;
         let mut color = s.color;
         let mut glow = None;
@@ -687,7 +703,7 @@ impl Builder<'_, '_> {
                 s.cy += (wall * 1.6 + key as f64).sin() as f32 * s.size * 0.06;
             }
             // Drawn letter by letter, or as a whole by `Act::pose`.
-            Effect::Spill | Effect::Drip | Effect::Blow | Effect::Crack | Effect::Forget | Effect::Alone | Effect::Turn => {}
+            Effect::Spill | Effect::Drip | Effect::Blow | Effect::Crack | Effect::Forget | Effect::Alone | Effect::Turn | Effect::Stunt(_) => {}
         }
         (color, gradient.map(Arc::new), glow)
     }
@@ -696,7 +712,7 @@ impl Builder<'_, '_> {
     fn feel(&self, s: &mut WordSpec) -> Option<acts::Act> {
         let act = self.act(s.text);
         if let Some(act) = &act {
-            act.pose(s);
+            act.pose(s, self.ctx);
         }
         // What's being sung is always there to read.
         if s.sing.is_none() {
@@ -856,6 +872,10 @@ impl Builder<'_, '_> {
             let c = fill_color.mul_alpha(0.22);
             self.push(Item::Text { shaped: shaped.clone(), ts: ts_m, color: c, extrude: None, shadow: None, gradient: None, glow: None, stroke: None });
         }
+        let stunt = act.and_then(|a| Some((a.stunt()?, a, adv * s.stretch * s.sx.abs() / 2.0)));
+        if let Some((st, act, half)) = &stunt {
+            self.stunt_behind(*st, act, &s, *half);
+        }
         if let Some(act) = act.filter(acts::Act::parts) {
             self.act_around(&act, &s, adv * s.size);
             let letters = self.fonts.letters(s.text, s.weight);
@@ -879,6 +899,9 @@ impl Builder<'_, '_> {
             }
         } else {
             self.push(Item::Text { shaped: shaped.clone(), ts, color: fill_color, extrude, shadow, gradient, glow, stroke });
+        }
+        if let Some((st, act, half)) = &stunt {
+            self.stunt_over(*st, act, &s, *half);
         }
 
         if s.deco == Deco::Underline {
@@ -924,7 +947,8 @@ impl Builder<'_, '_> {
             return;
         }
         let letters = self.fonts.letters(s.text, s.weight);
-        let act = self.feel(&mut s).filter(acts::Act::parts);
+        let feels = self.feel(&mut s);
+        let act = feels.filter(acts::Act::parts);
         if let Some(act) = &act {
             self.act_around(act, &s, letters.advance * s.size);
         }
@@ -936,7 +960,11 @@ impl Builder<'_, '_> {
             s.cx = cx;
             s.cy = cy;
         }
-        let rainbow = gradient.is_some() && fx_of(&s) == Effect::Rainbow;
+        let stunt = feels.and_then(|a| Some((a.stunt()?, a, letters.advance * s.stretch / 2.0)));
+        if let Some((st, act, half)) = &stunt {
+            self.stunt_behind(*st, act, &s, *half);
+        }
+        let rainbow = gradient.is_some() && self.fx_of(&s).effect == Effect::Rainbow;
         let (cx, cy) = (s.cx + self.drift.0, s.cy + self.drift.1);
         let word_ts = Transform::from_translate(cx, cy)
             .pre_rotate(s.rot)
@@ -1009,6 +1037,9 @@ impl Builder<'_, '_> {
             }
             self.push(item);
         }
+        if let Some((st, act, half)) = &stunt {
+            self.stunt_over(*st, act, &s, *half);
+        }
     }
 
     fn lines(&mut self, preset: &Preset, ly: &Lyrics, (first, idx): (usize, usize), seed: u64, exit: f32) {
@@ -1070,10 +1101,6 @@ impl Builder<'_, '_> {
             self.word(spec);
         }
     }
-}
-
-fn fx_of(s: &WordSpec) -> Effect {
-    if s.fx { fx::analyze(s.text).effect } else { Effect::None }
 }
 
 pub(crate) fn round_rect(x: f32, y: f32, w: f32, h: f32, r: f32) -> Option<Path> {

@@ -484,7 +484,7 @@ impl Builder<'_, '_> {
     }
 
     /// What a word throws up on both sides when it lands.
-    fn dust(&mut self, cx: f32, y: f32, wide: f32, size: f32, tau: f32, alpha: f32) {
+    pub(super) fn dust(&mut self, cx: f32, y: f32, wide: f32, size: f32, tau: f32, alpha: f32) {
         let q = clamp01f(tau / 0.7);
         if q >= 1.0 {
             return;

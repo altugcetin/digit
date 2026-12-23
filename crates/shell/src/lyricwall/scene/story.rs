@@ -118,7 +118,14 @@ impl Story {
         let solo: Vec<bool> = (0..lines.len()).map(|i| i > 0 && single(i) && !single(i - 1) && !single(i + 1)).collect();
         // Where the voices take turns.
         let duet: Vec<bool> = (0..lines.len()).map(|i| (i.saturating_sub(2)..(i + 3).min(lines.len())).any(|j| lines[j].other != lines[i].other)).collect();
-        let styles = styles(ly, cfg, seed, &chorus, &solo, &duet);
+        let mut styles = styles(ly, cfg, seed, &chorus, &solo, &duet);
+        if let Some(script) = cfg.script.filter(|_| cfg.style.eq_ignore_ascii_case("auto")) {
+            for (i, line) in lines.iter().enumerate() {
+                if let Some(own) = script.style(line, i).map(presets::named).filter(|p| !line.whole || p.whole()) {
+                    styles[i] = own;
+                }
+            }
+        }
         let ways = ways(&styles, &chorus, seed);
         let mut parts: Vec<Part> = Vec::new();
         for (i, style) in styles.iter().enumerate() {
@@ -133,7 +140,13 @@ impl Story {
                 }
             }
             // Nor can a word act when it's sung if that isn't known.
-            let acts: Vec<(usize, Effect)> = line.words.iter().enumerate().filter(|_| !line.whole).map(|(i, w)| (i, fx::analyze(&w.text).effect)).filter(|(_, e)| e.acts()).collect();
+            let mut acts: Vec<(usize, Effect)> = line.words.iter().enumerate().filter(|_| !line.whole).map(|(i, w)| (i, fx::analyze(&w.text).effect)).filter(|(_, e)| e.acts()).collect();
+            // A script's cues go first.
+            if let Some(script) = cfg.script {
+                let own = script.acts(line);
+                acts.retain(|(i, _)| !own.iter().any(|o| o.0 == *i));
+                acts.extend(own);
+            }
             parts.push(Part { style: *style, chorus: chorus[i], end, on, acts, way: ways[i] });
         }
         let turkish = turkish(lines);
