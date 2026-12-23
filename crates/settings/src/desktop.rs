@@ -1439,6 +1439,17 @@ fn screen_edges(body: &gtk::Box, t: &toml::Table) {
     let edge = section(body, "Hot corners");
     corners_picker(&edge, t);
     toggle(&edge, "ads_click", "Control Center by its button", "Clicking the bar button opens Control Center in the corner beside it. Its hot corner and shortcut still use the corner above", "control_follows_button", prefs::get_bool(t, "control_follows_button", true));
+    let (row, end) = ui::row(Some("toggle_on"), "Control Center layout", "Which buttons and sections it has, and their order. The pencil at its top opens this too");
+    let edit = ui::button("Edit…", "");
+    edit.set_valign(gtk::Align::Center);
+    edit.connect_clicked(|_| {
+        let argv = ["digitctl", "msg", "control", "edit"].map(std::ffi::OsStr::new);
+        if gio::Subprocess::newv(&argv, gio::SubprocessFlags::STDOUT_SILENCE | gio::SubprocessFlags::STDERR_SILENCE).is_err() {
+            ui::fail("Couldn't open Control Center");
+        }
+    });
+    end.append(&edit);
+    edge.append(&row);
     toggle(&edge, "fullscreen", "Over fullscreen apps", "Let the dock edge and screen corners open panels while an app or game is fullscreen. Spotlight always opens", "fullscreen_edges", prefs::get_bool(&t, "fullscreen_edges", false));
 }
 

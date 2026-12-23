@@ -392,6 +392,10 @@ async fn handle(app: &Rc<App>, words: &[String]) -> String {
             crate::control::show_modes(app);
             "ok".into()
         }
+        "control" if words.get(1).map(String::as_str) == Some("edit") => {
+            crate::control::show_edit(app);
+            "ok".into()
+        }
         "control" | "spaces" | "session" | "clipboard" | "settings" => Box::pin(handle(app, &["key".to_string(), verb.to_string()])).await,
         "renderer" => crate::gpu::describe().to_string(),
         "status" => {

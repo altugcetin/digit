@@ -15,9 +15,11 @@ use kit::palette::{RED, Rgb};
 use std::cell::RefCell;
 use std::rc::{Rc, Weak};
 use zbus::zvariant::OwnedObjectPath;
+use edit::Section;
 
 mod charge;
 mod detail;
+mod edit;
 mod notes;
 mod sound;
 mod usage;
@@ -30,6 +32,7 @@ const SOUND: f64 = 44.0;
 const HEAD: f64 = 34.0;
 const ROW: f64 = 64.0;
 const EMPTY: f64 = 56.0;
+const WEATHER: f64 = 44.0;
 
 #[derive(Clone, Copy, PartialEq, Debug)]
 enum Tile {
@@ -41,6 +44,13 @@ enum Tile {
     Keyboard,
     Power,
     Modes,
+}
+
+impl Tile {
+    /// Whether it has details to unfold.
+    fn unfolds(self) -> bool {
+        matches!(self, Tile::Network | Tile::Bluetooth | Tile::Modes)
+    }
 }
 
 pub(crate) fn ring(s: &gtk::Snapshot, cx: f64, cy: f64, r: f64, frac: f64, width: f32, track: Rgb, tint: Rgb) {
@@ -82,6 +92,14 @@ enum Hit {
     /// A System ring, which shows its history; the history's span (true: an hour).
     Usage(usize),
     Range(bool),
+    /// At the top: settings, the edit mode, and out of it again; back to the layout it comes with.
+    Gear,
+    Edit,
+    Done,
+    Reset,
+    /// In the edit mode: something to move or hide, and the one in the hand.
+    Item(edit::Item),
+    Held(edit::Item),
 }
 
 #[derive(Clone, Default)]
@@ -192,6 +210,11 @@ struct State {
     /// The system's load, as `sysmon` last read it.
     stats: Option<crate::sysmon::Stats>,
     sampling: bool,
+    /// What shows and in which order, and the mode that changes it.
+    layout: kit::control::Layout,
+    edit: edit::Edit,
+    /// The room the notifications take, for what's below them.
+    room: Tween,
 }
 
 #[derive(Clone)]
@@ -214,7 +237,16 @@ pub fn show_on(app: &Rc<App>, output: Option<String>) {
 pub fn show_sound(app: &Rc<App>) {
     show_on(app, compositor::focused_output());
     if let Some(c) = app.control.borrow().clone() && !c.0.borrow().sound.open {
+        c.set_edit(false);
         c.toggle_sound();
+    }
+}
+
+/// Opens Control Center in its edit mode (`digit msg control edit`).
+pub fn show_edit(app: &Rc<App>) {
+    show_on(app, compositor::focused_output());
+    if let Some(c) = app.control.borrow().clone() {
+        c.set_edit(true);
     }
 }
 
@@ -222,6 +254,7 @@ pub fn show_sound(app: &Rc<App>) {
 pub fn show_modes(app: &Rc<App>) {
     show_on(app, compositor::focused_output());
     if let Some(c) = app.control.borrow().clone() && c.0.borrow().expand != Some(Tile::Modes) {
+        c.set_edit(false);
         c.expand(Tile::Modes);
     }
 }
@@ -406,6 +439,9 @@ impl Control {
             kbd_set: 0,
             stats: None,
             sampling: false,
+            layout: kit::control::Layout::default(),
+            edit: edit::Edit::default(),
+            room: Tween::still(0.0),
         }));
         *canvas.imp().state.borrow_mut() = Rc::downgrade(&state);
         let control = Control(state);
@@ -449,15 +485,18 @@ impl Control {
                         me.slide(x);
                     }
                     Some(Hit::AppLevel(i)) => me.grab_app(i, x),
+                    Some(Hit::Item(item)) => me.grab(item, x, y),
                     _ => {}
                 }
             }
         });
         let weak = Rc::downgrade(&self.0);
-        drag.connect_drag_update(move |g, dx, _| {
-            if let (Some(s), Some((x, _))) = (weak.upgrade(), g.start_point()) {
+        drag.connect_drag_update(move |g, dx, dy| {
+            if let (Some(s), Some((x, y))) = (weak.upgrade(), g.start_point()) {
                 let me = Control(s);
-                if me.0.borrow().dragging {
+                if me.editing() {
+                    me.drag_to((x, y), (dx, dy));
+                } else if me.0.borrow().dragging {
                     me.slide(x + dx);
                 } else if me.sliding_app() {
                     me.slide_app(x + dx);
@@ -478,7 +517,7 @@ impl Control {
                 me.drop_app();
                 return;
             }
-            if dx.abs() > 6.0 || dy.abs() > 6.0 {
+            if me.drop_item() || dx.abs() > 6.0 || dy.abs() > 6.0 {
                 return;
             }
             if let Some((x, y)) = g.start_point() {
@@ -528,7 +567,7 @@ impl Control {
             let (weak, gone) = (weak.clone(), gone.clone());
             glib::timeout_add_local_once(std::time::Duration::from_millis(crate::app::LEAVE_MS), move || {
                 let Some(s) = weak.upgrade() else { return };
-                let fold = gone.get() == generation && s.try_borrow().is_ok_and(|s| s.open && s.app.prefs.borrow().control_close == "leave");
+                let fold = gone.get() == generation && s.try_borrow().is_ok_and(|s| s.open && !s.edit.on && s.app.prefs.borrow().control_close == "leave");
                 if fold {
                     Control(s).close();
                 }
@@ -632,15 +671,9 @@ impl Control {
             s.notes.reset();
             s.scroll = 0.0;
             s.glide.stop();
-            s.expand = None;
-            s.pass = None;
-            s.reveal.set(0.0);
-            s.sound.open = false;
-            s.sound.reveal.set(0.0);
-            s.charge.open = None;
-            s.charge.reveal.set(0.0);
-            s.usage.open = None;
-            s.usage.reveal.set(0.0);
+            s.fold();
+            s.edit = edit::Edit::default();
+            s.layout = kit::control::read(&crate::config::table());
             s.stats = crate::sysmon::latest();
             let now = glib::monotonic_time();
             s.rise.go(1.0, now, motion::PANEL_OPEN_MS, motion::SETTLE);
@@ -732,6 +765,7 @@ impl Control {
                 return;
             }
             s.open = false;
+            s.edit.drag = None;
             s.pass = None;
             s.watch_gen += 1;
             let now = glib::monotonic_time();
@@ -823,6 +857,8 @@ impl Control {
         // First, as rows that are swept away keep their room for a while.
         let app = s.app.clone();
         s.notes.sync(&app.history.borrow(), now);
+        let room = s.notes_height();
+        if s.height.target() < 1.0 { s.room.set(room) } else { s.room.go(room, now, ms, curve) }
         let target = s.content().min(s.max_h);
         if s.height.target() < 1.0 {
             s.height.set(target);
@@ -918,7 +954,15 @@ impl Control {
             Some(h @ (Hit::Usage(_) | Hit::Range(_))) => self.usage_act(h),
             Some(Hit::Close(i)) => self.forget(i, false),
             Some(Hit::Row(i)) => self.forget(i, true),
-            Some(Hit::Slider) | None => {
+            Some(Hit::Gear) => {
+                self.close();
+                crate::config::settings("overview", &app.cfg);
+            }
+            Some(Hit::Edit) => self.set_edit(true),
+            Some(Hit::Done) => self.set_edit(false),
+            Some(Hit::Reset) => self.reset_layout(),
+            Some(Hit::Item(item)) => self.toggle_item(item),
+            Some(Hit::Slider | Hit::Held(_)) | None => {
                 if !self.inside(x, y) {
                     self.close();
                 }
@@ -992,20 +1036,23 @@ impl Control {
     }
 }
 
-fn tile_order(bluetooth: bool, awake: bool, keyboard: bool, power: bool) -> Vec<Tile> {
-    let mut tiles = vec![Tile::Network];
-    if bluetooth { tiles.push(Tile::Bluetooth); }
-    tiles.push(Tile::Quiet);
-    if awake { tiles.push(Tile::Awake); }
-    tiles.push(Tile::Night);
-    if keyboard { tiles.push(Tile::Keyboard); }
-    if power { tiles.push(Tile::Power); }
-    tiles.push(Tile::Modes);
-    tiles
+/// The tiles to show of those the computer `has`: the ones not hidden, and `open`, whose details
+/// were asked for (`digit msg control modes`).
+fn tiles_of(order: &kit::control::Order, has: impl Fn(Tile) -> bool, open: Option<Tile>) -> Vec<Tile> {
+    order.names().iter().filter(|n| order.shows(n) || open.is_some_and(|t| t.name() == **n)).filter_map(|n| Tile::of(n)).filter(|t| has(*t)).collect()
 }
 
 fn detail_row(tiles: &[Tile], expanded: Option<Tile>) -> usize {
     tiles.iter().position(|&tile| Some(tile) == expanded).unwrap_or(0) / 2
+}
+
+/// The space under a part of the panel, before the next.
+fn gap(section: Section) -> f64 {
+    match section {
+        Section::System | Section::Batteries => 6.0,
+        Section::Volume => 16.0,
+        Section::Weather | Section::Buttons | Section::Notes => 14.0,
+    }
 }
 
 // Keep HEAD's height budget even for bottom corners, which have no top margin.
@@ -1108,23 +1155,82 @@ impl State {
         self.bt.chosen().is_some_and(|a| a.powered)
     }
 
+    /// Whether the computer has what `tile` is for.
+    fn has(&self, tile: Tile) -> bool {
+        match tile {
+            Tile::Bluetooth => !self.bt.adapters.is_empty(),
+            Tile::Awake => self.app.awake.borrow().is_some(),
+            Tile::Keyboard => self.kbd.is_some(),
+            Tile::Power => self.app.power.borrow().modes().is_some(),
+            _ => true,
+        }
+    }
+
+    /// Whether there is anything to show in `section`.
+    fn fills(&self, section: Section) -> bool {
+        match section {
+            Section::Weather => self.app.weather.borrow().is_some(),
+            Section::Batteries => !crate::batteries::list(&self.app).is_empty(),
+            _ => true,
+        }
+    }
+
     fn tiles(&self) -> Vec<Tile> {
-        tile_order(!self.bt.adapters.is_empty(), self.app.awake.borrow().is_some(), self.kbd.is_some(), self.app.power.borrow().modes().is_some())
+        tiles_of(&self.layout.buttons, |t| self.has(t), self.expand)
+    }
+
+    /// The parts of the panel that show, from its top.
+    fn sections(&self) -> Vec<Section> {
+        let order = &self.layout.sections;
+        // One whose details were asked for shows for them.
+        let open = |s: Section| match s {
+            Section::Buttons => self.expand.is_some(),
+            Section::Volume => self.sound.open || self.sound.reveal.value(glib::monotonic_time()) > 0.0,
+            _ => false,
+        };
+        order.names().iter().filter_map(|n| Section::of(n)).filter(|s| (order.shows(s.name()) || open(*s)) && self.fills(*s) && (*s != Section::Buttons || !self.tiles().is_empty())).collect()
+    }
+
+    /// Whatever is unfolded folds, at once.
+    fn fold(&mut self) {
+        self.expand = None;
+        self.pass = None;
+        self.reveal.set(0.0);
+        self.sound.open = false;
+        self.sound.reveal.set(0.0);
+        self.charge.open = None;
+        self.charge.reveal.set(0.0);
+        self.usage.open = None;
+        self.usage.reveal.set(0.0);
+    }
+
+    fn notes_height(&self) -> f64 {
+        let n = self.app.history.borrow().len();
+        if n == 0 { EMPTY } else { n as f64 * ROW }.max(self.notes.held())
+    }
+
+    fn section_height(&self, section: Section) -> f64 {
+        match section {
+            Section::Weather => WEATHER,
+            Section::Buttons => {
+                let rows = self.tiles().len().div_ceil(2) as f64;
+                rows * TILE_H + (rows - 1.0).max(0.0) * TILE_GAP + self.expand.map(|t| self.detail_height(t) * self.reveal.target()).unwrap_or(0.0)
+            }
+            Section::System => HEAD + CELL + self.usage_height() * self.usage.reveal.target(),
+            Section::Batteries => HEAD + crate::batteries::list(&self.app).len().div_ceil(PER_ROW) as f64 * CELL + self.charge_height() * self.charge.reveal.target(),
+            Section::Volume => SOUND + self.sound_height() * self.sound.reveal.target(),
+            Section::Notes => HEAD + self.room.target(),
+        }
     }
 
     fn content(&self) -> f64 {
-        let rows = self.tiles().len().div_ceil(2) as f64;
-        let tiles = rows * TILE_H + (rows - 1.0).max(0.0) * TILE_GAP;
-        let n = self.app.history.borrow().len();
-        let list = if n == 0 { EMPTY } else { n as f64 * ROW }.max(self.notes.held());
-        let detail = self.expand.map(|t| self.detail_height(t) * self.reveal.target()).unwrap_or(0.0);
-        let cells = crate::batteries::list(&self.app).len();
-        let history = self.charge_height() * self.charge.reveal.target();
-        let batteries = if cells == 0 { 0.0 } else { HEAD + cells.div_ceil(PER_ROW) as f64 * CELL + 6.0 + history };
-        let system = HEAD + CELL + 6.0 + self.usage_height() * self.usage.reveal.target();
-        let weather = if self.app.weather.borrow().is_some() { 58.0 } else { 0.0 };
-        let sound = self.sound_height() * self.sound.reveal.target();
-        PAD + weather + tiles + detail + 14.0 + batteries + system + SOUND + sound + 16.0 + HEAD + list + PAD
+        if self.edit.on {
+            return 2.0 * PAD + self.edit_height();
+        }
+        let sections = self.sections();
+        let top = if sections.first() == Some(&Section::Weather) { 0.0 } else { edit::TOP };
+        let gaps = sections.iter().take(sections.len().saturating_sub(1)).map(|s| gap(*s)).sum::<f64>() + if top > 0.0 && !sections.is_empty() { edit::TOP_GAP } else { 0.0 };
+        2.0 * PAD + top + gaps + sections.iter().map(|s| self.section_height(*s)).sum::<f64>()
     }
 
     fn step(&mut self, now: i64) -> bool {
@@ -1160,9 +1266,11 @@ impl State {
             // Swept away: the panel closes over the room they took.
             let target = self.content().min(self.max_h);
             self.height.go(target, now, 260, motion::STANDARD);
+            self.room.go(self.notes_height(), now, 260, motion::STANDARD);
             self.scroll_by(0.0);
         }
-        let moving = self.feel.busy(now) || self.notes.busy(now) || [&self.rise, &self.fade, &self.height, &self.reveal, &self.sound.reveal, &self.charge.reveal, &self.charge.drawn, &self.usage.reveal, &self.usage.drawn].iter().any(|t| !t.settled(now)) || self.glide.left != 0.0 || self.app.palette_moving(now);
+        self.edit_step(now);
+        let moving = self.feel.busy(now) || self.notes.busy(now) || self.edit.busy(now) || [&self.room, &self.rise, &self.fade, &self.height, &self.reveal, &self.sound.reveal, &self.charge.reveal, &self.charge.drawn, &self.usage.reveal, &self.usage.drawn].iter().any(|t| !t.settled(now)) || self.glide.left != 0.0 || self.app.palette_moving(now);
         if !moving && !self.open && self.window.is_visible() {
             let window = self.window.clone();
             glib::idle_add_local_once(move || window.set_visible(false));
@@ -1241,6 +1349,31 @@ impl State {
         });
     }
 
+    /// A tile at (`tx`, `ty`), `tile_w` wide; it answers the pointer as `key` does. `arrow`: with
+    /// the one that unfolds its details.
+    #[allow(clippy::too_many_arguments)]
+    fn draw_tile(&self, s: &gtk::Snapshot, pal: &kit::palette::Palette, tile: Tile, key: Hit, (tx, ty, tile_w): (f64, f64, f64), arrow: bool, now: i64) {
+        let (canvas, cfg) = (&self.canvas, &self.app.cfg);
+        let (icon, title, state, on) = self.tile_look(tile);
+        let lit = self.feel.on(Hit::Tile(tile), on, now);
+        let base = pal.tile(0.06 + 0.05 * self.feel.glow(key, now));
+        let (ink, sub) = (pal.on_accent.mix(pal.ink_main, lit), pal.on_accent.mix(pal.accent, 0.72).mix(pal.ink_meta, lit));
+        let more = arrow && tile.unfolds();
+        let text_w = tile_w - 62.0 - if more { 22.0 } else { 0.0 };
+        let (ix, mid) = (tx + 30.0, ty + TILE_H / 2.0);
+        feel::scaled(s, if arrow { self.feel.scale(key, feel::TILE, now) } else { 1.0 }, tx + tile_w / 2.0, mid, || {
+            let shape = rounded(tx, ty, tile_w, TILE_H, (18.0 * self.app.round()).min(TILE_H / 2.0));
+            feel::flood(s, &shape, base, pal.accent, lit, ix, mid);
+            feel::scaled(s, self.feel.icon(Hit::Tile(tile), icon, now), ix, mid, || draw::icon(s, canvas, cfg, icon, 22.0, on, ink, ix, mid));
+            draw::text(s, canvas, cfg, &title, 14.0, Face::Text(560), ink, tx + 54.0, ty + 24.0, text_w, pango::Alignment::Left);
+            draw::text(s, canvas, cfg, &state, 12.5, Face::Text(420), sub, tx + 54.0, ty + 42.0, text_w, pango::Alignment::Left);
+            if more {
+                let open = if self.expand == Some(tile) { self.reveal.value(now).clamp(0.0, 1.0) } else { 0.0 };
+                self.chevron(s, Hit::Detail(detail::D::Expand(tile)), open, pal.on_accent.alpha(0.18).mix(pal.ink_main.alpha(0.10), lit), sub, tx + tile_w - 20.0, mid, now);
+            }
+        });
+    }
+
     fn draw(&mut self, s: &gtk::Snapshot, now: i64) {
         let rise = self.rise.value(now);
         if rise <= 0.001 {
@@ -1288,170 +1421,177 @@ impl State {
         // Whole pixels, so text stays crisp while it scrolls.
         let mut y = bottom - h + PAD - self.scroll.round();
         let mut hits: Vec<(Hit, f64, f64, f64, f64)> = Vec::new();
-        let weather = self.app.weather.borrow().clone();
-        if let Some(wx) = weather {
-            let mid = y + 22.0;
-            draw::icon(s, &canvas, cfg, crate::weather::glyph(wx.code, wx.day), 30.0, true, pal.ink_main, x0 + 20.0, mid);
-            let temp = format!("{}°", wx.temp.round());
-            let tw = draw::width(&canvas, cfg, &temp, 28.0, Face::Number(500)).ceil();
-            draw::text(s, &canvas, cfg, &temp, 28.0, Face::Number(500), pal.ink_main, x0 + 44.0, mid, tw + 2.0, pango::Alignment::Left);
-            let tx = x0 + 52.0 + tw;
-            draw::text(s, &canvas, cfg, crate::weather::describe(wx.code), 14.0, Face::Text(560), pal.ink_main, tx, mid - 9.0, inner - (tx - x0), pango::Alignment::Left);
-            let sub = format!("{}  ·  H {}°  L {}°", wx.place, wx.hi.round(), wx.lo.round());
-            draw::text(s, &canvas, cfg, &sub, 12.5, Face::Text(420), pal.ink_meta, tx, mid + 10.0, inner - (tx - x0), pango::Alignment::Left);
-            y += 58.0;
+        s.push_opacity(self.edit.swap.value(now).clamp(0.0, 1.0));
+        let sections = if self.edit.on { Vec::new() } else { self.sections() };
+        if self.edit.on {
+            self.draw_edit(s, &pal, x0, y, shift, now, &mut hits);
+        } else if sections.first() == Some(&Section::Weather) {
+            self.draw_buttons(s, &pal, x0 + inner, y + WEATHER / 2.0, shift, now, &mut hits);
+        } else {
+            let today = glib::DateTime::now_local().and_then(|d| d.format("%A, %-d %B")).map(|t| t.to_string()).unwrap_or_default();
+            draw::text(s, &canvas, cfg, &today, 17.0, Face::Text(560), pal.ink_main, x0 + 4.0, y + edit::TOP / 2.0, inner - 88.0, pango::Alignment::Left);
+            self.draw_buttons(s, &pal, x0 + inner, y + edit::TOP / 2.0, shift, now, &mut hits);
+            y += edit::TOP + edit::TOP_GAP;
         }
-        let tiles = self.tiles();
-        let tile_w = (inner - TILE_GAP) / 2.0;
-        let row = detail_row(&tiles, self.expand);
-        let opened = match self.expand {
-            Some(t) => self.draw_detail(s, now, t, x0, y + TILE_H + row as f64 * (TILE_H + TILE_GAP), inner, shift, &mut hits),
-            None => 0.0,
-        };
-        for (i, tile) in tiles.iter().enumerate() {
-            let tx = x0 + (i % 2) as f64 * (tile_w + TILE_GAP);
-            let ty = y + (i / 2) as f64 * (TILE_H + TILE_GAP) + if i / 2 > row { opened } else { 0.0 };
-            let (icon, title, state, on) = self.tile_look(*tile);
-            let key = Hit::Tile(*tile);
-            let lit = self.feel.on(key, on, now);
-            let base = pal.tile(0.06 + 0.05 * self.feel.glow(key, now));
-            let (ink, sub) = (pal.on_accent.mix(pal.ink_main, lit), pal.on_accent.mix(pal.accent, 0.72).mix(pal.ink_meta, lit));
-            let more = matches!(tile, Tile::Network | Tile::Bluetooth | Tile::Modes);
-            let text_w = tile_w - 62.0 - if more { 22.0 } else { 0.0 };
-            let (ix, mid) = (tx + 30.0, ty + TILE_H / 2.0);
-            feel::scaled(s, self.feel.scale(key, feel::TILE, now), tx + tile_w / 2.0, mid, || {
-                let shape = rounded(tx, ty, tile_w, TILE_H, (18.0 * self.app.round()).min(TILE_H / 2.0));
-                feel::flood(s, &shape, base, pal.accent, lit, ix, mid);
-                feel::scaled(s, self.feel.icon(key, icon, now), ix, mid, || draw::icon(s, &canvas, cfg, icon, 22.0, on, ink, ix, mid));
-                draw::text(s, &canvas, cfg, &title, 14.0, Face::Text(560), ink, tx + 54.0, ty + 24.0, text_w, pango::Alignment::Left);
-                draw::text(s, &canvas, cfg, &state, 12.5, Face::Text(420), sub, tx + 54.0, ty + 42.0, text_w, pango::Alignment::Left);
-                if more {
-                    let open = if self.expand == Some(*tile) { self.reveal.value(now).clamp(0.0, 1.0) } else { 0.0 };
-                    self.chevron(s, Hit::Detail(detail::D::Expand(*tile)), open, pal.on_accent.alpha(0.18).mix(pal.ink_main.alpha(0.10), lit), sub, tx + tile_w - 20.0, mid, now);
+        for (k, section) in sections.into_iter().enumerate() {
+            match section {
+                Section::Weather => {
+                    if let Some(wx) = self.app.weather.borrow().clone() {
+                        let inner = if k == 0 { inner - 84.0 } else { inner };
+                        let mid = y + 22.0;
+                        draw::icon(s, &canvas, cfg, crate::weather::glyph(wx.code, wx.day), 30.0, true, pal.ink_main, x0 + 20.0, mid);
+                        let temp = format!("{}°", wx.temp.round());
+                        let tw = draw::width(&canvas, cfg, &temp, 28.0, Face::Number(500)).ceil();
+                        draw::text(s, &canvas, cfg, &temp, 28.0, Face::Number(500), pal.ink_main, x0 + 44.0, mid, tw + 2.0, pango::Alignment::Left);
+                        let tx = x0 + 52.0 + tw;
+                        draw::text(s, &canvas, cfg, crate::weather::describe(wx.code), 14.0, Face::Text(560), pal.ink_main, tx, mid - 9.0, inner - (tx - x0), pango::Alignment::Left);
+                        let sub = format!("{}  ·  H {}°  L {}°", wx.place, wx.hi.round(), wx.lo.round());
+                        draw::text(s, &canvas, cfg, &sub, 12.5, Face::Text(420), pal.ink_meta, tx, mid + 10.0, inner - (tx - x0), pango::Alignment::Left);
+                    }
+                    y += WEATHER;
                 }
-            });
-            hits.push((key, tx, ty + shift, tile_w, TILE_H));
-            if more {
-                let (cx, cy) = (tx + tile_w - 20.0, mid);
-                hits.push((Hit::Detail(detail::D::Expand(*tile)), cx - 15.0, cy - 15.0 + shift, 30.0, 30.0));
+                Section::Buttons => {
+                    let tiles = self.tiles();
+                    let tile_w = (inner - TILE_GAP) / 2.0;
+                    let row = detail_row(&tiles, self.expand);
+                    let opened = match self.expand {
+                        Some(t) => self.draw_detail(s, now, t, x0, y + TILE_H + row as f64 * (TILE_H + TILE_GAP), inner, shift, &mut hits),
+                        None => 0.0,
+                    };
+                    for (i, tile) in tiles.iter().enumerate() {
+                        let tx = x0 + (i % 2) as f64 * (tile_w + TILE_GAP);
+                        let ty = y + (i / 2) as f64 * (TILE_H + TILE_GAP) + if i / 2 > row { opened } else { 0.0 };
+                        self.draw_tile(s, &pal, *tile, Hit::Tile(*tile), (tx, ty, tile_w), true, now);
+                        hits.push((Hit::Tile(*tile), tx, ty + shift, tile_w, TILE_H));
+                        if tile.unfolds() {
+                            hits.push((Hit::Detail(detail::D::Expand(*tile)), tx + tile_w - 35.0, ty + TILE_H / 2.0 - 15.0 + shift, 30.0, 30.0));
+                        }
+                    }
+                    let rows = tiles.len().div_ceil(2) as f64;
+                    y += rows * TILE_H + (rows - 1.0).max(0.0) * TILE_GAP + opened;
+                }
+                Section::System => {
+                    draw::text(s, &canvas, cfg, "System", 14.0, Face::Text(600), pal.ink_main, x0, y + HEAD / 2.0, 220.0, pango::Alignment::Left);
+                    y += HEAD;
+                    let cw = inner / PER_ROW as f64;
+                    let st = self.stats.unwrap_or_default();
+                    let hot = |v: f64, warn: f64| if v >= warn { RED } else { pal.ink_main };
+                    let cells: [(&str, &str, f64, String, Rgb); 4] = [
+                        ("memory", "CPU", st.cpu, format!("{}%", (st.cpu * 100.0).round()), hot(st.cpu, 0.9)),
+                        ("memory_alt", "Memory", st.mem, if st.total > 0.0 { format!("{:.1} GB", st.used) } else { "–".into() }, hot(st.mem, 0.9)),
+                        ("developer_board", "GPU", st.gpu.unwrap_or(0.0), st.gpu.map(|g| format!("{}%", (g * 100.0).round())).unwrap_or_else(|| "–".into()), hot(st.gpu.unwrap_or(0.0), 0.95)),
+                        ("device_thermostat", "Temp", (st.temp.unwrap_or(0.0) / 100.0).clamp(0.0, 1.0), st.temp.map(|t| format!("{}°", t.round())).unwrap_or_else(|| "–".into()), hot(st.temp.unwrap_or(0.0) / 100.0, 0.85)),
+                    ];
+                    for (i, (glyph, name, frac, value, tint)) in cells.iter().enumerate() {
+                        let cx = x0 + cw * i as f64 + cw / 2.0;
+                        let cy = y + 28.0;
+                        let key = Hit::Usage(i);
+                        let chosen = self.usage.reveal.target() > 0.0 && self.usage.open == Some(i);
+                        let lit = 0.10 * self.feel.on(key, chosen, now) + 0.07 * self.feel.glow(key, now);
+                        feel::scaled(s, self.feel.scale(key, feel::SMALL, now), cx, cy, || {
+                            fill(s, &rounded(cx - 26.0, cy - 26.0, 52.0, 52.0, 26.0), pal.tile(0.05));
+                            fill(s, &rounded(cx - 26.0, cy - 26.0, 52.0, 52.0, 26.0), pal.ink_main.alpha(lit));
+                            ring(s, cx, cy, 22.0, *frac, 3.5, pal.ink_main.alpha(0.12), *tint);
+                            draw::icon(s, &canvas, cfg, glyph, 19.0, false, pal.ink_main, cx, cy);
+                            draw::text(s, &canvas, cfg, value, 13.0, Face::Number(560), pal.ink_main, cx - cw / 2.0 + 3.0, cy + 39.0, cw - 6.0, pango::Alignment::Center);
+                            draw::text(s, &canvas, cfg, name, 11.5, Face::Text(450), pal.ink_meta, cx - cw / 2.0 + 3.0, cy + 56.0, cw - 6.0, pango::Alignment::Center);
+                        });
+                        hits.push((key, cx - cw / 2.0, y + shift, cw, CELL));
+                    }
+                    y += CELL;
+                    y += self.draw_usage(s, now, x0, y, inner, shift, &mut hits);
+                }
+                Section::Batteries => {
+                    let gadgets = crate::batteries::list(&self.app);
+                    draw::text(s, &canvas, cfg, "Batteries", 14.0, Face::Text(600), pal.ink_main, x0, y + HEAD / 2.0, 220.0, pango::Alignment::Left);
+                    y += HEAD;
+                    let cw = inner / PER_ROW as f64;
+                    for (i, g) in gadgets.iter().enumerate() {
+                        let cx = x0 + cw * (i % PER_ROW) as f64 + cw / 2.0;
+                        let row = y + (i / PER_ROW) as f64 * CELL;
+                        let cy = row + 28.0;
+                        let key = Hit::Battery(i);
+                        let chosen = self.charge.reveal.target() > 0.0 && self.charge.open.as_deref() == Some(g.id.as_str());
+                        let lit = 0.10 * self.feel.on(key, chosen, now) + 0.07 * self.feel.glow(key, now);
+                        feel::scaled(s, self.feel.scale(key, feel::SMALL, now), cx, cy, || {
+                            fill(s, &rounded(cx - 26.0, cy - 26.0, 52.0, 52.0, 26.0), pal.ink_main.alpha(lit));
+                            crate::batteries::cell(s, &canvas, cfg, &pal, g, cx, cy, cw, true, true);
+                        });
+                        hits.push((key, cx - cw / 2.0, row + shift, cw, CELL));
+                    }
+                    y += gadgets.len().div_ceil(PER_ROW) as f64 * CELL;
+                    y += self.draw_charge(s, now, x0, y, inner, shift, &mut hits);
+                }
+                Section::Volume => {
+                    let (level, muted) = self.app.volume.get().unwrap_or((0.0, false));
+                    let mid = y + SOUND / 2.0;
+                    let quiet = self.feel.on(Hit::Mute, muted, now);
+                    let speaker = if muted { "volume_off" } else if level < 0.01 { "volume_mute" } else if level < 0.5 { "volume_down" } else { "volume_up" };
+                    let mx = x0 + 18.0;
+                    feel::scaled(s, self.feel.scale(Hit::Mute, feel::SMALL, now), mx, mid, || {
+                        fill(s, &rounded(x0, mid - 18.0, 36.0, 36.0, 18.0), pal.tile(0.06 + 0.06 * self.feel.glow(Hit::Mute, now)));
+                        feel::scaled(s, self.feel.icon(Hit::Mute, if muted { "muted" } else { "sound" }, now), mx, mid, || {
+                            draw::icon(s, &canvas, cfg, speaker, 20.0, true, pal.ink_meta.mix(pal.ink_main, quiet), mx, mid)
+                        });
+                    });
+                    hits.push((Hit::Mute, x0, mid - 18.0 + shift, 36.0, 36.0));
+                    let sx = x0 + 50.0;
+                    let sw = inner - 50.0 - 48.0 - 30.0;
+                    let shown = level.clamp(0.0, 1.0);
+                    let track = rounded(sx, mid - 3.0, sw, 6.0, 3.0);
+                    fill(s, &track, pal.ink_main.alpha(0.15));
+                    let fill_ink = pal.ink_meta.mix(pal.accent, quiet);
+                    // Muted, it runs dry; the knob keeps the level it comes back to.
+                    bar_fill(s, sx, mid, sw * shown * (1.0 - quiet), fill_ink);
+                    let knob_r = 7.0 + 2.0 * self.feel.on(Hit::Slider, self.dragging || self.hover == Some(Hit::Slider), now);
+                    fill(s, &rounded(sx + sw * shown - knob_r, mid - knob_r, 2.0 * knob_r, 2.0 * knob_r, knob_r), fill_ink);
+                    draw::text(s, &canvas, cfg, &format!("{}%", (level * 100.0).round()), 13.0, Face::Number(500), pal.ink_meta, sx + sw + 8.0, mid, 40.0, pango::Alignment::Right);
+                    hits.push((Hit::Slider, sx - 10.0, mid - 14.0 + shift, sw + 20.0, 28.0));
+                    self.slider = (sx, sw);
+                    self.draw_sound_more(s, now, x0 + inner - 15.0, mid, shift, &mut hits);
+                    y += SOUND;
+                    y += self.draw_sound(s, now, x0, y, inner, shift, &mut hits);
+                }
+                Section::Notes => {
+                    draw::text(s, &canvas, cfg, "Notifications", 14.0, Face::Text(600), pal.ink_main, x0, y + HEAD / 2.0, 200.0, pango::Alignment::Left);
+                    if !history.is_empty() {
+                        let cw = draw::width(&canvas, cfg, "Clear", 13.0, Face::Text(500)) + 20.0;
+                        let cx = x0 + inner - cw;
+                        feel::scaled(s, self.feel.scale(Hit::Clear, feel::PILL, now), cx + cw / 2.0, y + HEAD / 2.0, || {
+                            fill(s, &rounded(cx, y + 4.0, cw, HEAD - 8.0, (HEAD - 8.0) / 2.0), faint(pal.tile(0.08), self.feel.glow(Hit::Clear, now)));
+                            draw::text(s, &canvas, cfg, "Clear", 13.0, Face::Text(500), pal.ink_meta, cx + 10.0, y + HEAD / 2.0, cw - 20.0, pango::Alignment::Left);
+                        });
+                        hits.push((Hit::Clear, cx, y + 4.0 + shift, cw, HEAD - 8.0));
+                    }
+                    y += HEAD;
+                    let none = if history.is_empty() { 1.0 - self.notes.leaving(now) } else { 0.0 };
+                    if none > 0.01 {
+                        draw::text(s, &canvas, cfg, "No notifications", 13.5, Face::Text(420), faint(pal.ink_faint, none), x0, y + EMPTY / 2.0, inner, pango::Alignment::Center);
+                    }
+                    let aside = if self.corner.is_left() { -1.0 } else { 1.0 };
+                    for row in self.notes.rows(&history, now) {
+                        let ry = y + row.at;
+                        if ry > bottom || ry + ROW < bottom - h {
+                            continue;
+                        }
+                        s.push_opacity(row.shown);
+                        s.save();
+                        s.translate(&graphene::Point::new((aside * 64.0 * (1.0 - row.shown) * f64::from(u8::from(row.index.is_none()))).round() as f32, 0.0));
+                        self.draw_note(s, &pal, row.notice, row.index, x0, ry, inner, now);
+                        s.restore();
+                        s.pop();
+                        if let Some(i) = row.index {
+                            let rx = x0 + inner - 36.0;
+                            hits.push((Hit::Row(i), x0 - 6.0, ry + 2.0 + shift, inner + 12.0, ROW - 4.0));
+                            hits.push((Hit::Close(i), rx + 4.0, ry + ROW / 2.0 - 14.0 + shift, 28.0, 28.0));
+                        }
+                    }
+                    y += self.room.value(now);
+                }
             }
+            y += gap(section);
         }
-        let rows = tiles.len().div_ceil(2) as f64;
-        y += rows * TILE_H + (rows - 1.0).max(0.0) * TILE_GAP + opened + 14.0;
-        {
-            draw::text(s, &canvas, cfg, "System", 14.0, Face::Text(600), pal.ink_main, x0, y + HEAD / 2.0, 220.0, pango::Alignment::Left);
-            y += HEAD;
-            let cw = inner / PER_ROW as f64;
-            let st = self.stats.unwrap_or_default();
-            let hot = |v: f64, warn: f64| if v >= warn { RED } else { pal.ink_main };
-            let cells: [(&str, &str, f64, String, Rgb); 4] = [
-                ("memory", "CPU", st.cpu, format!("{}%", (st.cpu * 100.0).round()), hot(st.cpu, 0.9)),
-                ("memory_alt", "Memory", st.mem, if st.total > 0.0 { format!("{:.1} GB", st.used) } else { "–".into() }, hot(st.mem, 0.9)),
-                ("developer_board", "GPU", st.gpu.unwrap_or(0.0), st.gpu.map(|g| format!("{}%", (g * 100.0).round())).unwrap_or_else(|| "–".into()), hot(st.gpu.unwrap_or(0.0), 0.95)),
-                ("device_thermostat", "Temp", (st.temp.unwrap_or(0.0) / 100.0).clamp(0.0, 1.0), st.temp.map(|t| format!("{}°", t.round())).unwrap_or_else(|| "–".into()), hot(st.temp.unwrap_or(0.0) / 100.0, 0.85)),
-            ];
-            for (i, (glyph, name, frac, value, tint)) in cells.iter().enumerate() {
-                let cx = x0 + cw * i as f64 + cw / 2.0;
-                let cy = y + 28.0;
-                let key = Hit::Usage(i);
-                let chosen = self.usage.reveal.target() > 0.0 && self.usage.open == Some(i);
-                let lit = 0.10 * self.feel.on(key, chosen, now) + 0.07 * self.feel.glow(key, now);
-                feel::scaled(s, self.feel.scale(key, feel::SMALL, now), cx, cy, || {
-                    fill(s, &rounded(cx - 26.0, cy - 26.0, 52.0, 52.0, 26.0), pal.tile(0.05));
-                    fill(s, &rounded(cx - 26.0, cy - 26.0, 52.0, 52.0, 26.0), pal.ink_main.alpha(lit));
-                    ring(s, cx, cy, 22.0, *frac, 3.5, pal.ink_main.alpha(0.12), *tint);
-                    draw::icon(s, &canvas, cfg, glyph, 19.0, false, pal.ink_main, cx, cy);
-                    draw::text(s, &canvas, cfg, value, 13.0, Face::Number(560), pal.ink_main, cx - cw / 2.0 + 3.0, cy + 39.0, cw - 6.0, pango::Alignment::Center);
-                    draw::text(s, &canvas, cfg, name, 11.5, Face::Text(450), pal.ink_meta, cx - cw / 2.0 + 3.0, cy + 56.0, cw - 6.0, pango::Alignment::Center);
-                });
-                hits.push((key, cx - cw / 2.0, y + shift, cw, CELL));
-            }
-            y += CELL + 6.0;
-            y += self.draw_usage(s, now, x0, y - 6.0, inner, shift, &mut hits);
-        }
-        let gadgets = crate::batteries::list(&self.app);
-        if !gadgets.is_empty() {
-            draw::text(s, &canvas, cfg, "Batteries", 14.0, Face::Text(600), pal.ink_main, x0, y + HEAD / 2.0, 220.0, pango::Alignment::Left);
-            y += HEAD;
-            let cw = inner / PER_ROW as f64;
-            for (i, g) in gadgets.iter().enumerate() {
-                let cx = x0 + cw * (i % PER_ROW) as f64 + cw / 2.0;
-                let row = y + (i / PER_ROW) as f64 * CELL;
-                let cy = row + 28.0;
-                let key = Hit::Battery(i);
-                let chosen = self.charge.reveal.target() > 0.0 && self.charge.open.as_deref() == Some(g.id.as_str());
-                let lit = 0.10 * self.feel.on(key, chosen, now) + 0.07 * self.feel.glow(key, now);
-                feel::scaled(s, self.feel.scale(key, feel::SMALL, now), cx, cy, || {
-                    fill(s, &rounded(cx - 26.0, cy - 26.0, 52.0, 52.0, 26.0), pal.ink_main.alpha(lit));
-                    crate::batteries::cell(s, &canvas, cfg, &pal, g, cx, cy, cw, true, true);
-                });
-                hits.push((key, cx - cw / 2.0, row + shift, cw, CELL));
-            }
-            y += gadgets.len().div_ceil(PER_ROW) as f64 * CELL + 6.0;
-            y += self.draw_charge(s, now, x0, y - 6.0, inner, shift, &mut hits);
-        }
-        let (level, muted) = self.app.volume.get().unwrap_or((0.0, false));
-        let mid = y + SOUND / 2.0;
-        let quiet = self.feel.on(Hit::Mute, muted, now);
-        let speaker = if muted { "volume_off" } else if level < 0.01 { "volume_mute" } else if level < 0.5 { "volume_down" } else { "volume_up" };
-        let mx = x0 + 18.0;
-        feel::scaled(s, self.feel.scale(Hit::Mute, feel::SMALL, now), mx, mid, || {
-            fill(s, &rounded(x0, mid - 18.0, 36.0, 36.0, 18.0), pal.tile(0.06 + 0.06 * self.feel.glow(Hit::Mute, now)));
-            feel::scaled(s, self.feel.icon(Hit::Mute, if muted { "muted" } else { "sound" }, now), mx, mid, || {
-                draw::icon(s, &canvas, cfg, speaker, 20.0, true, pal.ink_meta.mix(pal.ink_main, quiet), mx, mid)
-            });
-        });
-        hits.push((Hit::Mute, x0, mid - 18.0 + shift, 36.0, 36.0));
-        let sx = x0 + 50.0;
-        let sw = inner - 50.0 - 48.0 - 30.0;
-        let shown = level.clamp(0.0, 1.0);
-        let track = rounded(sx, mid - 3.0, sw, 6.0, 3.0);
-        fill(s, &track, pal.ink_main.alpha(0.15));
-        let fill_ink = pal.ink_meta.mix(pal.accent, quiet);
-        // Muted, it runs dry; the knob keeps the level it comes back to.
-        bar_fill(s, sx, mid, sw * shown * (1.0 - quiet), fill_ink);
-        let knob_r = 7.0 + 2.0 * self.feel.on(Hit::Slider, self.dragging || self.hover == Some(Hit::Slider), now);
-        fill(s, &rounded(sx + sw * shown - knob_r, mid - knob_r, 2.0 * knob_r, 2.0 * knob_r, knob_r), fill_ink);
-        draw::text(s, &canvas, cfg, &format!("{}%", (level * 100.0).round()), 13.0, Face::Number(500), pal.ink_meta, sx + sw + 8.0, mid, 40.0, pango::Alignment::Right);
-        hits.push((Hit::Slider, sx - 10.0, mid - 14.0 + shift, sw + 20.0, 28.0));
-        self.slider = (sx, sw);
-        self.draw_sound_more(s, now, x0 + inner - 15.0, mid, shift, &mut hits);
-        y += SOUND;
-        y += self.draw_sound(s, now, x0, y, inner, shift, &mut hits);
-        y += 16.0;
-        draw::text(s, &canvas, cfg, "Notifications", 14.0, Face::Text(600), pal.ink_main, x0, y + HEAD / 2.0, 200.0, pango::Alignment::Left);
-        if !history.is_empty() {
-            let cw = draw::width(&canvas, cfg, "Clear", 13.0, Face::Text(500)) + 20.0;
-            let cx = x0 + inner - cw;
-            feel::scaled(s, self.feel.scale(Hit::Clear, feel::PILL, now), cx + cw / 2.0, y + HEAD / 2.0, || {
-                fill(s, &rounded(cx, y + 4.0, cw, HEAD - 8.0, (HEAD - 8.0) / 2.0), faint(pal.tile(0.08), self.feel.glow(Hit::Clear, now)));
-                draw::text(s, &canvas, cfg, "Clear", 13.0, Face::Text(500), pal.ink_meta, cx + 10.0, y + HEAD / 2.0, cw - 20.0, pango::Alignment::Left);
-            });
-            hits.push((Hit::Clear, cx, y + 4.0 + shift, cw, HEAD - 8.0));
-        }
-        y += HEAD;
-        let none = if history.is_empty() { 1.0 - self.notes.leaving(now) } else { 0.0 };
-        if none > 0.01 {
-            draw::text(s, &canvas, cfg, "No notifications", 13.5, Face::Text(420), faint(pal.ink_faint, none), x0, y + EMPTY / 2.0, inner, pango::Alignment::Center);
-        }
-        let aside = if self.corner.is_left() { -1.0 } else { 1.0 };
-        for row in self.notes.rows(&history, now) {
-            let ry = y + row.at;
-            if ry > bottom || ry + ROW < bottom - h {
-                continue;
-            }
-            s.push_opacity(row.shown);
-            s.save();
-            s.translate(&graphene::Point::new((aside * 64.0 * (1.0 - row.shown) * f64::from(u8::from(row.index.is_none()))).round() as f32, 0.0));
-            self.draw_note(s, &pal, row.notice, row.index, x0, ry, inner, now);
-            s.restore();
-            s.pop();
-            if let Some(i) = row.index {
-                let rx = x0 + inner - 36.0;
-                hits.push((Hit::Row(i), x0 - 6.0, ry + 2.0 + shift, inner + 12.0, ROW - 4.0));
-                hits.push((Hit::Close(i), rx + 4.0, ry + ROW / 2.0 - 14.0 + shift, 28.0, 28.0));
-            }
-        }
+        s.pop();
         s.pop();
         s.pop();
         if card {
@@ -1568,16 +1708,24 @@ mod tests {
     use super::*;
 
     #[test]
-    fn modes_always_unfold_below_the_last_tile_row() {
+    fn details_unfold_below_the_row_of_their_tile() {
         use Tile::*;
-        assert_eq!(tile_order(true, true, true, true), [Network, Bluetooth, Quiet, Awake, Night, Keyboard, Power, Modes]);
+        let mut order = kit::control::Layout::default().buttons;
+        assert_eq!(tiles_of(&order, |_| true, None), [Network, Bluetooth, Quiet, Awake, Night, Keyboard, Power, Modes]);
         for mask in 0..16 {
-            let tiles = tile_order(mask & 1 != 0, mask & 2 != 0, mask & 4 != 0, mask & 8 != 0);
+            let has = |t: Tile| [Bluetooth, Awake, Keyboard, Power].iter().position(|o| *o == t).is_none_or(|i| mask & (1 << i) != 0);
+            let tiles = tiles_of(&order, has, None);
             assert_eq!(tiles.last(), Some(&Modes));
             assert_eq!(detail_row(&tiles, Some(Modes)), tiles.len().div_ceil(2) - 1);
             assert_eq!(detail_row(&tiles, Some(Network)), 0);
             if tiles.contains(&Bluetooth) { assert_eq!(detail_row(&tiles, Some(Bluetooth)), 0); }
         }
+        // Moved to the front, and hidden but for when its details are asked for.
+        order.place("modes", 0, &kit::control::BUTTONS);
+        assert_eq!(detail_row(&tiles_of(&order, |_| true, None), Some(Modes)), 0);
+        order.toggle("modes");
+        assert!(!tiles_of(&order, |_| true, None).contains(&Modes));
+        assert!(tiles_of(&order, |_| true, Some(Modes)).contains(&Modes));
     }
 
     #[test]

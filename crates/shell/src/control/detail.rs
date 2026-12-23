@@ -720,6 +720,13 @@ impl Control {
 
     /// Keys for the open section: typing into the password field, Escape to fold it back up.
     pub(super) fn key(&self, key: gdk::Key, mods: gdk::ModifierType) -> bool {
+        if self.editing() {
+            // Only out of the edit mode, not out of Control Center.
+            if key == gdk::Key::Escape {
+                self.set_edit(false);
+            }
+            return matches!(key, gdk::Key::Escape | gdk::Key::space);
+        }
         let editing = self.0.borrow().pass.is_some();
         if !editing {
             let open = self.0.borrow().expand.filter(|_| self.0.borrow().reveal.target() > 0.5);

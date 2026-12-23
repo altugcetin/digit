@@ -11,6 +11,7 @@ pub mod receivers;
 pub mod device_support;
 pub mod calc;
 pub mod color;
+pub mod control;
 pub mod corners;
 pub mod distro;
 pub mod logo;
