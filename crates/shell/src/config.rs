@@ -150,6 +150,8 @@ pub struct Config {
     pub desktop_lyrics_online: bool,
     /// The words move with the music.
     pub desktop_lyrics_beat: bool,
+    /// Light along the edges of the screen that moves with the music.
+    pub desktop_glow: bool,
     /// Each widget's color (see `kit::deskwidget`): "auto", "white", "black" or "accent".
     pub desktop_clock_ink: String,
     pub desktop_battery_ink: String,
@@ -303,6 +305,7 @@ impl Default for Config {
             desktop_lyrics_bg: false,
             desktop_lyrics_online: true,
             desktop_lyrics_beat: true,
+            desktop_glow: true,
             desktop_clock_ink: "auto".into(),
             desktop_battery_ink: "auto".into(),
             desktop_media_ink: "auto".into(),
@@ -422,6 +425,7 @@ pub struct Prefs {
     /// Looks lyrics up on lrclib.net when this computer has none for a song. On unless turned off.
     pub desktop_lyrics_online: bool,
     pub desktop_lyrics_beat: bool,
+    pub desktop_glow: bool,
     pub desktop_clock_ink: String,
     pub desktop_battery_ink: String,
     pub desktop_media_ink: String,
@@ -551,6 +555,7 @@ impl From<&Config> for Prefs {
             desktop_lyrics_bg: c.desktop_lyrics_bg,
             desktop_lyrics_online: c.desktop_lyrics_online,
             desktop_lyrics_beat: c.desktop_lyrics_beat,
+            desktop_glow: c.desktop_glow,
             desktop_clock_ink: c.desktop_clock_ink.clone(),
             desktop_battery_ink: c.desktop_battery_ink.clone(),
             desktop_media_ink: c.desktop_media_ink.clone(),

@@ -1,4 +1,5 @@
 use crate::app::App;
+use crate::lyricwall::{Beat, Ear};
 use gtk::{gio, glib, prelude::*};
 use std::rc::Rc;
 
@@ -34,6 +35,30 @@ impl Drop for Cava {
 
 thread_local! {
     static BARS: std::cell::RefCell<Vec<glib::WeakRef<crate::bars::Bars>>> = const { std::cell::RefCell::new(Vec::new()) };
+    static EAR: std::cell::RefCell<Ear> = std::cell::RefCell::new(Ear::default());
+    /// When something on the desktop that follows the music was last drawn.
+    static FOLLOWED: std::cell::Cell<Option<i64>> = const { std::cell::Cell::new(None) };
+}
+
+/// Whether the lyrics or the glow follow the music. They're no longer drawn behind a window that
+/// covers all of the screen, say.
+fn followed() -> bool {
+    FOLLOWED.get().is_some_and(|at| glib::monotonic_time() - at < 2_000_000)
+}
+
+/// The music at `now`, for something that's being drawn, which it's listened to for from now on.
+pub fn beat(app: &Rc<App>, now: i64) -> Beat {
+    let new = !followed();
+    FOLLOWED.set(Some(now));
+    if new {
+        let weak = Rc::downgrade(app);
+        glib::idle_add_local_once(move || {
+            if let Some(app) = weak.upgrade() {
+                again(&app);
+            }
+        });
+    }
+    EAR.with_borrow(|e| e.beat(now))
 }
 
 pub fn watch(app: &Rc<App>, bars: &crate::bars::Bars) {
@@ -66,10 +91,10 @@ pub fn again(app: &Rc<App>) {
     want(app, on);
 }
 
-/// `on` while the notch has something to show. The Lyrics widget listens on its own.
+/// `on` while the notch has something to show. The lyrics and the glow listen on their own.
 pub fn want(app: &Rc<App>, on: bool) {
     // The visualizer runs cava and redraws all the time: not while saving power.
-    if kit::motion::reduced() || kit::effects::saving() || !(on && visible() || crate::lyricwidget::listens()) {
+    if kit::motion::reduced() || kit::effects::saving() || !(on && visible() || followed()) {
         if app.cava.borrow_mut().take().is_some() {
             app.spectrum.borrow_mut().clear();
         }
@@ -99,13 +124,13 @@ pub fn want(app: &Rc<App>, on: bool) {
                 break;
             }
             let seen = visible();
-            if kit::motion::reduced() || kit::effects::saving() || !(seen || crate::lyricwidget::listens()) {
+            if kit::motion::reduced() || kit::effects::saving() || !(seen || followed()) {
                 want(&app, false);
                 app.redraw_wings();
                 break;
             }
             let bars: Vec<f64> = line.split(';').filter_map(|v| v.trim().parse::<f64>().ok()).map(|v| v / 1000.0).collect();
-            crate::lyricwidget::hear(&bars);
+            EAR.with_borrow_mut(|e| e.hear(&bars, glib::monotonic_time()));
             *app.spectrum.borrow_mut() = bars;
             if seen {
                 app.redraw_wings();

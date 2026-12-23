@@ -11,6 +11,9 @@ pub struct Beat {
     pub go: f32,
     /// How loud this part of the song is against the rest of it, -1 to 1.
     pub heft: f32,
+    /// How much of the bass, the voices and what's above them comes through, 0 to 1 each, against
+    /// the most there has been of it.
+    pub parts: [f32; 4],
 }
 
 /// Follows the bars, which come 30 times a second, for screens that draw more often.
@@ -30,6 +33,8 @@ pub struct Ear {
     sway: (f32, f32),
     to: f32,
     turned: i64,
+    /// The four parts of the sound, and the most there has been of each.
+    parts: [(f32, f32); 4],
 }
 
 /// Bars that are later than this, in microseconds, are no longer waited for.
@@ -77,6 +82,13 @@ impl Ear {
         } else if now - self.turned > REST {
             self.to = 0.0;
         }
+        for (i, (part, most)) in self.parts.iter_mut().enumerate() {
+            let v = if i < 3 { at(i) } else { at(3).max(at(4)) };
+            *most = (*most * (-dt / 14.0).exp()).max(v).max(0.12);
+            // Up at once, and down slowly.
+            let to = v / *most;
+            toward(part, to, if to > *part { 0.06 } else { 0.38 });
+        }
         self.at = now;
     }
 
@@ -88,7 +100,7 @@ impl Ear {
         // It dies away when the bars stop coming, rather than all at once.
         let there = 1.0 - ((age - LATE / 4) as f32 / (LATE as f32 * 0.75)).clamp(0.0, 1.0);
         let (sway, go) = swing(self.sway, self.to, age.max(0) as f32 / 1e6);
-        Beat { on: true, sway: sway * there, go: (go / FAST).clamp(-1.0, 1.0) * there, heft: self.heft * there }
+        Beat { on: true, sway: sway * there, go: (go / FAST).clamp(-1.0, 1.0) * there, heft: self.heft * there, parts: self.parts.map(|p| p.0 * there) }
     }
 }
 
@@ -145,6 +157,17 @@ mod tests {
         assert!(ear.beat(at).heft > 0.6, "{:?}", ear.beat(at));
         let at = play(&mut ear, at, 8.0, |_| [0.1; 5]);
         assert!(ear.beat(at).heft < -0.6, "{:?}", ear.beat(at));
+    }
+
+    #[test]
+    fn each_part_of_the_sound_is_heard_by_itself() {
+        let mut ear = Ear::default();
+        let at = play(&mut ear, 1_000_000, 4.0, |i| [if i % 15 < 3 { 0.8 } else { 0.1 }, 0.0, 0.3, 0.0, 0.02]);
+        let [bass, low, voice, high] = ear.beat(at).parts;
+        assert!(low < 0.01 && voice > 0.95 && high < 0.2 && (0.1..1.0).contains(&bass), "{:?}", ear.beat(at));
+        // A drum is louder than what's between two of them.
+        let hit = play(&mut ear, at, 0.1, |_| [0.8, 0.0, 0.3, 0.0, 0.02]);
+        assert!(ear.beat(hit).parts[0] > bass + 0.2);
     }
 
     #[test]

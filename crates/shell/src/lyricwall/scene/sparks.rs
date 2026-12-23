@@ -1,4 +1,4 @@
-//! What flies about behind the words: rings, confetti, sparks,
+//! What flies about behind the words, in the colors of the wallpaper: rings, confetti, sparks,
 //! bubbles. A song has a few kinds of its own, one of which it keeps for the chorus. They go off
 //! with some of its words, a while apart, whatever the style, and don't leave with the line.
 

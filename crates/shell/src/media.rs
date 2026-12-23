@@ -955,6 +955,13 @@ fn tint_of(texture: &gdk::Texture) -> Option<Rgb> {
     let stride = w * 4;
     let mut buf = vec![0u8; stride * h];
     texture.download(&mut buf, stride);
+    tints(&buf, (w, h)).first().copied()
+}
+
+/// The colors in `buf`, a picture `w` by `h` in blue-green-red-alpha order: four at most, the
+/// strongest first. None for one that's grey.
+pub(crate) fn tints(buf: &[u8], (w, h): (usize, usize)) -> Vec<Rgb> {
+    let stride = w * 4;
     let step = ((w * h) as f64 / 2500.0).sqrt().max(1.0) as usize;
     let mut bins = [(0.0f64, 0.0f64, 0.0f64, 0.0f64); 12];
     let mut seen = 0.0;
@@ -977,6 +984,32 @@ fn tint_of(texture: &gdk::Texture) -> Option<Rgb> {
             bin.3 += weight;
         }
     }
-    let best = bins.iter().copied().fold((0.0, 0.0, 0.0, 0.0), |a, b| if b.3 > a.3 { b } else { a });
-    (best.3 > seen * 0.015).then(|| Rgb::new(best.0 / best.3, best.1 / best.3, best.2 / best.3))
+    let mut order: Vec<usize> = (0..12).collect();
+    order.sort_by(|a, b| bins[*b].3.total_cmp(&bins[*a].3));
+    let best = bins[order[0]].3;
+    if best <= seen * 0.015 {
+        return Vec::new();
+    }
+    // Next to a color that's in already, it's only another shade of that.
+    let mut kept: Vec<usize> = Vec::new();
+    for i in order {
+        if kept.len() < 4 && bins[i].3 > (best * 0.06).max(seen * 0.002) && kept.iter().all(|k| (k + 12 - i) % 12 > 1 && (i + 12 - k) % 12 > 1) {
+            kept.push(i);
+        }
+    }
+    kept.iter().map(|i| bins[*i]).map(|b| Rgb::new(b.0 / b.3, b.1 / b.3, b.2 / b.3)).collect()
+}
+
+#[cfg(test)]
+mod tint_tests {
+    #[test]
+    fn a_picture_has_its_own_colors_the_strongest_first() {
+        // Blue for the most part, some red, a shade of that, and black.
+        let of = |i: usize| match i % 10 { 0..=4 => [220, 60, 20, 255], 5..=6 => [20, 20, 220, 255], 7 => [20, 60, 220, 255], _ => [0, 0, 0, 255] };
+        let buf: Vec<u8> = (0..400).flat_map(of).collect();
+        let found = super::tints(&buf, (20, 20));
+        assert_eq!(found.len(), 2);
+        assert!(found[0].b > 0.8 && found[1].r > 0.8);
+        assert!(super::tints(&[90u8; 1600], (20, 20)).is_empty(), "nothing to take from a grey one");
+    }
 }

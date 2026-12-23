@@ -119,10 +119,10 @@ pub(crate) fn controlled(key: &str) -> Option<&'static str> {
 /// `still`: Compositor animations is off, which stops the compositor's animations on its own.
 fn controlled_in(key: &str, motion: bool, effects: bool, still: bool) -> Option<&'static str> {
     match key {
-        "smooth_scroll" | "smooth_caret" | "intro" | "intro_sound" | "compositor_motion" | "hypr_window_anim" | "hypr_workspace_anim" | "niri_motion" | "desktop_motion" | "desktop_lyrics_beat" | "lock_motion" if motion => Some("Off while Reduce motion is on"),
+        "smooth_scroll" | "smooth_caret" | "intro" | "intro_sound" | "compositor_motion" | "hypr_window_anim" | "hypr_workspace_anim" | "niri_motion" | "desktop_motion" | "desktop_lyrics_beat" | "desktop_glow" | "lock_motion" if motion => Some("Off while Reduce motion is on"),
         key if motion && Part::ALL.iter().any(|p| p.key() == key) => Some("Off while Reduce motion is on"),
         "hypr_window_anim" | "hypr_workspace_anim" | "niri_motion" if still => Some("Off while Compositor animations is off"),
-        "hypr_blur" | "hypr_shadow" | "menubar_look" if effects => Some("Off while Reduce effects is on"),
+        "hypr_blur" | "hypr_shadow" | "menubar_look" | "desktop_glow" if effects => Some("Off while Reduce effects is on"),
         _ => None,
     }
 }
@@ -1722,6 +1722,7 @@ fn desktop(body: &gtk::Box, t: &toml::Table) {
     field(&desk, "location_on", "Weather city", "Shown in Control Center, under the desktop clock and in the Weather widget. The city name goes to open-meteo.com over HTTPS; leave empty to keep weather off", "weather_city", &prefs::get_str(t, "weather_city", ""), "Istanbul", |_| true);
     choice(&desk, "device_thermostat", "Units", "", "weather_unit", &[("celsius", "°C"), ("fahrenheit", "°F")], &prefs::get_str(t, "weather_unit", "celsius"));
     toggle(&desk, "folder", "Desktop icons", "Show what's in your Desktop folder on the wallpaper", "desktop_icons", prefs::get_bool(t, "desktop_icons", true));
+    toggle(&desk, "blur_on", "Music glow", "While music plays, the edges of the wallpaper glow in its own colors and move with the sound", "desktop_glow", prefs::get_bool(t, "desktop_glow", true));
     toggle(&desk, "text_fields", "Draw widget text another way", "Can fix text that now and then disappears from the clock and the widgets, on some graphics setups. Leave it off unless that happens", "desktop_raster", prefs::get_bool(t, "desktop_raster", false));
 }
 
@@ -2805,6 +2806,9 @@ mod reduction_tests {
             assert_eq!(controlled_in(key, !motion, motion, false), None);
             assert_eq!(controlled_in(key, motion, !motion, false), Some(if motion { "Off while Reduce motion is on" } else { "Off while Reduce effects is on" }));
         }
+        // The glow is both.
+        assert_eq!(controlled_in("desktop_glow", false, false, false), None);
+        assert!(controlled_in("desktop_glow", true, false, false).is_some() && controlled_in("desktop_glow", false, true, false).is_some());
         for key in ["reduce_motion", "reduced_effects", "renderer"] {
             assert_eq!(controlled_in(key, true, true, true), None);
         }

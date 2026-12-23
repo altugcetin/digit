@@ -262,6 +262,8 @@ struct Frame {
     region: Rect,
     span_size: Option<(i32, i32)>,
     luma: std::sync::Arc<Vec<f32>>,
+    /// The colors it has, the strongest first.
+    tints: std::sync::Arc<Vec<kit::palette::Rgb>>,
     /// Which part of the image the crop kept (see `kit::wallfocus`).
     focus: Focus,
     /// What this screen shows, small and soft, for the lock screen and the app grid to lie on.
@@ -498,11 +500,14 @@ fn decode_frames(requests: Vec<Render>, layout: Layout, b: Rect, global: String,
     })
 }
 
+/// How bright a wallpaper is all over, and the colors it has.
+type Seen = (std::sync::Arc<Vec<f32>>, std::sync::Arc<Vec<kit::palette::Rgb>>);
+
 fn render_frames(requests: Vec<Render>, layout: Layout, b: Rect, global: String, mut decode: impl FnMut(&str, (i32, i32), Focus) -> Option<gdk::Texture>) -> Vec<(String, Frame)> {
     let mut decoded = HashMap::new();
     let key = |f: Focus| ((f.0 * 100.0).round() as i32, (f.1 * 100.0).round() as i32, (f.2 * 100.0).round() as i32);
     let mut get = |path: &str, size, focus: Focus| decoded.entry((path.to_string(), size, key(focus))).or_insert_with(|| decode(path, size, focus)).clone();
-    let mut maps: HashMap<usize, std::sync::Arc<Vec<f32>>> = HashMap::new();
+    let mut maps: HashMap<usize, Seen> = HashMap::new();
     let mut pixels: HashMap<usize, Pixbuf> = HashMap::new();
     let mut out = Vec::new();
     for Render { output, mut path, size, view, focus } in requests {
@@ -515,12 +520,13 @@ fn render_frames(requests: Vec<Render>, layout: Layout, b: Rect, global: String,
             let crop = cover_crop((texture.width() as f64, texture.height() as f64), if layout == Layout::Span { (b.w, b.h) } else { (size.0 as f64, size.1 as f64) });
             let region = if layout == Layout::Span { crop.sub(view) } else { crop };
             let whole = pixels.entry(texture.as_ptr() as usize).or_insert_with(|| bgra(&texture)).clone();
-            let luma = maps.entry(texture.as_ptr() as usize).or_insert_with(|| {
+            let (luma, tints) = maps.entry(texture.as_ptr() as usize).or_insert_with(|| {
                 let small = whole.scale_simple(128, 72, gtk::gdk_pixbuf::InterpType::Bilinear).unwrap();
-                std::sync::Arc::new(small.read_pixel_bytes().chunks_exact(4).map(|p| luminance(p[0], p[1], p[2]) as f32).collect())
+                let small = small.read_pixel_bytes();
+                (std::sync::Arc::new(small.chunks_exact(4).map(|p| luminance(p[0], p[1], p[2]) as f32).collect()), std::sync::Arc::new(crate::media::tints(&small, (128, 72))))
             }).clone();
             let aspect = if layout == Layout::Span { (view.w * b.w) / (view.h * b.h).max(f64::EPSILON) } else { size.0 as f64 / size.1.max(1) as f64 };
-            let mut frame = Frame { texture, path, region, luma, span_size: (layout == Layout::Span).then_some(size), focus, blur: None };
+            let mut frame = Frame { texture, path, region, luma, tints, span_size: (layout == Layout::Span).then_some(size), focus, blur: None };
             frame.blur = soften(&whole, frame.region_for(aspect * 1000.0, 1000.0), aspect);
             out.push((output, frame));
         }
@@ -583,6 +589,8 @@ fn box_pass(src: &[u8], dst: &mut [u8], w: usize, h: usize, stride: usize, reach
 struct Screen {
     monitor: RefCell<Monitor>,
     window: gtk::Window,
+    /// The wallpaper, and what lies on it.
+    layers: gtk::Overlay,
     canvas: Canvas,
 }
 
@@ -658,12 +666,14 @@ impl Wallpapers {
             let canvas: Canvas = glib::Object::new();
             canvas.set_hexpand(true);
             canvas.set_vexpand(true);
-            window.set_child(Some(&canvas));
+            let layers = gtk::Overlay::new();
+            layers.set_child(Some(&canvas));
+            window.set_child(Some(&layers));
             // Seed a hotplugged surface immediately; the correct region replaces it after decode.
             let seed = old.iter().find_map(|s| s.canvas.imp().scene.borrow().new.clone());
             if let Some(frame) = seed { canvas.show(frame); }
             window.present();
-            next.push(Rc::new(Screen { monitor: RefCell::new(meta), window, canvas }));
+            next.push(Rc::new(Screen { monitor: RefCell::new(meta), window, layers, canvas }));
             changed = true;
         }
         *self.screens.borrow_mut() = next.clone();
@@ -809,6 +819,16 @@ impl Wallpapers {
         let (w, h) = (t.width() as f64, t.height() as f64);
         let crop = pb.new_subpixbuf((r.x * w).floor() as i32, (r.y * h).floor() as i32, (r.w * w).floor().max(1.0) as i32, (r.h * h).floor().max(1.0) as i32).copy()?;
         Some(crate::stash::texture(&crop))
+    }
+
+    /// The colors of what `output` shows, the strongest first. None for a grey wallpaper.
+    pub fn tints(&self, output: &str) -> std::sync::Arc<Vec<kit::palette::Rgb>> {
+        self.screens().iter().find(|s| s.monitor.borrow().output == output).and_then(|s| s.canvas.imp().scene.borrow().new.as_ref().map(|f| f.tints.clone())).unwrap_or_default()
+    }
+
+    /// Each screen, and where to put what lies right on its wallpaper.
+    pub fn layers(&self) -> Vec<(String, gtk::Overlay)> {
+        self.screens().iter().map(|s| (s.monitor.borrow().output.clone(), s.layers.clone())).collect()
     }
 
     pub fn top_luma(&self, output: &str, band: f64) -> Option<f64> {
@@ -1137,7 +1157,7 @@ mod tests {
     #[test]
     fn old_frame_covers_a_resized_output_without_distortion() {
         let texture = gdk::MemoryTexture::new(80, 40, gdk::MemoryFormat::R8g8b8a8, &glib::Bytes::from_owned(vec![255u8; 80 * 40 * 4]), 80 * 4).upcast();
-        let frame = Frame { texture, luma: Default::default(), path: "image".into(), region: Rect { x: 0.0, y: 0.0, w: 1.0, h: 1.0 }, span_size: None, focus: kit::wallfocus::CENTER, blur: None };
+        let frame = Frame { texture, luma: Default::default(), tints: Default::default(), path: "image".into(), region: Rect { x: 0.0, y: 0.0, w: 1.0, h: 1.0 }, span_size: None, focus: kit::wallfocus::CENTER, blur: None };
         assert_eq!(frame.region_for(40.0, 40.0), Rect { x: 0.25, y: 0.0, w: 0.5, h: 1.0 });
         let fit = frame.fit(40.0, 40.0, 1.0);
         close(fit.width() as f64 / fit.height() as f64, 2.0);
@@ -1147,7 +1167,7 @@ mod tests {
     #[test]
     fn transition_keeps_the_previous_crop_until_the_new_region_is_warm() {
         let texture = gdk::MemoryTexture::new(2, 1, gdk::MemoryFormat::R8g8b8a8, &glib::Bytes::from_owned(vec![255u8; 8]), 8).upcast();
-        let old = Frame { texture, luma: Default::default(), path: "image".into(), region: Rect { x: 0.0, y: 0.0, w: 0.5, h: 1.0 }, span_size: Some((2, 1)), focus: kit::wallfocus::CENTER, blur: None };
+        let old = Frame { texture, luma: Default::default(), tints: Default::default(), path: "image".into(), region: Rect { x: 0.0, y: 0.0, w: 0.5, h: 1.0 }, span_size: Some((2, 1)), focus: kit::wallfocus::CENTER, blur: None };
         let new = Frame { region: Rect { x: 0.5, ..old.region }, ..old.clone() };
         let mut scene = Scene { new: Some(old.clone()), prime: Some(new.clone()), ..Scene::default() };
         scene.step(100);
@@ -1202,7 +1222,7 @@ mod tests {
     #[test]
     fn a_live_frame_is_not_reused_for_another_focus() {
         let texture: gdk::Texture = gdk::MemoryTexture::new(80, 40, gdk::MemoryFormat::R8g8b8a8, &glib::Bytes::from_owned(vec![255u8; 80 * 40 * 4]), 80 * 4).upcast();
-        let live = Frame { texture: texture.clone(), luma: Default::default(), path: "/gone.png".into(), region: Rect { x: 0.0, y: 0.0, w: 1.0, h: 1.0 }, span_size: None, focus: kit::wallfocus::CENTER, blur: None };
+        let live = Frame { texture: texture.clone(), luma: Default::default(), tints: Default::default(), path: "/gone.png".into(), region: Rect { x: 0.0, y: 0.0, w: 1.0, h: 1.0 }, span_size: None, focus: kit::wallfocus::CENTER, blur: None };
         let monitors = [monitor("a", 0.0, 0.0, 80.0, 40.0, 1.0)];
         let request = |focus| vec![Render { output: "a".into(), path: "/gone.png".into(), size: (80, 40), view: span_regions(&monitors)[0], focus }];
         // The same focus reuses the frame even though the file is gone ...

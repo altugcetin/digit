@@ -6,7 +6,7 @@
 use crate::app::App;
 use crate::batterywidget::CardRect;
 use crate::deskcards::CARD_PAD;
-use crate::lyricwall::{Beat, Due, Ear, Lean, Rgba, Shot, Song, Stage, StyleCfg, Theme};
+use crate::lyricwall::{Beat, Due, Lean, Rgba, Shot, Song, Stage, StyleCfg, Theme};
 use crate::draw;
 use crate::paint::Paint;
 use gtk::{cairo, gdk, glib, prelude::*};
@@ -130,35 +130,6 @@ struct Card {
 thread_local! {
     static CARDS: RefCell<Vec<Card>> = const { RefCell::new(Vec::new()) };
     static SHOWN: RefCell<String> = const { RefCell::new(String::new()) };
-    static EAR: RefCell<Ear> = RefCell::new(Ear::default());
-    /// When words that follow the music were last drawn.
-    static HEARD_FOR: Cell<Option<i64>> = const { Cell::new(None) };
-}
-
-/// Whether there are words out that follow the music. They're no longer drawn behind a window
-/// that covers all of the screen, say.
-pub fn listens() -> bool {
-    HEARD_FOR.get().is_some_and(|at| glib::monotonic_time() - at < 2_000_000)
-}
-
-/// What's playing sounds like `bars` right now (see `spectrum`).
-pub fn hear(bars: &[f64]) {
-    EAR.with_borrow_mut(|e| e.hear(bars, glib::monotonic_time()));
-}
-
-/// The music at `now`, for words that are being drawn, which it's listened to for from now on.
-fn beat(app: &Rc<App>, now: i64) -> Beat {
-    let new = !listens();
-    HEARD_FOR.set(Some(now));
-    if new {
-        let weak = Rc::downgrade(app);
-        glib::idle_add_local_once(move || {
-            if let Some(app) = weak.upgrade() {
-                crate::spectrum::again(&app);
-            }
-        });
-    }
-    EAR.with_borrow(|e| e.beat(now))
 }
 
 /// The song, its state, where it is or how it's to look changed.
@@ -222,6 +193,8 @@ fn build(app: &Rc<App>, m: &gdk::Monitor, output: String, place: &str, k: f64, (
     let body = ((size.0 as f64 - w) / 2.0, (size.1 as f64 - h) / 2.0, w, h);
     let stage = RefCell::new(Stage::new(draw::unhinted(&paint)));
     let live = Rc::new(RefCell::new(Live::default()));
+    // The colors the words have right now, and since when.
+    let colors = Cell::new(None::<(Theme, i64)>);
     let (weak, a) = (paint.downgrade(), Rc::downgrade(app));
     paint.on_draw(move |s| {
         let (Some(p), Some(app)) = (weak.upgrade(), a.upgrade()) else { return };
@@ -242,6 +215,14 @@ fn build(app: &Rc<App>, m: &gdk::Monitor, output: String, place: &str, k: f64, (
             // In the middle of the screen, without a card to stay on, the words have all of it.
             let (sw, sh) = (size.0 as f64, size.1 as f64);
             let (area, word) = if center && !card { ((0.0, 0.0, sw, sh), WORD * sh.min(sw * 0.75) * k) } else { (body, form.word * h) };
+            let tints = app.wallpapers.tints(&output);
+            let theme = theme(&app.palette_at(now), look.ink, crate::deskcards::ink_of(&app, "lyrics"), behind, &tints);
+            // With another wallpaper the colors change little by little.
+            let theme = match colors.get().filter(|_| moves && l.view.value(now) > 0.05) {
+                Some((had, at)) => had.toward(&theme, 1.0 - (-(now - at) as f32 / 350_000.0).exp()),
+                None => theme,
+            };
+            colors.set(Some((theme, now)));
             stage.set_families(&if font.is_empty() { app.cfg.font.clone() } else { format!("{font},{}", app.cfg.font) });
             let due = stage.place(song, Shot {
                 at,
@@ -249,8 +230,8 @@ fn build(app: &Rc<App>, m: &gdk::Monitor, output: String, place: &str, k: f64, (
                 area: (area.0 as f32, area.1 as f32, area.2 as f32, area.3 as f32),
                 base: word as f32,
                 style: StyleCfg { style: if moves { "auto" } else { "highlight" }.into(), drift: moves, shadow: !kit::effects::reduced(), ..StyleCfg::default() },
-                theme: theme(&app.palette_at(now), look.ink, crate::deskcards::ink_of(&app, "lyrics"), behind),
-                beat: if moves && follows { beat(&app, now) } else { Beat::default() },
+                theme,
+                beat: if moves && follows { crate::spectrum::beat(&app, now) } else { Beat::default() },
                 still: !moves,
             });
             l.next = Some(due);
@@ -321,12 +302,14 @@ fn keep_going(paint: &Paint, live: &Rc<RefCell<Live>>) {
     }
 }
 
-/// Digit's colors for the words over `behind`: the one being sung in the accent, the others in
-/// `ink`, the other widgets' color here. A color that was `set` is that of them all.
-fn theme(palette: &Palette, ink: Rgb, set: Ink, behind: Rgb) -> Theme {
+/// The colors for the words over `behind`: those of the wallpaper, its `tints`, or else, for a
+/// grey one, digit's: the one being sung in the accent, the others in `ink`, the other widgets' color
+/// here. A color that was `set` is that of them all.
+fn theme(palette: &Palette, ink: Rgb, set: Ink, behind: Rgb, tints: &[Rgb]) -> Theme {
     let of = |c: Rgb| Rgba::new(c.r as f32, c.g as f32, c.b as f32, 1.0);
     let (own, ink) = (set != Ink::Auto, of(ink));
-    Theme::new(of(palette.accent), own.then_some(ink), if own { ink.with_alpha(0.72) } else { ink }, of(behind))
+    let theme = Theme::new(of(palette.accent), own.then_some(ink), if own { ink.with_alpha(0.72) } else { ink }, of(behind)).with_tints(&tints.iter().map(|c| of(*c)).collect::<Vec<_>>(), of(behind));
+    if own || tints.is_empty() { theme } else { theme.in_tints(of(behind)) }
 }
 
 #[cfg(test)]
@@ -368,10 +351,14 @@ mod tests {
         let mut palette = Palette::new(kit::palette::Roles::default(), Rgb::new(0.0, 0.0, 0.0));
         palette.accent = Rgb::new(1.0, 0.5, 0.0);
         let (white, black) = (Rgb::new(1.0, 1.0, 1.0), Rgb::new(0.0, 0.0, 0.0));
-        let auto = theme(&palette, white, Ink::Auto, black);
+        let auto = theme(&palette, white, Ink::Auto, black, &[]);
         assert_eq!((auto.active.hex(), auto.passive.hex()), ("#ff8000".into(), "#ffffff".into()));
         // Over a light wallpaper the accent is made to read; a color that was set stays.
-        assert_ne!(theme(&palette, black, Ink::Auto, white).active.hex(), "#ff8000");
-        assert_eq!(theme(&palette, white, Ink::White, white).active.hex(), "#ffffff");
+        assert_ne!(theme(&palette, black, Ink::Auto, white, &[]).active.hex(), "#ff8000");
+        assert_eq!(theme(&palette, white, Ink::White, white, &[]).active.hex(), "#ffffff");
+        // Those of the wallpaper go before the accent, not before a color that was set.
+        let red = Rgb::new(1.0, 0.25, 0.2);
+        assert_eq!(theme(&palette, white, Ink::Auto, black, &[red]).active.hex(), "#ff4033");
+        assert_eq!(theme(&palette, white, Ink::White, black, &[red]).active.hex(), "#ffffff");
     }
 }

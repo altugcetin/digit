@@ -37,6 +37,7 @@ mod filemanager;
 mod free;
 mod gamebar;
 mod glide;
+mod glow;
 mod gpu;
 mod gsr;
 mod hooks;
@@ -359,6 +360,7 @@ fn run() {
                     batterywidget::apply(&app);
                     deskcards::apply(&app);
                     lyricwidget::apply(&app);
+                    glow::apply(&app);
                     corners::apply(&app);
                 }
             });
@@ -399,6 +401,7 @@ fn run() {
     batterywidget::apply(&app);
     deskcards::apply(&app);
     lyricwidget::apply(&app);
+    glow::apply(&app);
     corners::apply(&app);
     if app.cfg.clipboard {
         clip::start(&app);
@@ -538,6 +541,7 @@ fn reshape(app: &Rc<App>, output: &str) {
     batterywidget::apply(app);
     deskcards::apply(app);
     lyricwidget::apply(app);
+    glow::apply(app);
     corners::apply(app);
 }
 

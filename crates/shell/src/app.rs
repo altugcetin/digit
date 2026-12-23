@@ -416,6 +416,7 @@ impl App {
         crate::batterywidget::changed();
         crate::deskcards::changed();
         crate::lyricwidget::changed();
+        crate::glow::changed();
         self.redraw();
     }
 
@@ -774,6 +775,7 @@ impl App {
         crate::batterywidget::apply(self);
         crate::deskcards::apply(self);
         crate::lyricwidget::apply(self);
+        crate::glow::apply(self);
         if before.screen_corners != next.screen_corners {
             crate::corners::apply(self);
         }
@@ -1044,6 +1046,7 @@ impl App {
         // The Now playing widget shows the change now, not at its next tick.
         crate::deskcards::media_changed();
         crate::lyrics::changed(self);
+        crate::glow::changed();
     }
 }
 

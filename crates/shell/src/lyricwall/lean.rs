@@ -188,7 +188,7 @@ mod tests {
                 let (mut most, mut last) = (0.0f32, None::<Vec<(f32, f32)>>);
                 for i in 0..=628 {
                     let (go, sway) = (i as f32 / 100.0).sin_cos();
-                    let view = View::new(way.lean(Beat { on: true, sway, go, heft: 0.0 }), (w, h), base);
+                    let view = View::new(way.lean(Beat { on: true, sway, go, heft: 0.0, ..Beat::default() }), (w, h), base);
                     let spots: Vec<(f32, f32)> = (0..9).map(|k| (w * (0.12 + 0.38 * (k % 3) as f32), h * (0.3 + 0.2 * (k / 3) as f32))).collect();
                     let now: Vec<(f32, f32)> = spots.iter().map(|p| view.map_or(*p, |v| v.at(*p))).collect();
                     most = spots.iter().zip(&now).map(|(a, b)| (a.0 - b.0).hypot(a.1 - b.1)).fold(most, f32::max);

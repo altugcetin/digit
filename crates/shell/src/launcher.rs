@@ -127,7 +127,7 @@ const PAGES: [(&str, &str, &str, &str, &str); 22] = [
     ("appearance", "Appearance", "Settings", "palette", "appearance theme accent color colors scheme icons corners roundness surfaces dark density effects blur shadow rendering"),
     ("dock", "Dock", "Settings", "dock_to_bottom", "dock icons magnification autohide badges"),
     ("notch", "Notch and menu bar", "Settings", "toolbar", "notch island bar menubar menu tray call panels"),
-    ("desktop", "Desktop", "Settings", "wallpaper", "desktop clock widget weather city screen corners hot corner"),
+    ("desktop", "Desktop", "Settings", "wallpaper", "desktop clock widget weather city screen corners hot corner music glow"),
     ("modes", "Modes", "Settings", "tune", "modes focus profiles work gaming sleep automation schedule"),
     ("spotlight", "Spotlight", "Settings", "search", "spotlight search launcher caret clipboard history minecraft prism"),
     ("compositor", "Windows", "Settings", "select_window", "windows compositor hyprland niri setup gaps layout tiling floating placement mouse touchpad animations"),
