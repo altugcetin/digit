@@ -402,6 +402,11 @@ impl Strip {
         *self.imp().on_hold.borrow_mut() = Some(Box::new(f));
     }
 
+    /// Whether it was last drawn with something on it.
+    pub fn drawn(&self) -> bool {
+        !self.imp().zones.borrow().is_empty()
+    }
+
     /// The zone under the pointer, as last set by `hover`.
     pub fn hot(&self) -> Option<Zone> {
         self.imp().hot.get()
@@ -483,6 +488,7 @@ impl Strip {
         }
         s.save();
         if look.up > 0.0 {
+            draw::wipe(s, self.width() as f64, imp.header.get(), now);
             s.translate(&graphene::Point::new(0.0, -look.up.round() as f32));
         }
         self.draw_bar(s, look, now);

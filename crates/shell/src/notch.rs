@@ -1477,6 +1477,9 @@ impl View {
                 st.queue_draw();
             }
             crate::shade::changed();
+        } else if self.bar_hidden() && let Some(st) = self.strip.as_ref().filter(|s| s.drawn()) {
+            // Once more, for nothing of it to stay.
+            st.queue_draw();
         }
         let glass = if self.glassy() { 1.0 } else { 0.0 };
         if self.glass.target() != glass {
@@ -1887,6 +1890,9 @@ mod imp {
             let now = self.obj().frame_clock().map(|c| c.frame_time()).unwrap_or_else(glib::monotonic_time);
             let shift = v.over_shift(&self.obj(), now);
             if shift > 0.0 {
+                if !(v.notch_hidden() && v.notch_away.settled(now)) {
+                    crate::draw::wipe(snapshot, self.obj().width() as f64, v.header(), now);
+                }
                 snapshot.save();
                 snapshot.translate(&gtk::graphene::Point::new(0.0, -shift.round() as f32));
             }

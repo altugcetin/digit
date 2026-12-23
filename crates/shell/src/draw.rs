@@ -384,6 +384,15 @@ pub fn fill(s: &gtk::Snapshot, shape: &gsk::RoundedRect, color: Rgb) {
     s.pop();
 }
 
+/// Has the top of a surface, `w` by `h`, presented again on each frame, at `now`, that something
+/// slides off it. The frame it leaves with can get lost on the way to the screen, and as nothing that's
+/// seen changes after that, its last row of pixels would stay. What this draws can't be seen.
+pub fn wipe(s: &gtk::Snapshot, w: f64, h: f64, now: i64) {
+    // Another size each time: what stays the same isn't drawn again.
+    let more = (now / 1000 % 64) as f64 / 8.0;
+    s.append_color(&gdk::RGBA::new(0.0, 0.0, 0.0, 0.002), &graphene::Rect::new(0.0, 0.0, w as f32, (h + more) as f32));
+}
+
 pub fn halo(s: &gtk::Snapshot, node: &gsk::RenderNode, color: Rgb) {
     let area = node.bounds().inset_r(-8.0, -8.0);
     let aside = area.width();
