@@ -38,6 +38,8 @@ pub enum Layout {
     Duet,
     /// A single word, dropped on the empty screen.
     Solo,
+    /// Typed into a chat bubble, sent and seen (`chat.rs`).
+    Message,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -495,6 +497,7 @@ pub static PRESETS: &[Preset] = &[
     Preset::new("vinyl", L::Vinyl).weight(W_BOLD).words(2, 12).slow(4.5),
     Preset::new("duet", L::Duet).signature(),
     Preset::new("solo", L::Solo).weight(W_BLACK).exit(Exit::Zoom).signature(),
+    Preset::new("message", L::Message).weight(W_BOLD).signature(),
 ];
 
 #[cfg(test)]

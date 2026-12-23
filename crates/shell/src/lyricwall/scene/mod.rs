@@ -14,6 +14,7 @@
 //! * clamping so text never leaves the screen.
 
 mod acts;
+mod chat;
 mod presets;
 mod story;
 mod stunts;
@@ -1060,6 +1061,7 @@ impl Builder<'_, '_> {
             Layout::Vinyl => self.vinyl(preset, ly, idx, exit),
             Layout::Duet => self.duet(preset, ly, idx, exit),
             Layout::Solo => self.solo(preset, last, exit),
+            Layout::Message => self.message(preset, last, exit),
         }
         self.group = saved;
     }

@@ -19,11 +19,11 @@ use super::{
 pub(crate) const FAREWELL: f64 = 17.0;
 
 /// A line set in rows, all of its words the same size.
-struct Page {
-    size: f32,
+pub(super) struct Page {
+    pub size: f32,
     /// The middle of each word.
-    words: Vec<(f32, f32)>,
-    high: f32,
+    pub words: Vec<(f32, f32)>,
+    pub high: f32,
 }
 
 /// A letter of a page.
@@ -76,7 +76,7 @@ impl Builder<'_, '_> {
 
     /// Sets `line` in rows at most `wide` wide around `cx`, or from there on to the right (`side`
     /// -1) or to the left (1).
-    fn page(&mut self, line: &Line, weight: u16, size: f32, wide: f32, (cx, cy): (f32, f32), side: f32) -> Page {
+    pub(super) fn page(&mut self, line: &Line, weight: u16, size: f32, wide: f32, (cx, cy): (f32, f32), side: f32) -> Page {
         const SPACE: f32 = 0.32;
         const HIGH: f32 = 1.26;
         let widths: Vec<f32> = line.words.iter().map(|w| self.fonts.letters(&w.text, weight).advance).collect();

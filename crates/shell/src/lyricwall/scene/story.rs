@@ -119,6 +119,9 @@ impl Story {
         // Where the voices take turns.
         let duet: Vec<bool> = (0..lines.len()).map(|i| (i.saturating_sub(2)..(i + 3).min(lines.len())).any(|j| lines[j].other != lines[i].other)).collect();
         let mut styles = styles(ly, cfg, seed, &chorus, &solo, &duet);
+        if cfg.style.eq_ignore_ascii_case("auto") {
+            styles.iter_mut().zip(lines).filter(|(_, l)| super::chat::tells(l)).for_each(|(s, _)| *s = presets::named("message"));
+        }
         if let Some(script) = cfg.script.filter(|_| cfg.style.eq_ignore_ascii_case("auto")) {
             for (i, line) in lines.iter().enumerate() {
                 if let Some(own) = script.style(line, i).map(presets::named).filter(|p| !line.whole || p.whole()) {
