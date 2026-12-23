@@ -10,6 +10,16 @@ mod scene;
 mod sound;
 pub use scene::Rest;
 
+thread_local! {
+    /// The screens it still covers.
+    static COVERED: Cell<usize> = const { Cell::new(0) };
+}
+
+/// Whether it's on a screen right now.
+pub fn playing() -> bool {
+    COVERED.get() > 0
+}
+
 /// Covers every screen when the shell starts: a dot becomes the wordmark, then the backdrop
 /// closes onto the notch.
 pub fn play(app: &Rc<App>) {
@@ -57,16 +67,21 @@ fn cover(app: &Rc<App>, monitor: &gdk::Monitor, start: &Rc<Cell<Option<i64>>>, s
     if let Some(surface) = window.surface() {
         surface.set_input_region(Some(&cairo::Region::create()));
     }
-    let (win, start) = (window.clone(), start.clone());
+    COVERED.set(COVERED.get() + 1);
+    let (win, start, a) = (window.clone(), start.clone(), Rc::downgrade(app));
     paint.add_tick_callback(move |w, clock| {
         w.queue_draw();
         if !kit::motion::reduced() && elapsed(&start, clock.frame_time()) < scene::END {
             return glib::ControlFlow::Continue;
         }
-        let win = win.clone();
+        let (win, a) = (win.clone(), a.clone());
         glib::idle_add_local_once(move || {
             draw::forget(&win);
             win.destroy();
+            COVERED.set(COVERED.get().saturating_sub(1));
+            if let Some(app) = a.upgrade().filter(|_| !playing()) {
+                app.changed();
+            }
             App::trim();
         });
         glib::ControlFlow::Break

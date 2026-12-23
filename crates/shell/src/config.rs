@@ -84,6 +84,9 @@ pub struct Config {
     pub menubar: bool,
     pub menubar_app_icon: bool,
     pub menubar_look: String,
+    /// What hides while the screen shows no window: "off", the menu "bar", or "all" of it with
+    /// the notch.
+    pub menubar_hide: String,
     /// Where the workspace pill shows: "notch" (in the notch, in place of the clock), or beside the
     /// logo "switch" (while switching) or "always".
     pub menubar_spaces: String,
@@ -258,6 +261,7 @@ impl Default for Config {
             menubar: true,
             menubar_app_icon: true,
             menubar_look: "adaptive".into(),
+            menubar_hide: "off".into(),
             menubar_spaces: "notch".into(),
             wide_height: 34.0,
             notch_call: "voice".into(),
@@ -366,6 +370,7 @@ pub struct Prefs {
     pub menubar: bool,
     pub menubar_app_icon: bool,
     pub menubar_look: String,
+    pub menubar_hide: String,
     pub bar_spaces: bool,
     /// The workspace pill shows in the notch, in place of the clock, while switching.
     pub notch_spaces: bool,
@@ -509,6 +514,7 @@ impl From<&Config> for Prefs {
             menubar: c.menubar,
             menubar_app_icon: c.menubar_app_icon,
             menubar_look: c.menubar_look.clone(),
+            menubar_hide: c.menubar_hide.clone(),
             bar_spaces: c.menubar_spaces == "always",
             notch_spaces: c.menubar_spaces == "notch",
             wide_height: c.wide_height,

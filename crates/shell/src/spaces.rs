@@ -905,7 +905,7 @@ mod tests {
     }
 
     fn space(id: u64, idx: u64, output: &str, filled: bool, active: bool) -> compositor::Space {
-        compositor::Space { id, idx, output: output.into(), filled, active, focused: active }
+        compositor::Space { id, idx, output: output.into(), filled, active, focused: active, covered: false }
     }
 
     fn numbers(cards: &[CardPlan]) -> Vec<u64> { cards.iter().map(|c| c.idx).collect() }

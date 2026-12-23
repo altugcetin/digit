@@ -81,6 +81,7 @@ mod quit;
 mod screens;
 mod screentime;
 mod session;
+mod shade;
 mod share;
 mod sni;
 mod snapzone;
@@ -363,6 +364,7 @@ fn run() {
                     deskcards::apply(&app);
                     lyricwidget::apply(&app);
                     glow::apply(&app);
+                    shade::apply(&app);
                     corners::apply(&app);
                 }
             });
@@ -404,6 +406,7 @@ fn run() {
     deskcards::apply(&app);
     lyricwidget::apply(&app);
     glow::apply(&app);
+    shade::apply(&app);
     corners::apply(&app);
     if app.cfg.clipboard {
         clip::start(&app);
@@ -544,6 +547,7 @@ fn reshape(app: &Rc<App>, output: &str) {
     deskcards::apply(app);
     lyricwidget::apply(app);
     glow::apply(app);
+    shade::apply(app);
     corners::apply(app);
 }
 

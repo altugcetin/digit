@@ -21,6 +21,8 @@ pub struct Space {
     pub active: bool,
     pub focused: bool,
     pub filled: bool,
+    /// It's shown with a scratchpad's windows over it.
+    pub covered: bool,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -198,6 +200,7 @@ fn space_of(w: &Value) -> Option<Space> {
         active: w.get("is_active").and_then(Value::as_bool).unwrap_or(false),
         focused: w.get("is_focused").and_then(Value::as_bool).unwrap_or(false),
         filled: w.get("active_window_id").is_some_and(|v| !v.is_null()),
+        covered: false,
     })
 }
 
@@ -330,7 +333,7 @@ fn running_list() -> Vec<Running> {
 }
 
 fn space_list() -> Vec<Space> {
-    kit::wm::workspaces().into_iter().map(|w| Space { id: w.id, idx: w.idx, output: w.output, active: w.active, focused: w.focused, filled: w.filled }).collect()
+    kit::wm::workspaces().into_iter().map(|w| Space { id: w.id, idx: w.idx, output: w.output, active: w.active, focused: w.focused, filled: w.filled, covered: w.covered }).collect()
 }
 
 fn snapshot(tx: &async_channel::Sender<Feed>, last: &mut (Vec<Running>, Vec<Space>)) -> bool {
@@ -431,7 +434,7 @@ fn hypr_events(tx: async_channel::Sender<Feed>) {
                             }
                         }
                     }
-                    "workspace" | "workspacev2" | "focusedmon" | "focusedmonv2" | "activewindowv2" | "openwindow" | "closewindow" | "movewindow" | "movewindowv2" | "createworkspacev2" | "destroyworkspacev2" | "moveworkspacev2" | "monitoradded" | "monitorremoved" | "changefloatingmode" => {
+                    "workspace" | "workspacev2" | "focusedmon" | "focusedmonv2" | "activewindowv2" | "openwindow" | "closewindow" | "movewindow" | "movewindowv2" | "createworkspacev2" | "destroyworkspacev2" | "moveworkspacev2" | "monitoradded" | "monitorremoved" | "changefloatingmode" | "activespecial" => {
                         if !snapshot(&tx, &mut last) {
                             return;
                         }

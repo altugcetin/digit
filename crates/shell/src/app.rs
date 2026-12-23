@@ -417,6 +417,7 @@ impl App {
         crate::deskcards::changed();
         crate::lyricwidget::changed();
         crate::glow::changed();
+        crate::shade::changed();
         self.redraw();
     }
 
@@ -707,7 +708,7 @@ impl App {
                 launcher.refresh_caret();
             }
         }
-        let restyle = before.style != next.style || before.under != next.under || before.menubar != next.menubar || before.bar_spaces != next.bar_spaces || before.notch_spaces != next.notch_spaces || (next.wide(&self.cfg) && before.wide_height != next.wide_height);
+        let restyle = before.style != next.style || before.under != next.under || before.menubar != next.menubar || before.menubar_hide != next.menubar_hide || before.bar_spaces != next.bar_spaces || before.notch_spaces != next.notch_spaces || (next.wide(&self.cfg) && before.wide_height != next.wide_height);
         // A Tinted shell takes the apps' accent, so a new accent recolors it too.
         if mode_accent_changed || before.surface != next.surface || before.ui_accent != next.ui_accent || restyle || effects_changed {
             self.set_roles(self.roles.get());
@@ -776,6 +777,7 @@ impl App {
         crate::deskcards::apply(self);
         crate::lyricwidget::apply(self);
         crate::glow::apply(self);
+        crate::shade::changed();
         if before.screen_corners != next.screen_corners {
             crate::corners::apply(self);
         }
@@ -839,6 +841,7 @@ impl App {
             for n in self.notches.borrow().iter() {
                 n.redraw_strip();
             }
+            crate::shade::changed();
         }
     }
 

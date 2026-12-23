@@ -45,6 +45,11 @@ pub struct Look {
     pub glass: f64,
     pub luma: f64,
     pub blur: bool,
+    /// How far up it's drawn, out of sight while the desktop is empty.
+    pub up: f64,
+    pub hidden: bool,
+    /// The shade under it lies on the wallpaper, and isn't drawn with it.
+    pub shaded: bool,
 }
 
 /// The workspace pill: which workspaces exist on this output (and whether they hold windows),
@@ -198,6 +203,31 @@ fn motion_in(x: f64) -> f64 {
 
 fn smooth(x: f64) -> f64 {
     motion_in(x.clamp(0.0, 1.0))
+}
+
+impl Look {
+    /// How dark the ink on it is, 0 to 1: over a bright wallpaper, with no glass under it.
+    fn dark(&self) -> f64 {
+        smooth((self.luma - 0.32) / 0.22) * (1.0 - self.glass)
+    }
+}
+
+/// The soft shade under a clear bar that's `header` high.
+pub fn shade(s: &gtk::Snapshot, look: &Look, w: f64, header: f64) {
+    let (bar, dark) = (look.menu * (1.0 - look.widen), look.dark());
+    let strength = bar * (1.0 - look.glass);
+    let reach = header + 2.0 * look.lift * (1.0 - look.widen) + 14.0;
+    if strength <= 0.002 {
+        return;
+    }
+    let color = kit::palette::Rgb::new(0.0, 0.0, 0.0).mix(kit::palette::Rgb::new(1.0, 1.0, 1.0), 1.0 - dark);
+    let stop = |at: f32, alpha: f64| gtk::gsk::ColorStop::new(at, color.alpha(alpha * strength).rgba());
+    s.append_linear_gradient(
+        &graphene::Rect::new(0.0, 0.0, w as f32, reach as f32),
+        &graphene::Point::new(0.0, 0.0),
+        &graphene::Point::new(0.0, reach as f32),
+        &[stop(0.0, 0.30 - 0.12 * dark), stop(0.45, 0.17 - 0.07 * dark), stop(0.8, 0.05 - 0.02 * dark), stop(1.0, 0.0)],
+    );
 }
 
 /// One mark in the status pill.
@@ -359,7 +389,15 @@ impl Strip {
     pub fn hold(&self, zone: Option<Zone>) {
         if self.imp().held.replace(zone) != zone {
             self.queue_draw();
+            if let Some(f) = self.imp().on_hold.borrow().as_ref() {
+                f();
+            }
         }
+    }
+
+    /// `f` runs when something opens from a pill, or that one closes.
+    pub fn on_hold(&self, f: impl Fn() + 'static) {
+        *self.imp().on_hold.borrow_mut() = Some(Box::new(f));
     }
 
     /// The zone under the pointer, as last set by `hover`.
@@ -431,12 +469,30 @@ impl Strip {
 
     fn draw(&self, s: &gtk::Snapshot) {
         let imp = self.imp();
-        let Some(app) = imp.app.borrow().upgrade() else { return };
         let now = self.frame_clock().map(|c| c.frame_time()).unwrap_or_else(App::now);
+        let look = imp.follow.borrow().as_ref().and_then(|f| f(now)).unwrap_or(Look { slab: imp.keep.get(), radius: 14.0, ..Look::default() });
+        // It stays in its place while the bar slides away.
+        if !look.shaded && self.width() as f64 > imp.keep.get() + 1.0 {
+            shade(s, &look, self.width() as f64, imp.header.get());
+        }
+        if look.hidden {
+            imp.zones.borrow_mut().clear();
+            return;
+        }
+        s.save();
+        if look.up > 0.0 {
+            s.translate(&graphene::Point::new(0.0, -look.up.round() as f32));
+        }
+        self.draw_bar(s, look, now);
+        s.restore();
+    }
+
+    fn draw_bar(&self, s: &gtk::Snapshot, look: Look, now: i64) {
+        let imp = self.imp();
+        let Some(app) = imp.app.borrow().upgrade() else { return };
         let pal = app.palette_at(now);
         let w = self.width() as f64;
         let h = imp.header.get();
-        let look = imp.follow.borrow().as_ref().and_then(|f| f(now)).unwrap_or(Look { slab: imp.keep.get(), radius: 14.0, ..Look::default() });
         let (t, slab, radius, lift, menu) = (look.widen, look.slab, look.radius, look.lift, look.menu);
         imp.lift.set(lift);
         if (t <= 0.002 && menu <= 0.002) || w <= imp.keep.get() + 1.0 {
@@ -454,23 +510,8 @@ impl Strip {
         let bar = menu * (1.0 - t);
         let glass = bar * look.glass;
         let clear = bar * (1.0 - look.glass);
-        let dark = smooth((look.luma - 0.32) / 0.22) * (1.0 - look.glass);
+        let dark = look.dark();
         let stop = |at: f32, c: kit::palette::Rgb| gtk::gsk::ColorStop::new(at, c.rgba());
-        let shade = kit::palette::Rgb::new(0.0, 0.0, 0.0).mix(kit::palette::Rgb::new(1.0, 1.0, 1.0), 1.0 - dark);
-        if clear > 0.002 {
-            let reach = band + 14.0;
-            s.append_linear_gradient(
-                &graphene::Rect::new(0.0, 0.0, w as f32, reach as f32),
-                &graphene::Point::new(0.0, 0.0),
-                &graphene::Point::new(0.0, reach as f32),
-                &[
-                    stop(0.0, shade.alpha((0.30 - 0.12 * dark) * clear)),
-                    stop(0.45, shade.alpha((0.17 - 0.07 * dark) * clear)),
-                    stop(0.8, shade.alpha((0.05 - 0.02 * dark) * clear)),
-                    stop(1.0, shade.alpha(0.0)),
-                ],
-            );
-        }
         if glass > 0.002 {
             let tint = pal.body.alpha((if look.blur { 0.46 } else { 0.86 }) * glass);
             s.append_color(&tint.rgba(), &graphene::Rect::new(0.0, 0.0, w as f32, band as f32));
@@ -742,6 +783,8 @@ mod imp {
         pub(super) zones: RefCell<Vec<(super::Zone, (f64, f64, f64, f64))>>,
         pub(super) hot: Cell<Option<super::Zone>>,
         pub(super) held: Cell<Option<super::Zone>>,
+        #[allow(clippy::type_complexity)]
+        pub(super) on_hold: RefCell<Option<Box<dyn Fn()>>>,
         /// The top and bottom of the bar's pills, as last drawn.
         pub(super) pill_y: Cell<(f64, f64)>,
         pub(super) titles: RefCell<(String, Vec<&'static str>)>,

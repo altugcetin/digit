@@ -1291,6 +1291,7 @@ fn menu_bar(body: &gtk::Box, t: &toml::Table) {
     let items = LOOKS.iter().map(|(v, name)| (*name, kit::pictures::menubar_look(v).upcast())).collect();
     let backdrop = tiles(&bar, "blur_on", "Menu bar backdrop", detail.unwrap_or("Adaptive stays clear over the wallpaper and turns to glass when windows are open"), items, LOOKS.iter().position(|l| l.0 == look).unwrap_or(0), |i| save("menubar_look", toml::Value::String(LOOKS[i].0.into())));
     controlled_row(&backdrop, "menubar_look", "Adaptive stays clear over the wallpaper and turns to glass when windows are open");
+    choice(&bar, "visibility_off", "Hide on an empty desktop", "With no windows on the screen, it slides away until the pointer touches the top edge. The full-width bar hides as a whole", "menubar_hide", &[("off", "Never"), ("bar", "Menu bar"), ("all", "Menu bar and notch")], &prefs::get_str(t, "menubar_hide", "off"));
     logo(&bar, t);
     slider(&bar, "height", "Bar height", "Used by the full-width bar", "wide_height", (28.0, 56.0, 1.0), prefs::get_f64(&t, "wide_height", 34.0), 34.0, 0);
     toggle(&bar, "widgets", "System tray icons", "Shows the icons apps like Discord or Steam put in the system tray. Applies after digit restarts", "tray", prefs::get_bool(&t, "tray", true));

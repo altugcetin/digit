@@ -419,6 +419,7 @@ impl Canvas {
                 scene.new = Some(texture);
                 drop(scene);
                 self.queue_draw();
+                crate::shade::changed();
                 return;
             }
             scene.prime = Some(texture);
@@ -435,7 +436,12 @@ impl Canvas {
         self.add_tick_callback(|w, clock| {
             let now = clock.frame_time();
             let mut scene = w.imp().scene.borrow_mut();
+            let waited = scene.prime.is_some();
             scene.step(now);
+            if waited && scene.prime.is_none() {
+                // The menu bar's shade suits the new one.
+                crate::shade::changed();
+            }
             let moving = scene.moving(now);
             if !moving {
                 scene.ticking = false;

@@ -15,6 +15,7 @@ use std::cell::{Cell, RefCell};
 use std::rc::{Rc, Weak};
 use std::time::Duration;
 
+mod hide;
 mod input;
 mod island;
 mod phone;
@@ -285,6 +286,13 @@ struct View {
     /// How far the notice surface has come in: the notch slides down from the edge and back up,
     /// the Dynamic Island (or reduced motion) fades in and out.
     over_in: Tween,
+    /// How far the menu bar and the notch are out of sight over an empty desktop (see `hide`).
+    bar_away: Tween,
+    notch_away: Tween,
+    /// The pointer is on them, which keeps them there.
+    near: bool,
+    /// Until they hide.
+    calm: Option<glib::SourceId>,
 }
 
 #[derive(Clone)]
@@ -406,6 +414,10 @@ impl Notch {
             over: None,
             tick_over: false,
             over_in: Tween::still(0.0),
+            bar_away: Tween::still(0.0),
+            notch_away: Tween::still(0.0),
+            near: false,
+            calm: None,
         }));
         *canvas.imp().view.borrow_mut() = Rc::downgrade(&view);
         let notch = Notch(view);
@@ -513,6 +525,7 @@ impl Notch {
             true
         });
         host.add_controller(target);
+        self.wire_hiding(&host);
         let source = gtk::DragSource::new();
         source.set_actions(gdk::DragAction::COPY);
         let weak = Rc::downgrade(&self.0);
@@ -579,17 +592,7 @@ impl Notch {
             st.follow(move |now| {
                 let v = weak.upgrade()?;
                 let v = v.try_borrow().ok()?;
-                let luma = v.app.wallpapers.top_luma(&v.output, 0.04).unwrap_or(0.0);
-                Some(crate::strip::Look {
-                    widen: v.widen.value(now).clamp(0.0, 1.0),
-                    slab: v.w.value(now),
-                    radius: v.r.value(now),
-                    lift: v.lift(now),
-                    menu: v.menu.value(now).clamp(0.0, 1.0),
-                    glass: v.glass.value(now).clamp(0.0, 1.0),
-                    luma,
-                    blur: v.effect.is_some(),
-                })
+                Some(v.look(now))
             });
             let weak = Rc::downgrade(&self.0);
             st.on_resize(move |w| {
@@ -848,6 +851,10 @@ impl Notch {
         if let Some(st) = self.0.borrow().strip.as_ref() {
             draw::forget(st);
         }
+        let calm = self.0.borrow_mut().calm.take();
+        if let Some(id) = calm {
+            id.remove();
+        }
         let triggers = std::mem::take(&mut self.0.borrow_mut().panel_triggers);
         for trigger in triggers {
             trigger.destroy();
@@ -942,7 +949,7 @@ impl Notch {
         let opener = self.0.borrow().opener.clone();
         match opener {
             Some(f) => {
-                f(zone, button);
+                self.with_bar(move || f(zone, button));
                 true
             }
             None => false,
@@ -1052,6 +1059,7 @@ impl Notch {
         if start_dwell {
             self.dwell();
         }
+        self.settle_away();
         self.kick();
     }
 
@@ -1451,16 +1459,17 @@ impl View {
             self.grow(false);
         }
         let wide = self.widen.value(now).max(self.menu.value(now));
-        if !self.widen.settled(now) || !self.menu.settled(now) || !self.glass.settled(now) || !self.float.settled(now) || wide > 0.0 && (!self.w.settled(now) || !self.r.settled(now)) {
+        if !self.bar_away.settled(now) || !self.widen.settled(now) || !self.menu.settled(now) || !self.glass.settled(now) || !self.float.settled(now) || wide > 0.0 && (!self.w.settled(now) || !self.r.settled(now)) {
             if let Some(st) = &self.strip {
                 st.queue_draw();
             }
+            crate::shade::changed();
         }
         let glass = if self.glassy() { 1.0 } else { 0.0 };
         if self.glass.target() != glass {
             self.glass.go(glass, now, 360, motion::STANDARD);
         }
-        let tweens = [&self.w, &self.depth, &self.r, &self.fade, &self.sheet, &self.back, &self.meter, &self.art_scale, &self.fill, &self.tune, &self.hush, &self.tab_fade, &self.flip, &self.float, &self.widen, &self.menu, &self.glass, &self.over_in];
+        let tweens = [&self.w, &self.depth, &self.r, &self.fade, &self.sheet, &self.back, &self.meter, &self.art_scale, &self.fill, &self.tune, &self.hush, &self.tab_fade, &self.flip, &self.float, &self.widen, &self.menu, &self.glass, &self.over_in, &self.bar_away, &self.notch_away];
         let moving = self.feel.busy(now) || tweens.into_iter().chain(self.glow.iter()).chain(self.dots.iter()).any(|t| !t.settled(now));
         let rolling = !motion::reduced() && self.roll.iter().flatten().any(|t| now < t + ROLL);
         let showing = self.pill.showing();
@@ -1469,6 +1478,12 @@ impl View {
             // The pill folded away: the island goes back to the clock's width.
             let (w, _, _) = self.geometry(&self.want.clone(), now);
             self.w.go(w, now, 450, motion::RETURN_SPATIAL);
+            let view = self.canvas.imp().view.borrow().clone();
+            glib::idle_add_local_once(move || {
+                if let Some(v) = view.upgrade() {
+                    Notch(v).settle_away();
+                }
+            });
         }
         moving || rolling || pill || self.app.palette_moving(now)
     }
@@ -1481,12 +1496,14 @@ impl View {
 
     fn place_bars(&self, now: i64) {
         let call = matches!(self.head, Head::Call);
-        let show = !self.open && (matches!(self.head, Head::Idle(true)) || call);
+        let shift = self.notch_shift(now);
+        let show = !self.open && (matches!(self.head, Head::Idle(true)) || call) && !(self.notch_hidden() && self.notch_away.settled(now));
         if show {
             let (_, _, _, r1) = self.wings(&self.head, now);
             let mid = self.header() / 2.0;
             let x = (r1 - crate::bars::W as f64).round() as i32;
-            let y = (mid + self.body_lift(now) - crate::bars::H as f64 / 2.0).round() as i32;
+            // At the screen's edge it can go no further up, so it's gone by then.
+            let y = (mid + self.body_lift(now) - crate::bars::H as f64 / 2.0 - shift).round().max(0.0) as i32;
             if self.bars.margin_start() != x {
                 self.bars.set_margin_start(x);
             }
@@ -1496,7 +1513,7 @@ impl View {
             let pal = self.pal.get();
             let tint = if call { Some(GREEN) } else { self.app.media.borrow().tint };
             self.bars.ink(tint.map_or(pal.ink_sec, |t| legible(t, &pal)));
-            self.bars.set_opacity(self.fade.value(now).clamp(0.0, 1.0));
+            self.bars.set_opacity(self.fade.value(now).clamp(0.0, 1.0) * (1.0 - 2.0 * self.notch_away.value(now)).clamp(0.0, 1.0));
             if !self.bars.is_visible() {
                 self.bars.set(&self.app.spectrum.borrow());
             }
@@ -1534,9 +1551,12 @@ impl View {
     }
 
     /// How far up the notch is drawn on `canvas`: off the top edge while the notice surface
-    /// slides in or out, nothing on the notch's own surface.
+    /// slides in or out, and on the notch's own surface over an empty desktop.
     fn over_shift(&self, canvas: &Canvas, now: i64) -> f64 {
-        if !self.over.as_ref().is_some_and(|(_, c)| c == canvas) || !self.over_slides() {
+        if canvas == &self.canvas {
+            return self.notch_shift(now);
+        }
+        if !self.over_slides() {
             return 0.0;
         }
         let tall = self.header() + self.depth.value(now).max(0.0) + self.body_lift(now) + 2.0;
@@ -1639,11 +1659,18 @@ impl View {
             return;
         }
         if let Some(surface) = self.window.surface() {
-            let region = cairo::Region::create_rectangle(&cairo::RectangleInt::new(rect.0, rect.1, rect.2, rect.3));
-            if self.app.dock() == Dock::Screen {
+            let region = cairo::Region::create();
+            // Hidden, the top edge of the screen is left to bring them back.
+            if self.bar_hidden() || self.notch_hidden() {
+                let _ = region.union_rectangle(&cairo::RectangleInt::new(0, 0, self.span.max(WIDTH as i32), hide::EDGE_PX));
+            }
+            if !self.notch_hidden() {
+                let _ = region.union_rectangle(&cairo::RectangleInt::new(rect.0, rect.1, rect.2, rect.3));
+            }
+            if self.app.dock() == Dock::Screen && !self.bar_hidden() {
                 let _ = region.union_rectangle(&cairo::RectangleInt::new(self.off(), 0, WIDTH as i32, (self.header() + lift) as i32));
             }
-            if (self.app.wide() || self.app.menubar()) && self.span > WIDTH as i32 {
+            if (self.app.wide() || self.app.menubar()) && self.span > WIDTH as i32 && !self.bar_hidden() {
                 let _ = region.union_rectangle(&cairo::RectangleInt::new(0, 0, self.span.max(WIDTH as i32), band));
             }
             surface.set_input_region(Some(&region));
@@ -1688,7 +1715,7 @@ impl View {
         let Some(blur) = self.app.blur.as_ref() else {
             // GTK owns the blur: lay the pane under the band.
             let bounds = (self.window.width() as f64, self.window.height() as f64);
-            let bar = (self.app.dock() == Dock::Screen && band && self.span > WIDTH as i32).then_some((0.0, 0.0, self.span as f64, self.band(now)));
+            let bar = (self.app.dock() == Dock::Screen && band && self.span > WIDTH as i32).then_some((0.0, 0.0, self.span as f64, self.band(now) - self.bar_shift(now))).filter(|r| r.3 > 0.0);
             self.panes.place(bar, bounds);
             return;
         };
@@ -1711,12 +1738,15 @@ impl View {
         let f = self.float.value(now).clamp(0.0, 1.0);
         let off = self.off();
         let mut rects = if self.frosted() {
-            shape::rows(CX, self.body_lift(now), self.w.value(now), depth, self.r.value(now), 6.0 * (1.0 - f), 0.0).into_iter().map(|(x, y, w, h)| (x + off, y, w, h)).collect()
+            shape::rows(CX, self.body_lift(now) - self.notch_shift(now).round(), self.w.value(now), depth, self.r.value(now), 6.0 * (1.0 - f), 0.0).into_iter().map(|(x, y, w, h)| (x + off, y, w, h)).collect()
         } else {
             Vec::new()
         };
         if band && self.span > WIDTH as i32 {
-            rects.push((0, 0, self.span, self.band(now).round() as i32));
+            let h = (self.band(now) - self.bar_shift(now)).round() as i32;
+            if h > 0 {
+                rects.push((0, 0, self.span, h));
+            }
         }
         if rects != self.frost {
             blur.set(effect, &rects);
@@ -1942,7 +1972,7 @@ fn with_next(mut list: Vec<crate::compositor::Space>, all: &[crate::compositor::
         while all.iter().any(|s| s.idx == idx) {
             idx += 1;
         }
-        crate::compositor::Space { id: idx, idx, output: output.to_string(), active: false, focused: false, filled: false }
+        crate::compositor::Space { id: idx, idx, output: output.to_string(), active: false, focused: false, filled: false, covered: false }
     });
     list.push(next);
     list
@@ -1954,7 +1984,7 @@ mod next_space_tests {
     use crate::compositor::Space;
 
     fn space(idx: u64, output: &str, active: bool, filled: bool) -> Space {
-        Space { id: idx, idx, output: output.into(), active, focused: active, filled }
+        Space { id: idx, idx, output: output.into(), active, focused: active, filled, covered: false }
     }
 
     fn shown(all: &[Space], output: &str) -> Vec<u64> {
@@ -1981,7 +2011,7 @@ mod next_space_tests {
     #[test]
     fn niris_trailing_empty_workspace_is_the_one_shown() {
         let mut all: Vec<Space> = (1..=3).map(|i| space(i, "eDP-1", i == 3, true)).collect();
-        all.push(Space { id: 42, idx: 4, output: "eDP-1".into(), active: false, focused: false, filled: false });
+        all.push(Space { id: 42, idx: 4, output: "eDP-1".into(), active: false, focused: false, filled: false, covered: false });
         let list: Vec<Space> = all.iter().filter(|s| s.filled || s.active).cloned().collect();
         assert_eq!(with_next(list, &all, "eDP-1").last().map(|s| s.id), Some(42));
     }

@@ -57,6 +57,8 @@ pub struct Ws {
     pub active: bool,
     pub focused: bool,
     pub filled: bool,
+    /// It's shown with a scratchpad's windows over it.
+    pub covered: bool,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -245,12 +247,14 @@ pub fn workspaces() -> Vec<Ws> {
                     active: w.get("is_active").and_then(Value::as_bool).unwrap_or(false),
                     focused: w.get("is_focused").and_then(Value::as_bool).unwrap_or(false),
                     filled: w.get("active_window_id").is_some_and(|v| !v.is_null()),
+                    covered: false,
                 })
             })
             .collect(),
         Wm::Hyprland => {
             let monitors = hypr_outputs();
             let shown: Vec<(String, i64, bool)> = monitors.iter().map(|m| (text(m, "name"), m.get("activeWorkspace").and_then(|w| w.get("id")).and_then(Value::as_i64).unwrap_or(0), m.get("focused").and_then(Value::as_bool).unwrap_or(false))).collect();
+            let over: Vec<String> = monitors.iter().filter(|m| m.get("specialWorkspace").is_some_and(|s| !text(s, "name").is_empty())).map(|m| text(m, "name")).collect();
             hypr_json("workspaces")
                 .and_then(|v| v.as_array().cloned())
                 .unwrap_or_default()
@@ -260,7 +264,7 @@ pub fn workspaces() -> Vec<Ws> {
                     let output = text(w, "monitor");
                     let on = shown.iter().find(|s| s.0 == output);
                     let active = on.is_some_and(|s| s.1 == id);
-                    Some(Ws { id: id as u64, idx: id as u64, active, focused: active && on.is_some_and(|s| s.2), filled: w.get("windows").and_then(Value::as_u64).unwrap_or(0) > 0, output })
+                    Some(Ws { id: id as u64, idx: id as u64, active, focused: active && on.is_some_and(|s| s.2), filled: w.get("windows").and_then(Value::as_u64).unwrap_or(0) > 0, covered: active && over.contains(&output), output })
                 })
                 .collect()
         }
