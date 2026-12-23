@@ -1562,7 +1562,9 @@ pub(crate) fn widget_sheet(id: &str, group: &gio::SimpleActionGroup) -> Option<(
         end.append(&switch_for(key));
         look.append(&row);
     }
-    let more = advanced_rows(&look);
+    // With no background there is nothing for them to be behind.
+    let backs = wd.options.iter().any(|o| o.0.ends_with("_bg"));
+    let more = if backs { advanced_rows(&look) } else { look.clone() };
     // A choice of `choices` through the action `name`, which holds the chosen one's value.
     let pick = |icon: &str, title: &str, sub: &str, name: String, choices: &[(&'static str, &'static str)]| {
         let (row, end) = ui::row(Some(icon), title, sub);
@@ -1590,13 +1592,16 @@ pub(crate) fn widget_sheet(id: &str, group: &gio::SimpleActionGroup) -> Option<(
         end.append(&drop);
         row
     };
-    more.append(&pick("palette", "Color", "", format!("ink-{}", wd.ink), &kit::deskwidget::CHOICES));
+    // The lyrics have the wallpaper's colors.
+    if wd.id != "lyrics" {
+        more.append(&pick("palette", "Color", "", format!("ink-{}", wd.ink), &kit::deskwidget::CHOICES));
+    }
     let (font_row, font_end) = ui::row(Some("text_fields"), "Font", "");
     let font = font_picker(wd.ink, &kit::deskwidget::font(&t, wd.ink));
     font.set_valign(gtk::Align::Center);
     font_end.append(&font);
     more.append(&font_row);
-    if wd.options.iter().any(|o| o.0.ends_with("_bg")) {
+    if backs {
         more.append(&pick("contrast", "Background color", "With a background", format!("card-{}", wd.ink), &kit::deskwidget::TONES));
     }
     sheet.append(&look);
@@ -1836,7 +1841,7 @@ const WIDGETS: [DeskWidget; 7] = [
         name: "Lyrics",
         places: &[("top_left", "top_left"), ("top_right", "top_right"), ("center", "center"), ("bottom_left", "bottom_left"), ("bottom_right", "bottom_right")],
         draw: draw_lyrics,
-        options: &[("desktop_lyrics_online", "Look up online", true), ("desktop_lyrics_beat", "Move with the music", true), ("desktop_lyrics_alone", "Hide other widgets", false), ("desktop_lyrics_bg", "Background", false)],
+        options: &[("desktop_lyrics_online", "Look up online", true), ("desktop_lyrics_beat", "Move with the music", true), ("desktop_lyrics_alone", "Hide other widgets", true)],
         ink: "lyrics",
     },
 ];
@@ -1945,7 +1950,7 @@ impl DeskWidgets {
             }
         }
         // Each widget's color, picked from the same menu.
-        for w in &WIDGETS {
+        for w in WIDGETS.iter().filter(|w| w.id != "lyrics") {
             let key = kit::deskwidget::key(w.ink);
             let now = prefs::get_str(t, &key, "auto");
             let action = gio::SimpleAction::new_stateful(&format!("ink-{}", w.ink), Some(glib::VariantTy::STRING), &now.to_variant());

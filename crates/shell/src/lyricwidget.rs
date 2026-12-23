@@ -5,13 +5,11 @@
 
 use crate::app::App;
 use crate::batterywidget::CardRect;
-use crate::deskcards::CARD_PAD;
 use crate::lyricwall::{Beat, Due, Lean, Rgba, Shot, Song, Stage, StyleCfg, Theme};
 use crate::draw;
 use crate::paint::Paint;
 use gtk::{cairo, gdk, glib, prelude::*};
 use gtk4_layer_shell::{Edge, KeyboardMode, Layer, LayerShell};
-use kit::deskwidget::Ink;
 use kit::motion::{self, Tween};
 use kit::palette::{Palette, Rgb};
 use std::cell::{Cell, RefCell};
@@ -32,7 +30,7 @@ struct Form {
     word: f64,
 }
 
-/// In the middle this is only where the words mostly are, and the card under them.
+/// In the middle this is only where the words mostly are.
 const LARGE: Form = Form { w: 1000.0, h: 440.0, word: 0.16 };
 const COMPACT: Form = Form { w: 400.0, h: 210.0, word: 0.15 };
 /// The size of a word that has the whole screen, against the screen.
@@ -72,8 +70,7 @@ pub(crate) fn rect(app: &App, output: &str, screen: (i32, i32)) -> Option<CardRe
             if top { crate::deskcards::top_margin(app, output, left) as f64 + AIR } else { screen.1 as f64 - bottom as f64 - AIR - h },
         )
     };
-    let pad = if app.prefs.borrow().desktop_lyrics_bg { CARD_PAD * k } else { 0.0 };
-    Some(CardRect { x: x - pad, y: y - pad, w: w + 2.0 * pad, h: h + 2.0 * pad })
+    Some(CardRect { x, y, w, h })
 }
 
 /// What one screen's widget shows.
@@ -204,26 +201,24 @@ fn build(app: &Rc<App>, m: &gdk::Monitor, output: String, place: &str, k: f64, (
     let (weak, a) = (paint.downgrade(), Rc::downgrade(app));
     paint.on_draw(move |s| {
         let (Some(p), Some(app)) = (weak.upgrade(), a.upgrade()) else { return };
-        let (font, moves, card, follows, alone) = {
+        let (font, moves, follows, alone) = {
             let prefs = app.prefs.borrow();
-            (prefs.font_of("lyrics"), prefs.desktop_motion && !motion::reduced(), prefs.desktop_lyrics_bg, prefs.desktop_lyrics_beat, prefs.desktop_lyrics_alone)
+            (prefs.font_of("lyrics"), prefs.desktop_motion && !motion::reduced(), prefs.desktop_lyrics_beat, prefs.desktop_lyrics_alone)
         };
         let now = glib::monotonic_time();
-        let look = crate::deskcards::look(&app, &output, top, card, "lyrics");
+        let look = crate::deskcards::look(&app, &output, top, false, "lyrics");
         let (mut l, mut stage) = (live.borrow_mut(), stage.borrow_mut());
         let at = l.step(crate::lyrics::now(now), now, moves);
         crate::alone::follow(&output, alone && l.view.target() > 0.0, moves);
         l.next = None;
         if let (Some(at), Some(song)) = (at, &l.song) {
-            let behind = look.card.unwrap_or_else(|| {
-                let luma = app.wallpapers.top_luma(&output, if top { 0.32 } else { 1.0 }).unwrap_or(0.0);
-                Rgb::new(luma, luma, luma)
-            });
-            // In the middle of the screen, without a card to stay on, the words have all of it.
+            let luma = app.wallpapers.top_luma(&output, if top { 0.32 } else { 1.0 }).unwrap_or(0.0);
+            let behind = Rgb::new(luma, luma, luma);
+            // In the middle of the screen the words have all of it.
             let (sw, sh) = (size.0 as f64, size.1 as f64);
-            let (area, word) = if center && !card { ((0.0, 0.0, sw, sh), WORD * sh.min(sw * 0.75) * k) } else { (body, form.word * h) };
+            let (area, word) = if center { ((0.0, 0.0, sw, sh), WORD * sh.min(sw * 0.75) * k) } else { (body, form.word * h) };
             let tints = app.wallpapers.tints(&output);
-            let theme = theme(&app.palette_at(now), look.ink, crate::deskcards::ink_of(&app, "lyrics"), behind, &tints);
+            let theme = theme(&app.palette_at(now), look.ink, behind, &tints);
             // With another wallpaper the colors change little by little.
             let theme = match colors.get().filter(|_| moves && l.view.value(now) > 0.05) {
                 Some((had, at)) => had.toward(&theme, 1.0 - (-(now - at) as f32 / 350_000.0).exp()),
@@ -253,10 +248,6 @@ fn build(app: &Rc<App>, m: &gdk::Monitor, output: String, place: &str, k: f64, (
         }
         if seen > 0.001 {
             s.push_opacity(seen);
-            if let Some(fill) = look.card {
-                let (pad, (x, y, w, h)) = (CARD_PAD * k, body);
-                crate::deskcards::card(s, &app, (x - pad, y - pad, w + 2.0 * pad, h + 2.0 * pad), fill);
-            }
             let away = if moves { Lean::away(1.0 - seen as f32, l.page, l.view.target() > 0.0) } else { Lean::default() };
             stage.draw(s, away, p.native().and_then(|n| n.surface()).map_or(1.0, |s| s.scale()));
             s.pop();
@@ -311,12 +302,11 @@ fn keep_going(paint: &Paint, live: &Rc<RefCell<Live>>) {
 
 /// The colors for the words over `behind`: those of the wallpaper, its `tints`, or else, for a
 /// grey one, digit's: the one being sung in the accent, the others in `ink`, the other widgets' color
-/// here. A color that was `set` is that of them all.
-fn theme(palette: &Palette, ink: Rgb, set: Ink, behind: Rgb, tints: &[Rgb]) -> Theme {
+/// here.
+fn theme(palette: &Palette, ink: Rgb, behind: Rgb, tints: &[Rgb]) -> Theme {
     let of = |c: Rgb| Rgba::new(c.r as f32, c.g as f32, c.b as f32, 1.0);
-    let (own, ink) = (set != Ink::Auto, of(ink));
-    let theme = Theme::new(of(palette.accent), own.then_some(ink), if own { ink.with_alpha(0.72) } else { ink }, of(behind)).with_tints(&tints.iter().map(|c| of(*c)).collect::<Vec<_>>(), of(behind));
-    if own || tints.is_empty() { theme } else { theme.in_tints(of(behind)) }
+    let theme = Theme::new(of(palette.accent), None, of(ink), of(behind)).with_tints(&tints.iter().map(|c| of(*c)).collect::<Vec<_>>(), of(behind));
+    if tints.is_empty() { theme } else { theme.in_tints(of(behind)) }
 }
 
 #[cfg(test)]
@@ -358,14 +348,12 @@ mod tests {
         let mut palette = Palette::new(kit::palette::Roles::default(), Rgb::new(0.0, 0.0, 0.0));
         palette.accent = Rgb::new(1.0, 0.5, 0.0);
         let (white, black) = (Rgb::new(1.0, 1.0, 1.0), Rgb::new(0.0, 0.0, 0.0));
-        let auto = theme(&palette, white, Ink::Auto, black, &[]);
+        let auto = theme(&palette, white, black, &[]);
         assert_eq!((auto.active.hex(), auto.passive.hex()), ("#ff8000".into(), "#ffffff".into()));
-        // Over a light wallpaper the accent is made to read; a color that was set stays.
-        assert_ne!(theme(&palette, black, Ink::Auto, white, &[]).active.hex(), "#ff8000");
-        assert_eq!(theme(&palette, white, Ink::White, white, &[]).active.hex(), "#ffffff");
-        // Those of the wallpaper go before the accent, not before a color that was set.
+        // Over a light wallpaper the accent is made to read.
+        assert_ne!(theme(&palette, black, white, &[]).active.hex(), "#ff8000");
+        // Those of the wallpaper go before the accent.
         let red = Rgb::new(1.0, 0.25, 0.2);
-        assert_eq!(theme(&palette, white, Ink::Auto, black, &[red]).active.hex(), "#ff4033");
-        assert_eq!(theme(&palette, white, Ink::White, black, &[red]).active.hex(), "#ffffff");
+        assert_eq!(theme(&palette, white, black, &[red]).active.hex(), "#ff4033");
     }
 }

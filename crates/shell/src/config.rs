@@ -148,12 +148,11 @@ pub struct Config {
     pub desktop_system_gpu: bool,
     pub desktop_system_temp: bool,
     pub desktop_screentime_bg: bool,
-    pub desktop_lyrics_bg: bool,
     /// Looks lyrics up on lrclib.net when this computer has none for a song. On unless turned off.
     pub desktop_lyrics_online: bool,
     /// The words move with the music.
     pub desktop_lyrics_beat: bool,
-    /// The other widgets fade away while it shows a song's words.
+    /// The other widgets fade away while it shows a song's words. On unless turned off.
     pub desktop_lyrics_alone: bool,
     /// Light along the edges of the screen that moves with the music. Off unless asked for.
     pub desktop_glow: bool,
@@ -164,7 +163,6 @@ pub struct Config {
     pub desktop_weather_ink: String,
     pub desktop_system_ink: String,
     pub desktop_screentime_ink: String,
-    pub desktop_lyrics_ink: String,
     /// Each widget's size against as designed, by widget (see `kit::deskwidget::SIZES`).
     pub desktop_sizes: toml::Table,
     /// Each widget's font family and card tone, by widget (see `kit::deskwidget`).
@@ -308,10 +306,9 @@ impl Default for Config {
             desktop_system_gpu: true,
             desktop_system_temp: true,
             desktop_screentime_bg: false,
-            desktop_lyrics_bg: false,
             desktop_lyrics_online: true,
             desktop_lyrics_beat: true,
-            desktop_lyrics_alone: false,
+            desktop_lyrics_alone: true,
             desktop_glow: false,
             desktop_clock_ink: "auto".into(),
             desktop_battery_ink: "auto".into(),
@@ -319,7 +316,6 @@ impl Default for Config {
             desktop_weather_ink: "auto".into(),
             desktop_system_ink: "auto".into(),
             desktop_screentime_ink: "auto".into(),
-            desktop_lyrics_ink: "auto".into(),
             desktop_sizes: toml::Table::new(),
             desktop_fonts: toml::Table::new(),
             desktop_cards: toml::Table::new(),
@@ -429,7 +425,6 @@ pub struct Prefs {
     pub desktop_system_gpu: bool,
     pub desktop_system_temp: bool,
     pub desktop_screentime_bg: bool,
-    pub desktop_lyrics_bg: bool,
     /// Looks lyrics up on lrclib.net when this computer has none for a song. On unless turned off.
     pub desktop_lyrics_online: bool,
     pub desktop_lyrics_beat: bool,
@@ -441,7 +436,6 @@ pub struct Prefs {
     pub desktop_weather_ink: String,
     pub desktop_system_ink: String,
     pub desktop_screentime_ink: String,
-    pub desktop_lyrics_ink: String,
     pub desktop_sizes: toml::Table,
     pub desktop_fonts: toml::Table,
     pub desktop_cards: toml::Table,
@@ -562,7 +556,6 @@ impl From<&Config> for Prefs {
             desktop_system_gpu: c.desktop_system_gpu,
             desktop_system_temp: c.desktop_system_temp,
             desktop_screentime_bg: c.desktop_screentime_bg,
-            desktop_lyrics_bg: c.desktop_lyrics_bg,
             desktop_lyrics_online: c.desktop_lyrics_online,
             desktop_lyrics_beat: c.desktop_lyrics_beat,
             desktop_lyrics_alone: c.desktop_lyrics_alone,
@@ -573,7 +566,6 @@ impl From<&Config> for Prefs {
             desktop_weather_ink: c.desktop_weather_ink.clone(),
             desktop_system_ink: c.desktop_system_ink.clone(),
             desktop_screentime_ink: c.desktop_screentime_ink.clone(),
-            desktop_lyrics_ink: c.desktop_lyrics_ink.clone(),
             desktop_sizes: c.desktop_sizes.clone(),
             desktop_fonts: c.desktop_fonts.clone(),
             desktop_cards: c.desktop_cards.clone(),

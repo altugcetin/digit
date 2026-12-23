@@ -31,8 +31,8 @@ pub(crate) struct Look {
     pub card: Option<Rgb>,
 }
 
-/// The color set for `widget` (see `kit::deskwidget`).
-pub(crate) fn ink_of(app: &App, widget: &str) -> Ink {
+/// The color set for `widget` (see `kit::deskwidget`); the lyrics have the wallpaper's.
+fn ink_of(app: &App, widget: &str) -> Ink {
     let p = app.prefs.borrow();
     Ink::parse(match widget {
         "clock" => &p.desktop_clock_ink,
@@ -41,7 +41,6 @@ pub(crate) fn ink_of(app: &App, widget: &str) -> Ink {
         "weather" => &p.desktop_weather_ink,
         "system" => &p.desktop_system_ink,
         "screentime" => &p.desktop_screentime_ink,
-        "lyrics" => &p.desktop_lyrics_ink,
         _ => "auto",
     })
 }
