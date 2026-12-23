@@ -350,11 +350,11 @@ impl Builder<'_, '_> {
                 if w.start > t {
                     continue;
                 }
-                let active = t < w.end || words.get(i + 1).is_none_or(|n| n.start > t);
+                let active = line.whole || t < w.end || words.get(i + 1).is_none_or(|n| n.start > t);
                 let color = if active { self.ctx.theme.active } else { self.ctx.theme.passive };
                 let mut spec = WordSpec::new(&w.text, weight, size, x0 + col_w * i as f32, ay, color.with_alpha(alpha_k));
                 spec.clamp = false;
-                spec.sing = sing(w, tsg);
+                spec.sing = sing(w, tsg).filter(|_| !line.whole);
                 let pr_p = w.progress(tsg);
                 let seed_i = seed ^ i as u64;
                 let pose = move |k: usize, n: usize, gcx: f32| {
@@ -399,10 +399,15 @@ impl Builder<'_, '_> {
             .map(|r| r.iter().map(|i| widths[*i]).sum::<f32>() + space * r.len().saturating_sub(1) as f32)
             .collect();
         // Poster: every row scaled to the same width.
-        let row_size: Vec<f32> = row_em
+        let mut row_size: Vec<f32> = row_em
             .iter()
             .map(|em| if pr.layout == Layout::Poster { (max_w * 0.8 / (em * size)).clamp(0.55, 2.4) * size } else { size })
             .collect();
+        if pr.layout == Layout::Poster {
+            // A long line has more rows than there's room for at that width.
+            let k = (self.ctx.h * 0.88 / (row_size.iter().sum::<f32>() * 1.05)).min(1.0);
+            row_size.iter_mut().for_each(|s| *s *= k);
+        }
         let row_h: Vec<f32> = row_size.iter().map(|s| s * if pr.layout == Layout::Poster { 1.05 } else { 1.28 }).collect();
         let total_h: f32 = row_h.iter().sum();
         let (_, ax, ay) = self.fit(size, ax, ay, max_w / 2.0, max_w / 2.0, total_h / 2.0);
@@ -420,16 +425,16 @@ impl Builder<'_, '_> {
                 if w.start > t {
                     continue;
                 }
-                let active = t < w.end || words.get(i + 1).is_none_or(|n| n.start > t);
+                let active = line.whole || t < w.end || words.get(i + 1).is_none_or(|n| n.start > t);
                 let color = if active { self.ctx.theme.active } else { self.ctx.theme.passive };
                 let mut spec = WordSpec::new(&w.text, weight, rs, cx, y, color.with_alpha(alpha_k));
                 spec.clamp = false;
-                spec.sing = sing(w, tsg);
+                spec.sing = sing(w, tsg).filter(|_| !line.whole);
                 spec.outline = pr.outline;
                 spec.rot = repeat_tilt(w, t);
                 let tau = t - w.start;
                 let e = clamp01(tau / ENTER);
-                if active {
+                if active && !line.whole {
                     spec.deco = pr.deco;
                     spec.deco_k = ease_out_cubic(clamp01(tau / 0.35));
                 }
@@ -516,7 +521,14 @@ impl Builder<'_, '_> {
                     p
                 };
                 if matches!(pr.letter, Letter::None) && !pr.outline {
-                    let pose = enter_pose(Enter::Rise, e, tau, seed_i);
+                    let mut enter = Enter::Rise;
+                    // A style of one word at a time, for all of a line.
+                    if pr.layout == Layout::Focus {
+                        enter = pr.enter;
+                        (spec.glow, spec.mirror) = (pr.glow, pr.mirror && rows.len() == 1);
+                        spec.ghosts = (pr.ghosts && e < 1.0).then(|| (0.0, 0.3 * (1.0 - e), 3));
+                    }
+                    let pose = enter_pose(enter, e, tau, seed_i);
                     self.apply_enter(&mut spec, pose);
                     self.word(spec);
                 } else {

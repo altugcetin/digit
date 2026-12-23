@@ -129,11 +129,11 @@ impl Story {
                 if on {
                     end = next.start;
                 } else if styles[i + 1].layout == Layout::Solo {
-                    let sung = line.words.last().map_or(line.start, |w| w.end);
-                    end = end.min((next.start - HUSH).max(sung));
+                    end = end.min((next.start - HUSH).max(line.sung));
                 }
             }
-            let acts = line.words.iter().enumerate().map(|(i, w)| (i, fx::analyze(&w.text).effect)).filter(|(_, e)| e.acts()).collect();
+            // Nor can a word act when it's sung if that isn't known.
+            let acts: Vec<(usize, Effect)> = line.words.iter().enumerate().filter(|_| !line.whole).map(|(i, w)| (i, fx::analyze(&w.text).effect)).filter(|(_, e)| e.acts()).collect();
             parts.push(Part { style: *style, chorus: chorus[i], end, on, acts, way: ways[i] });
         }
         let turkish = turkish(lines);
@@ -256,7 +256,7 @@ pub(crate) fn grown(ctx: &Ctx, fonts: &mut Fonts, line: &Line, part: &Part) -> f
     let col = part.style.col;
     let most = if part.style.flows() { most.min(ctx.h * 0.9 / (ctx.base * col.size * part.style.size * (3.15 + col.drop))).max(1.0) } else { most };
     let mut k = 1.0 + (most - 1.0) * n as f32 / (of - 1).max(1) as f32;
-    if matches!(part.style.layout, Layout::Rows | Layout::Poster) {
+    if matches!(part.style.layout, Layout::Rows | Layout::Poster) || (line.whole && part.style.layout == Layout::Focus) {
         let em = line.words.iter().map(|w| fonts.letters(&w.text, part.style.weight).advance + 0.32).sum::<f32>();
         let high = |k: f32| {
             let size = ctx.base * 1.1 * part.style.size * k;
@@ -325,6 +325,23 @@ mod tests {
         let s = story(&ly, 7);
         assert_eq!(s.parts[14].style.name, "solo");
         assert!(s.parts[13].end <= ly.lines[14].start - 0.2 && s.parts[13].end >= ly.lines[13].words.last().unwrap().end - 1e-9);
+    }
+
+    #[test]
+    fn lines_without_times_for_their_words_are_shown_whole() {
+        let ly = song(&SONG);
+        let mut seen = HashSet::new();
+        for seed in 0..60 {
+            let s = story(&ly, seed);
+            for (p, l) in s.parts.iter().zip(&ly.lines).filter(|(_, l)| l.whole) {
+                assert!(p.style.whole() && p.acts.is_empty(), "{} for {:?}", p.style.name, l.words[0].text);
+                seen.insert(p.style.name);
+            }
+            // Nor in a song some styles were picked for that all go word by word.
+            let own = StyleCfg { mix: vec!["rock".into(), "stack".into()], ..StyleCfg::default() };
+            assert!(Story::new(&ly, &own, seed).parts.iter().zip(&ly.lines).all(|(p, l)| !l.whole || p.style.whole()));
+        }
+        assert!(seen.len() > 15, "{seen:?}");
     }
 
     #[test]

@@ -144,7 +144,7 @@ pub fn build(snap: &Snapshot, ctx: &Ctx, fonts: &mut Fonts, items: &mut Vec<Item
                     && c - first < 3
                     && story.parts[first - 1].style.name == preset.name
                     && story.parts[first - 1].chorus == story.parts[c].chorus
-                    && ly.lines[first].start - ly.lines[first - 1].words.last().map_or(0.0, |w| w.end) < CONTINUE_GAP
+                    && ly.lines[first].start - ly.lines[first - 1].sung < CONTINUE_GAP
                 {
                     first -= 1;
                 }
@@ -1020,6 +1020,7 @@ impl Builder<'_, '_> {
         match preset.layout {
             Layout::Column | Layout::Arc | Layout::Spiral | Layout::Diagonal => self.column(preset, lines, seed, exit),
             Layout::Rows | Layout::Poster | Layout::Vertical => self.rows(preset, last, ls, exit),
+            Layout::Focus if last.whole => self.rows(preset, last, ls, exit),
             Layout::Focus => self.focus(preset, last, ls, exit),
             Layout::Sticker => self.sticker(last, ls, exit),
             Layout::Marquee => self.marquee(last, ls, exit),

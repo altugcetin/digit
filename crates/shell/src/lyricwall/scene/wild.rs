@@ -68,9 +68,10 @@ impl Builder<'_, '_> {
         w.start <= self.ctx.t
     }
 
-    /// Whether `w`, the `i`th of `line`, is the one being sung.
+    /// Whether `w`, the `i`th of `line`, is the one being sung, as all of them are where it isn't
+    /// known which.
     fn current(&self, line: &Line, i: usize) -> bool {
-        self.started(&line.words[i]) && line.words.get(i + 1).is_none_or(|n| !self.started(n))
+        self.started(&line.words[i]) && (line.whole || line.words.get(i + 1).is_none_or(|n| !self.started(n)))
     }
 
     /// Sets `line` in rows at most `wide` wide around `cx`, or from there on to the right (`side`
@@ -137,7 +138,7 @@ impl Builder<'_, '_> {
             let color = if self.current(line, i) { self.ctx.theme.active } else { self.ctx.theme.passive };
             let mut spec = WordSpec::new(&w.text, pr.weight, page.size, page.words[i].0, page.words[i].1, color.with_alpha(alpha));
             spec.clamp = false;
-            spec.sing = sing(w, self.ctx.t_sing);
+            spec.sing = sing(w, self.ctx.t_sing).filter(|_| !line.whole);
             let (spots, used, left, key) = (&spots, &used, &left, seed ^ word_key(w));
             let pose = |k: usize, _n: usize, _cx: f32| -> Pose {
                 let j = first + k;
@@ -440,7 +441,7 @@ impl Builder<'_, '_> {
                 let mut spec = WordSpec::new(&w.text, pr.weight, page.size, x + side * (1.0 - q) * size * 2.4, y, color.with_alpha(alpha * seen * q * own));
                 spec.skew = -side * 0.35 * (1.0 - q);
                 spec.clamp = false;
-                spec.sing = sing(w, self.ctx.t_sing);
+                spec.sing = sing(w, self.ctx.t_sing).filter(|_| !line.whole);
                 self.word(spec);
             }
             // A line down its side, for as long as it's the one that sings.

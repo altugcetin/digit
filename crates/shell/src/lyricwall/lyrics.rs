@@ -54,6 +54,11 @@ pub struct Line {
     pub words: Vec<Word>,
     /// The song's other voice sings it.
     pub other: bool,
+    /// Its words have no times of their own: they come together, and `start` and `end` of each
+    /// only say how it comes in.
+    pub whole: bool,
+    /// When the last of it is sung.
+    pub sung: f64,
 }
 
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -111,14 +116,21 @@ pub fn build(mut raw: Vec<RawLine>, duration: Option<f64>, hold: f64) -> Lyrics 
         if text.is_empty() && r.pieces.as_ref().is_none_or(|p| p.is_empty()) {
             continue; // instrumental gap marker
         }
-        let words = match &r.pieces {
-            Some(p) if !p.is_empty() => timed_words(p, r.end.or(next_time)),
-            _ => estimate_words(text, r.time, r.end, next_time),
+        // All of the line in one piece tells no more than the line does.
+        let pieces = r.pieces.as_ref().filter(|p| p.len() > 1 || p.iter().any(|p| split_words(&p.text).len() == 1));
+        let mut words = match pieces {
+            Some(p) => timed_words(p, r.end.or(next_time)),
+            None => estimate_words(text, r.time, r.end.or(r.pieces.as_ref().and_then(|p| p.first()?.end)), next_time),
         };
         if words.is_empty() {
             continue;
         }
         let last_end = words.last().map(|w| w.end).unwrap_or(r.time);
+        // A word alone in its line has the line's time.
+        let whole = pieces.is_none() && words.len() > 1;
+        if whole {
+            together(&mut words, last_end);
+        }
         let mut end = last_end + hold;
         if let Some(n) = next_time {
             end = end.min(n.max(last_end.min(n)));
@@ -126,10 +138,21 @@ pub fn build(mut raw: Vec<RawLine>, duration: Option<f64>, hold: f64) -> Lyrics 
         if let Some(d) = duration {
             end = end.min(d.max(last_end));
         }
-        lines.push(Line { start: words[0].start, end, words, other: r.other });
+        lines.push(Line { start: words[0].start, end, words, other: r.other, whole, sung: last_end });
     }
     mark_repeats(&mut lines);
     Lyrics { lines }
+}
+
+/// Has `words`, sung until `end`, come in all at once, but for a ripple from the first to the last.
+fn together(words: &mut [Word], end: f64) {
+    let (start, most) = (words[0].start, (words.len() - 1).max(1) as f64);
+    let long = (end - start).max(0.1);
+    let (ripple, each) = ((0.05 * most).min(0.3).min(long * 0.3), (long * 0.5).min(0.45));
+    for (i, w) in words.iter_mut().enumerate() {
+        w.start = start + ripple * i as f64 / most;
+        w.end = w.start + each;
+    }
 }
 
 /// Mark words that repeat one of the previous `WINDOW` words.
@@ -289,6 +312,20 @@ mod tests {
     }
 
     #[test]
+    fn a_line_without_times_for_its_words_comes_all_at_once() {
+        let p = |s: f64, e: f64, t: &str| Piece { start: s, end: Some(e), text: t.into() };
+        let timed = RawLine { pieces: Some(vec![p(20.0, 21.0, "one "), p(23.0, 24.0, "two")]), ..RawLine::new(20.0, "one two".into()) };
+        // All of the line as its only piece, as some sources have it.
+        let piece = RawLine { pieces: Some(vec![p(30.0, 34.0, "one two three")]), ..RawLine::new(30.0, "one two three".into()) };
+        let ly = build(vec![RawLine::new(1.0, "one two three four".into()), RawLine::new(9.0, "alone".into()), timed, piece], None, 2.5);
+        assert_eq!(ly.lines.iter().map(|l| l.whole).collect::<Vec<_>>(), [true, false, false, true]);
+        let line = &ly.lines[0];
+        assert!(line.words.windows(2).all(|w| w[0].start < w[1].start) && line.words[3].start - line.start <= 0.3);
+        assert!(line.words[3].end < 2.0 && line.sung > 3.0 && line.end > line.sung, "it still stays for as long as it's sung");
+        assert!(ly.lines[2].words[1].start == 23.0 && (ly.lines[3].sung - 34.0).abs() < 1e-6);
+    }
+
+    #[test]
     fn syllables_merge_into_words() {
         let p = |s: f64, e: f64, t: &str| Piece { start: s, end: Some(e), text: t.into() };
         let raw = vec![RawLine {
@@ -311,7 +348,7 @@ mod tests {
         let mut r = RawLine::new(0.0, "a b c d".into());
         r.end = Some(8.0);
         let ly = build(vec![r], None, 2.5);
-        assert!((ly.lines[0].words.last().unwrap().end - 8.0).abs() < 1e-6);
+        assert!((ly.lines[0].sung - 8.0).abs() < 1e-6);
     }
 
     #[test]

@@ -389,6 +389,18 @@ impl Preset {
         matches!(self.layout, Layout::Morph | Layout::Stars | Layout::Vinyl | Layout::Duet)
     }
 
+    /// Shows all of a line at once, for those whose words have no times of their own. The others
+    /// go from word to word.
+    pub fn whole(&self) -> bool {
+        match self.layout {
+            Layout::Rows => self.deco == Deco::None && self.letter != Letter::Typewriter,
+            Layout::Poster | Layout::Vertical | Layout::Morph | Layout::Stars | Layout::Duet => true,
+            // Each word comes in as the one would.
+            Layout::Focus => self.deco == Deco::None && self.letter == Letter::None && !matches!(self.enter, Enter::Punch | Enter::Glitch | Enter::Flash | Enter::Burst),
+            _ => false,
+        }
+    }
+
     /// Strong enough to be kept for a chorus.
     pub fn loud(&self) -> bool {
         LOUD.contains(&self.name)
@@ -400,7 +412,12 @@ impl Preset {
 
     fn fits(&self, line: &Line, pace: f64) -> bool {
         let n = line.words.len();
-        n >= self.min_words && n <= self.max_words && pace <= self.max_pace
+        // One word at a time or all of them in rows isn't as many.
+        let most = match line.whole {
+            true if self.layout == Layout::Focus => 10,
+            _ => self.max_words,
+        };
+        n >= self.min_words && n <= most && pace <= self.max_pace && (!line.whole || self.whole())
     }
 }
 
@@ -491,7 +508,7 @@ pub fn by_name(name: &str) -> Option<&'static Preset> {
 
 /// Words per second of a line (how fast it is sung).
 fn pace(line: &Line) -> f64 {
-    let span = (line.words.last().map_or(line.start, |w| w.end) - line.start).max(0.3);
+    let span = (line.sung - line.start).max(0.3);
     line.words.len() as f64 / span
 }
 
@@ -517,10 +534,19 @@ pub fn runs(cfg: &StyleCfg) -> impl Iterator<Item = &'static Preset> {
 
 /// The preset for `line`, the song's `idx`th, out of `pool`: one main (flowing) preset per song
 /// and fitting accent presets for the other lines.
-pub fn pick(pool: &[&Preset], line: &Line, idx: usize, seed: u64) -> Preset {
+pub fn pick(pool: &[&'static Preset], line: &Line, idx: usize, seed: u64) -> Preset {
     let mains: Vec<&&Preset> = pool.iter().filter(|p| p.main).collect();
     let main = if mains.is_empty() { pool[0] } else { mains[(mix64(seed) % mains.len() as u64) as usize] };
     let p = pace(line);
+    if line.whole {
+        let any = PRESETS.iter().filter(|p| !p.signature && !p.runs() && !p.loud());
+        let fit = |all: Vec<&'static Preset>| -> Vec<&'static Preset> { all.into_iter().filter(|pr| pr.fits(line, p)).collect() };
+        let mut fits = fit(pool.to_vec());
+        if fits.is_empty() {
+            fits = fit(any.collect());
+        }
+        return if fits.is_empty() { named("rise") } else { *fits[(mix64(seed ^ (idx as u64).wrapping_mul(0x9E3779B1)) % fits.len() as u64) as usize] };
+    }
     if rand01(seed, idx as u64 + 4242) < 0.3 {
         return *main;
     }
