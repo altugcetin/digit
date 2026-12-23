@@ -1,6 +1,6 @@
 //! How it all hangs in space: the words sway, turn, nod and ripple with the music, and the view
 //! of them comes and goes. What moves is worked out here for each word and letter by itself, so
-//! that all the GPU has to do is to move and size them: GSK first draws aside what's turned.
+//! that all the GPU has to do is to move and size them: what's only moved stays the sharpest.
 
 use super::beat::Beat;
 use super::geom::Transform;
@@ -155,7 +155,7 @@ impl View {
         let (t, b) = (self.at((at.0, at.1 - STEP)), self.at((at.0, at.1 + STEP)));
         let by = |a: f32, b: f32| (b - a) / (2.0 * STEP);
         let (sx, mut ky, mut kx, sy) = (by(l.0, r.0), by(l.1, r.1), by(t.0, b.0), by(t.1, b.1));
-        // What's turned by itself is drawn aside anyway.
+        // What's turned by itself is no less sharp for a little more of it.
         if ts.kx == 0.0 && ts.ky == 0.0 {
             let less = |k: f32, far: f32| k.signum() * (k.abs() - OFF / far.max(1e-3)).max(0.0);
             (ky, kx) = (less(ky, half.0 * ts.sx.abs()), less(kx, half.1 * ts.sy.abs()));

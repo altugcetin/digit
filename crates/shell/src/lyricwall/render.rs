@@ -107,19 +107,18 @@ fn rgba(c: Rgba) -> gdk::RGBA {
     gdk::RGBA::new(c.r.clamp(0.0, 1.0), c.g.clamp(0.0, 1.0), c.b.clamp(0.0, 1.0), c.a.clamp(0.0, 1.0))
 }
 
-/// Draws `mask` in `color`. As a change of the mask's own color it's drawn at once, however it's
-/// turned, where a mask over a color would first be drawn aside.
+/// Draws `mask` in `color`, by a change of the mask's own color. The nodes are put together here:
+/// a snapshot would have the turn within the color, and GSK then first draws aside each word that's
+/// turned, every frame.
 fn tinted(s: &gtk::Snapshot, mask: &gdk::Texture, at: &graphene::Rect, color: Rgba) {
     let c = rgba(color);
     let mut keep = [0.0; 16];
     keep[15] = c.alpha();
-    s.push_color_matrix(&graphene::Matrix::from_float(keep), &graphene::Vec4::new(c.red(), c.green(), c.blue(), 0.0));
-    s.append_texture(mask, at);
-    s.pop();
+    let offset = graphene::Vec4::new(c.red(), c.green(), c.blue(), 0.0);
+    s.append_node(gsk::ColorMatrixNode::new(gsk::TextureNode::new(mask, at), &graphene::Matrix::from_float(keep), &offset));
 }
 
-/// Where an item's layers go: turned already, so that GSK, which draws aside what's turned, does
-/// so once for them all.
+/// Where an item's layers go: turned already.
 #[derive(Clone, Copy)]
 struct Place {
     angle: f32,
@@ -165,15 +164,9 @@ impl Masks {
         let point = |(x, y): (f32, f32)| graphene::Point::new((x * UNIT - path.at.0) / path.wide, y * UNIT - path.at.1);
         let stops: Vec<gsk::ColorStop> = g.stops.iter().map(|(at, c)| gsk::ColorStop::new(at.clamp(0.0, 1.0), rgba(*c))).collect();
         self.put(s, path, p, (0.0, 0.0), What::Inside, |mask, at| {
-            s.push_mask(gsk::MaskMode::Alpha);
-            s.append_texture(mask, at);
-            s.pop();
-            if g.repeat {
-                s.append_repeating_linear_gradient(at, &point(g.p0), &point(g.p1), &stops);
-            } else {
-                s.append_linear_gradient(at, &point(g.p0), &point(g.p1), &stops);
-            }
-            s.pop();
+            let (from, to) = (point(g.p0), point(g.p1));
+            let colors = if g.repeat { gsk::RepeatingLinearGradientNode::new(at, &from, &to, &stops).upcast() } else { gsk::LinearGradientNode::new(at, &from, &to, &stops).upcast() };
+            s.append_node(gsk::MaskNode::new(&colors, gsk::TextureNode::new(mask, at), gsk::MaskMode::Alpha));
         });
     }
 

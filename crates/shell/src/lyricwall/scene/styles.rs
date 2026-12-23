@@ -714,20 +714,20 @@ impl Builder<'_, '_> {
         let (cx, cy) = (cx + self.drift.0, cy + self.drift.1);
         let white = Rgba::new(1.0, 1.0, 1.0, 1.0);
         for (k, a) in [(1.0, 0.16), (0.68, 0.24), (0.4, 0.36)] {
-            if let Some(c) = PathBuilder::from_circle(cx, cy, size * (0.8 + 2.4 * q) * k) {
-                self.shape(c, Transform::identity(), white.with_alpha(a * fade));
+            if let Some(c) = PathBuilder::from_circle(0.0, 0.0, 1.0) {
+                let r = size * (0.8 + 2.4 * q) * k;
+                self.shape(c, Transform::from_translate(cx, cy).pre_scale(r, r), white.with_alpha(a * fade));
             }
         }
-        // Eight rays shooting out.
+        // Eight rays shooting out: one, turned, which is far less to draw than all of them at once.
         let mut pb = PathBuilder::new();
-        for i in 0..8 {
-            let ang = i as f32 * PI / 4.0 + 0.3;
-            let (r0, r1) = (size * (0.5 + 1.2 * q), size * (1.0 + 3.2 * q));
-            pb.move_to(cx + r0 * ang.cos(), cy + r0 * ang.sin());
-            pb.line_to(cx + r1 * ang.cos(), cy + r1 * ang.sin());
-        }
-        if let Some(rays) = pb.finish().and_then(|p| stroke_fill(p, size * 0.05 * (1.0 - q * 0.6))) {
-            self.shape(rays, Transform::identity(), white.with_alpha(0.55 * fade));
+        pb.move_to(size * (0.5 + 1.2 * q), 0.0);
+        pb.line_to(size * (1.0 + 3.2 * q), 0.0);
+        if let Some(ray) = pb.finish().and_then(|p| stroke_fill(p, size * 0.05 * (1.0 - q * 0.6))) {
+            for i in 0..8 {
+                let ts = Transform::from_translate(cx, cy).pre_rotate((i as f32 * PI / 4.0 + 0.3).to_degrees());
+                self.shape(ray.clone(), ts, white.with_alpha(0.55 * fade));
+            }
         }
     }
 
