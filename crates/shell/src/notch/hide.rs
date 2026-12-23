@@ -65,6 +65,7 @@ impl View {
             lift: self.lift(now),
             menu: self.menu.value(now).clamp(0.0, 1.0),
             glass: self.glass.value(now).clamp(0.0, 1.0),
+            shadow: self.shadow.value(now).clamp(0.0, 1.0),
             luma: self.app.wallpapers.top_luma(&self.output, 0.04).unwrap_or(0.0),
             blur: self.effect.is_some(),
             up: self.bar_shift(now),

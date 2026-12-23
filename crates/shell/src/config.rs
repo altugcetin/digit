@@ -83,6 +83,7 @@ pub struct Config {
     pub notch_style: String,
     pub menubar: bool,
     pub menubar_app_icon: bool,
+    /// What the menu bar lies on: a soft "shadow", "glass", or nothing ("clear").
     pub menubar_look: String,
     /// What hides while the screen shows no window: "off", the menu "bar", or "all" of it with
     /// the notch.
@@ -258,7 +259,7 @@ impl Default for Config {
             notch_style: "island".into(),
             menubar: true,
             menubar_app_icon: true,
-            menubar_look: "adaptive".into(),
+            menubar_look: "shadow".into(),
             menubar_hide: "off".into(),
             menubar_spaces: "notch".into(),
             wide_height: 34.0,

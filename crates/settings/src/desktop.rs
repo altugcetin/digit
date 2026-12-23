@@ -221,7 +221,7 @@ pub(crate) fn choice(card: &gtk::Box, icon: &str, title: &str, sub: &str, key: &
     let detail = controlled(key);
     let mut options = options.to_vec();
     let current = if detail.is_some() {
-        if key == "menubar_look" { "clear" } else {
+        if key == "menubar_look" { if current == "glass" { "shadow" } else { current } } else {
             if !options.iter().any(|o| o.0 == "off") { options.push(("off", "Off")); }
             "off"
         }
@@ -1285,12 +1285,13 @@ fn menu_bar(body: &gtk::Box, t: &toml::Table) {
     let menus = toggle(&bar, "menu", "App menus", "The focused app's name and menus at the top left. The logo, workspaces, status and date always show", "menubar", prefs::get_bool(&t, "menubar", true));
     let icon = toggle(&bar, "image", "Focused app icon", "Show the icon beside the app name", "menubar_app_icon", prefs::get_bool(t, "menubar_app_icon", true));
     when_on(&menus, &icon);
-    const LOOKS: [(&str, &str); 3] = [("adaptive", "Adaptive"), ("clear", "Clear"), ("glass", "Glass")];
+    const LOOKS: [(&str, &str); 3] = [("shadow", "Shadow"), ("glass", "Glass"), ("clear", "Clear")];
     let detail = controlled("menubar_look");
-    let look = if detail.is_some() { "clear".to_string() } else { prefs::get_str(&t, "menubar_look", "adaptive") };
+    let look = prefs::get_str(&t, "menubar_look", "shadow");
+    let look = if detail.is_some() && look == "glass" { "shadow".to_string() } else { look };
     let items = LOOKS.iter().map(|(v, name)| (*name, kit::pictures::menubar_look(v).upcast())).collect();
-    let backdrop = tiles(&bar, "blur_on", "Menu bar backdrop", detail.unwrap_or("Adaptive stays clear over the wallpaper and turns to glass when windows are open"), items, LOOKS.iter().position(|l| l.0 == look).unwrap_or(0), |i| save("menubar_look", toml::Value::String(LOOKS[i].0.into())));
-    controlled_row(&backdrop, "menubar_look", "Adaptive stays clear over the wallpaper and turns to glass when windows are open");
+    let backdrop = tiles(&bar, "blur_on", "Menu bar backdrop", detail.unwrap_or("What the bar lies on: a soft shadow on the wallpaper, frosted glass, or nothing"), items, LOOKS.iter().position(|l| l.0 == look).unwrap_or(0), |i| save("menubar_look", toml::Value::String(LOOKS[i].0.into())));
+    controlled_row(&backdrop, "menubar_look", "What the bar lies on: a soft shadow on the wallpaper, frosted glass, or nothing");
     choice(&bar, "visibility_off", "Hide on an empty desktop", "With no windows on the screen, it slides away until the pointer touches the top edge. The full-width bar hides as a whole", "menubar_hide", &[("off", "Never"), ("bar", "Menu bar"), ("all", "Menu bar and notch")], &prefs::get_str(t, "menubar_hide", "off"));
     logo(&bar, t);
     slider(&bar, "height", "Bar height", "Used by the full-width bar", "wide_height", (28.0, 56.0, 1.0), prefs::get_f64(&t, "wide_height", 34.0), 34.0, 0);

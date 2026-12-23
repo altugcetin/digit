@@ -1,4 +1,4 @@
-//! The soft shade under a clear menu bar, right on the wallpaper: under the windows, and still
+//! The soft shade under the menu bar, right on the wallpaper: under the windows, and still
 //! there while the bar itself is away on an empty desktop.
 
 use crate::app::App;

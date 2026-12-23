@@ -43,6 +43,8 @@ pub struct Look {
     pub lift: f64,
     pub menu: f64,
     pub glass: f64,
+    /// How much of the shade is under it.
+    pub shadow: f64,
     pub luma: f64,
     pub blur: bool,
     /// How far up it's drawn, out of sight while the desktop is empty.
@@ -212,10 +214,10 @@ impl Look {
     }
 }
 
-/// The soft shade under a clear bar that's `header` high.
+/// The soft shade under a bar without glass that's `header` high.
 pub fn shade(s: &gtk::Snapshot, look: &Look, w: f64, header: f64) {
     let (bar, dark) = (look.menu * (1.0 - look.widen), look.dark());
-    let strength = bar * (1.0 - look.glass);
+    let strength = bar * (1.0 - look.glass) * look.shadow;
     let reach = header + 2.0 * look.lift * (1.0 - look.widen) + 14.0;
     if strength <= 0.002 {
         return;

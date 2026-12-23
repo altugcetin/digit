@@ -357,23 +357,23 @@ fn menu_items(cr: &Cr, cw: f64, from: f64, alpha: f64) {
     let _ = cr.fill();
 }
 
-/// The shade a clear bar puts over the wallpaper, from `x` for `width`.
-fn shade(cr: &Cr, x: f64, width: f64) {
+/// The shade under a bar over the wallpaper, `width` wide.
+fn shade(cr: &Cr, width: f64) {
     let g = gtk::cairo::LinearGradient::new(0.0, 0.0, 0.0, BAND + 7.0);
     g.add_color_stop_rgba(0.0, 0.0, 0.0, 0.0, 0.40);
     g.add_color_stop_rgba(1.0, 0.0, 0.0, 0.0, 0.0);
-    cr.rectangle(x, 0.0, width, BAND + 7.0);
+    cr.rectangle(0.0, 0.0, width, BAND + 7.0);
     let _ = cr.set_source(&g);
     let _ = cr.fill();
 }
 
-/// A glass bar band from `x` for `width`.
-fn glass(cr: &Cr, x: f64, width: f64) {
+/// A glass bar band, `width` wide.
+fn glass(cr: &Cr, width: f64) {
     cr.set_source_rgba(0.10, 0.10, 0.13, 0.78);
-    cr.rectangle(x, 0.0, width, BAND);
+    cr.rectangle(0.0, 0.0, width, BAND);
     let _ = cr.fill();
     cr.set_source_rgba(1.0, 1.0, 1.0, 0.16);
-    cr.rectangle(x, BAND - 0.6, width, 0.6);
+    cr.rectangle(0.0, BAND - 0.6, width, 0.6);
     let _ = cr.fill();
 }
 
@@ -450,19 +450,13 @@ pub fn shell_surface(surface: &'static str) -> gtk::DrawingArea {
     a
 }
 
-/// The menu bar's backdrop: "clear" shades the top, "glass" is a band, "adaptive" is half of
-/// each: clear over the wallpaper, glass once windows open.
+/// The menu bar's backdrop: "shadow" shades the top, "glass" is a band, "clear" is nothing.
 pub fn menubar_look(look: &'static str) -> gtk::DrawingArea {
     zoomed(ZOOM, move |cr, cw| {
         match look {
-            "glass" => {
-                glass(cr, 0.0, cw);
-            }
-            "adaptive" => {
-                shade(cr, 0.0, cw / 2.0);
-                glass(cr, cw / 2.0, cw / 2.0);
-            }
-            _ => shade(cr, 0.0, cw),
+            "glass" => glass(cr, cw),
+            "clear" => {}
+            _ => shade(cr, cw),
         }
         notch_shape(cr, cw, NOTCH_W, BAND, (0.0, 0.0, 0.0), 1.0);
         menu_items(cr, cw, 0.0, 1.0);
@@ -501,7 +495,7 @@ fn spaces_pill(cr: &Cr, x: f64, cy: f64, solid: bool) {
 /// outline), "always" there all the time, "notch" in the notch in place of the clock.
 pub fn menubar_spaces(mode: &'static str) -> gtk::DrawingArea {
     zoomed(ZOOM, move |cr, cw| {
-        shade(cr, 0.0, cw);
+        shade(cr, cw);
         let y = BAND / 2.0;
         if mode == "notch" {
             notch_shape(cr, cw, NOTCH_W, BAND + 1.0, (0.0, 0.0, 0.0), 1.0);

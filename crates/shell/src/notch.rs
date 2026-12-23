@@ -274,6 +274,8 @@ struct View {
     monitor: gdk::Monitor,
     menu: Tween,
     glass: Tween,
+    /// The shade under the menu bar.
+    shadow: Tween,
     opener: Option<Rc<dyn Fn(crate::strip::Zone, u32)>>,
     /// A notice over a fullscreen app shows here: the notch drawn again on a surface of the
     /// Overlay layer that clicks go through, mapped only while it shows. Moving the notch itself
@@ -409,6 +411,7 @@ impl Notch {
             monitor: monitor.clone(),
             menu: Tween::still(if app.menubar() { 1.0 } else { 0.0 }),
             glass: Tween::still(0.0),
+            shadow: Tween::still(if shadowed(&app.prefs.borrow().menubar_look) { 1.0 } else { 0.0 }),
             opener: None,
             above: false,
             over: None,
@@ -1068,6 +1071,16 @@ impl Notch {
 const POINT: Face = Face::Text(560);
 const REST: Face = Face::Text(450);
 
+/// Whether the menu bar with the backdrop `look` lies on a shade: "clear" has none, and "glass"
+/// only where Reduce effects leaves it out.
+fn shadowed(look: &str) -> bool {
+    match look {
+        "clear" => false,
+        "glass" => kit::effects::reduced(),
+        _ => true,
+    }
+}
+
 impl View {
     fn header(&self) -> f64 {
         self.app.header()
@@ -1459,7 +1472,7 @@ impl View {
             self.grow(false);
         }
         let wide = self.widen.value(now).max(self.menu.value(now));
-        if !self.bar_away.settled(now) || !self.widen.settled(now) || !self.menu.settled(now) || !self.glass.settled(now) || !self.float.settled(now) || wide > 0.0 && (!self.w.settled(now) || !self.r.settled(now)) {
+        if !self.bar_away.settled(now) || !self.widen.settled(now) || !self.menu.settled(now) || !self.glass.settled(now) || !self.shadow.settled(now) || !self.float.settled(now) || wide > 0.0 && (!self.w.settled(now) || !self.r.settled(now)) {
             if let Some(st) = &self.strip {
                 st.queue_draw();
             }
@@ -1469,7 +1482,11 @@ impl View {
         if self.glass.target() != glass {
             self.glass.go(glass, now, 360, motion::STANDARD);
         }
-        let tweens = [&self.w, &self.depth, &self.r, &self.fade, &self.sheet, &self.back, &self.meter, &self.art_scale, &self.fill, &self.tune, &self.hush, &self.tab_fade, &self.flip, &self.float, &self.widen, &self.menu, &self.glass, &self.over_in, &self.bar_away, &self.notch_away];
+        let shadow = if shadowed(&self.app.prefs.borrow().menubar_look) { 1.0 } else { 0.0 };
+        if self.shadow.target() != shadow {
+            self.shadow.go(shadow, now, 360, motion::STANDARD);
+        }
+        let tweens = [&self.w, &self.depth, &self.r, &self.fade, &self.sheet, &self.back, &self.meter, &self.art_scale, &self.fill, &self.tune, &self.hush, &self.tab_fade, &self.flip, &self.float, &self.widen, &self.menu, &self.glass, &self.shadow, &self.over_in, &self.bar_away, &self.notch_away];
         let moving = self.feel.busy(now) || tweens.into_iter().chain(self.glow.iter()).chain(self.dots.iter()).any(|t| !t.settled(now));
         let rolling = !motion::reduced() && self.roll.iter().flatten().any(|t| now < t + ROLL);
         let showing = self.pill.showing();
@@ -1691,14 +1708,7 @@ impl View {
     }
 
     fn glassy(&self) -> bool {
-        if kit::effects::reduced() || !self.app.menubar() || self.app.wide() {
-            return false;
-        }
-        match self.app.prefs.borrow().menubar_look.as_str() {
-            "glass" => true,
-            "clear" => false,
-            _ => self.app.spaces.borrow().iter().any(|s| s.output == self.output && s.active && s.filled),
-        }
+        !kit::effects::reduced() && self.app.menubar() && !self.app.wide() && self.app.prefs.borrow().menubar_look == "glass"
     }
 
     fn update_frost(&mut self, now: i64) {

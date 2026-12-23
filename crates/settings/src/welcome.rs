@@ -183,7 +183,7 @@ fn step(index: usize, t: &toml::Table) -> gtk::Widget {
             page.append(&styles(t));
             let card = ui::card();
             crate::desktop::toggle(&card, "menu", "App menus", "The focused app's name and menus at the top left", "menubar", prefs::get_bool(t, "menubar", true));
-            choice(&card, "blur_on", "Menu bar backdrop", "Clear over the wallpaper, frosted when windows are open", "menubar_look", &[("adaptive", "Adaptive"), ("clear", "Clear"), ("glass", "Glass")], &prefs::get_str(t, "menubar_look", "adaptive"));
+            choice(&card, "blur_on", "Menu bar backdrop", "A soft shadow on the wallpaper, frosted glass, or nothing", "menubar_look", &[("shadow", "Shadow"), ("glass", "Glass"), ("clear", "Clear")], &prefs::get_str(t, "menubar_look", "shadow"));
             choice(&card, "call", "Call activity", "A live pill with the call timer while an app uses the microphone", "notch_call", &[("voice", "Voice and video apps"), ("any", "Any app using the microphone"), ("off", "Off")], &prefs::get_str(t, "notch_call", "voice"));
             page.append(&card);
         }
