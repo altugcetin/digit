@@ -28,6 +28,7 @@ mod updates;
 mod wallpaper;
 mod welcome;
 mod wifi;
+mod network;
 #[cfg(test)]
 mod tests;
 
@@ -36,7 +37,7 @@ use std::cell::RefCell;
 
 /// Sidebar pages: id, name, icon and the group they're listed under.
 pub(crate) const PAGES: [(&str, &str, &str, &str); 23] = [
-    ("wifi", "Wi-Fi", "wifi", "Connections"),
+    ("network", "Network", "language", "Connections"),
     ("bluetooth", "Bluetooth", "bluetooth", "Connections"),
     ("appearance", "Appearance", "palette", "Personalize"),
     ("dock", "Dock", "dock_to_bottom", "Personalize"),
@@ -86,7 +87,7 @@ thread_local! {
 fn build_page(name: &str) -> gtk::Widget {
     match name {
         "accessories" => accessories::build(),
-        "wifi" => wifi::build(),
+        "network" => wifi::build(),
         "bluetooth" => bluetooth::build(),
         "updates" => updates::build(),
         "apps" => apps::build(),
@@ -124,6 +125,7 @@ pub(crate) fn show(name: &str) {
     // Pages that moved keep their old links working.
     let (name, row) = match name {
         "night" => ("displays", "night-light"),
+        "wifi" => ("network", row),
         other => (other, row),
     };
     SHELL.with(|s| {

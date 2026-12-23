@@ -22,7 +22,7 @@ thread_local! {
 fn page_words(page: &str) -> &'static str {
     match page {
         "modes" => "focus work personal gaming sleep do not disturb dnd keep awake night light power wallpaper accent profiles automation schedule wifi dock favorites",
-        "wifi" => "wireless wlan network internet hotspot password ssid",
+        "network" => "wifi wi-fi wireless wlan network internet hotspot password ssid ethernet wired cable lan dns server encrypted doh dot ip address ipv4 ipv6 router gateway vpn wireguard mac metered mtu",
         "bluetooth" => "pair pairing headphones headset mouse controller",
         "displays" => "monitor screen resolution refresh rate hz scale rotation arrange",
         "apps" => "default startup autostart browser mail",

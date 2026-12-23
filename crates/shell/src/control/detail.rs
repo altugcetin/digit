@@ -676,7 +676,7 @@ impl Control {
                     let s = self.0.borrow();
                     (s.app.clone(), s.expand)
                 };
-                crate::config::settings(match t { Some(Tile::Modes) => "modes", Some(Tile::Bluetooth) => "bluetooth", _ => "wifi" }, &app.cfg);
+                crate::config::settings(match t { Some(Tile::Modes) => "modes", Some(Tile::Bluetooth) => "bluetooth", _ => "network" }, &app.cfg);
                 self.close();
             }
         }

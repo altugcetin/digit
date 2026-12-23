@@ -56,6 +56,7 @@ pub mod tag;
 pub mod ui;
 pub mod niri;
 pub mod nm;
+pub mod nmconf;
 pub mod wm;
 pub mod winrules;
 pub mod terminal;

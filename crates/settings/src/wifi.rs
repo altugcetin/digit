@@ -1,3 +1,4 @@
+use crate::network::{self, Net};
 use crate::ui;
 use futures_util::StreamExt;
 use gtk::{glib, prelude::*};
@@ -8,6 +9,7 @@ use std::time::Duration;
 
 struct Page {
     root: glib::WeakRef<gtk::Widget>,
+    net: Rc<Net>,
     power: gtk::Box,
     current_head: gtk::Label,
     current: gtk::Box,
@@ -22,10 +24,12 @@ struct Page {
 }
 
 pub fn build() -> gtk::Widget {
-    let (scroll, body) = ui::page("Wi-Fi", "Join wireless networks and manage the ones this computer remembers.");
+    let (scroll, body) = ui::page("Network", "How this computer connects, its DNS, and the Wi-Fi networks it knows.");
+    let net = Net::new(scroll.upcast_ref(), &body);
+    body.append(&ui::heading("Wi-Fi"));
     let power = ui::card();
     body.append(&power);
-    let current_head = ui::heading("Connected");
+    let current_head = ui::heading("Connected network");
     let current = ui::card();
     body.append(&current_head);
     body.append(&current);
@@ -45,6 +49,7 @@ pub fn build() -> gtk::Widget {
     body.append(&saved);
     let page = Rc::new(Page {
         root: scroll.upcast_ref::<gtk::Widget>().downgrade(),
+        net,
         power,
         current_head,
         current,
@@ -82,6 +87,8 @@ fn refresh(page: &Rc<Page>) {
     let weak = Rc::downgrade(page);
     glib::spawn_future_local(async move {
         let Ok(conn) = kit::pk::system().await else { return };
+        let Some(net) = weak.upgrade().map(|p| p.net.clone()) else { return };
+        net.load(&conn).await;
         let wifi = nm::read(&conn).await;
         if let Some(p) = weak.upgrade() {
             render(&p, wifi);
@@ -113,15 +120,15 @@ fn watch(weak: Weak<Page>) {
 }
 
 /// What the page shows, without signal noise, so a changing strength only redraws when a bar changes.
-fn shape(w: &Wifi, joining: &Option<String>) -> String {
+fn shape(w: &Wifi, joining: &Option<String>, on_wifi: bool) -> String {
     let nets: Vec<_> = w.networks.iter().map(|n| (&n.ssid, nm::bars(n.strength), n.saved.is_some(), n.active, n.security)).collect();
     let saved: Vec<_> = w.saved.iter().map(|s| &s.path).collect();
     let cur = w.current.as_ref().map(|c| (&c.ssid, &c.address, &c.gateway, &c.dns, &c.ipv6, c.bitrate, nm::bars(c.strength)));
-    format!("{} {} {:?} {} {:?} {:?} {:?} {:?}", w.enabled, w.hardware, w.device, w.state, nets, saved, cur, joining)
+    format!("{} {} {:?} {} {:?} {:?} {:?} {:?} {}", w.enabled, w.hardware, w.device, w.state, nets, saved, cur, joining, on_wifi)
 }
 
 fn render(page: &Rc<Page>, w: Wifi) {
-    let key = shape(&w, &page.joining.borrow());
+    let key = shape(&w, &page.joining.borrow(), page.net.on_wifi());
     *page.wifi.borrow_mut() = Some(w.clone());
     if *page.shape.borrow() == key {
         return;
@@ -183,22 +190,16 @@ fn render(page: &Rc<Page>, w: Wifi) {
         page.current.append(&row);
         let facts = [
             ("Signal", format!("{}%", c.strength)),
+            ("Access point", c.bssid.clone()),
             ("IP address", c.address.clone()),
             ("Router", c.gateway.clone()),
             ("DNS", c.dns.join(", ")),
             ("IPv6", c.ipv6.clone()),
             ("Hardware address", c.mac.clone()),
-            ("Access point", c.bssid.clone()),
         ];
-        for (label, value) in facts {
-            if value.is_empty() {
-                continue;
-            }
-            let (row, end) = ui::row(None, label, "");
-            let v = ui::text(&value, "dim");
-            v.set_selectable(true);
-            end.append(&v);
-            page.current.append(&row);
+        // The rest is at the top of the page when the computer is online through it.
+        for (label, value) in facts.into_iter().take(if page.net.on_wifi() { 2 } else { 7 }).filter(|f| !f.1.is_empty()) {
+            page.current.append(&network::fact(label, &value));
         }
     }
     ui::clear(&page.networks);
@@ -248,6 +249,10 @@ fn saved_list(page: &Rc<Page>, w: &Wifi) {
         let here = w.current.as_ref().is_some_and(|c| c.ssid == s.ssid);
         let near = w.networks.iter().any(|n| n.ssid == s.ssid);
         let (row, end) = ui::row(Some("wifi_lock"), &s.id, if here { "Connected" } else if near { "In range" } else { "Not in range" });
+        let more = kit::app::control("settings", "on-hover");
+        more.set_tooltip_text(Some("Settings"));
+        page.net.opens(&more, &s.path);
+        end.append(&more);
         let b = ui::button("Forget", "danger");
         let (path, name) = (s.path.clone(), s.id.clone());
         b.connect_clicked(move |b| {

@@ -1,9 +1,9 @@
 use std::collections::HashMap;
 use zbus::zvariant::{ObjectPath, OwnedObjectPath, OwnedValue, Value};
 
-const NM: &str = "org.freedesktop.NetworkManager";
-const ROOT: &str = "/org/freedesktop/NetworkManager";
-const SETTINGS: &str = "/org/freedesktop/NetworkManager/Settings";
+pub(crate) const NM: &str = "org.freedesktop.NetworkManager";
+pub(crate) const ROOT: &str = "/org/freedesktop/NetworkManager";
+pub(crate) const SETTINGS: &str = "/org/freedesktop/NetworkManager/Settings";
 
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub enum Security {
@@ -229,7 +229,7 @@ pub async fn connection(conn: &zbus::Connection) -> Option<(Link, String)> {
     Some((if link == Link::Wifi(0) { Link::Wifi(strength) } else { link }, ssid))
 }
 
-async fn proxy(conn: &zbus::Connection, path: &str, iface: &'static str) -> Result<zbus::Proxy<'static>, String> {
+pub(crate) async fn proxy(conn: &zbus::Connection, path: &str, iface: &'static str) -> Result<zbus::Proxy<'static>, String> {
     zbus::proxy::Builder::new(conn)
         .destination(NM)
         .and_then(|b| b.path(path.to_string()))
@@ -241,7 +241,7 @@ async fn proxy(conn: &zbus::Connection, path: &str, iface: &'static str) -> Resu
         .map_err(|e| e.to_string())
 }
 
-fn tidy(e: zbus::Error) -> String {
+pub(crate) fn tidy(e: zbus::Error) -> String {
     match &e {
         zbus::Error::MethodError(_, Some(detail), _) => detail.clone(),
         _ => e.to_string(),
@@ -295,7 +295,7 @@ async fn ap(conn: &zbus::Connection, path: &str) -> Option<Ap> {
     })
 }
 
-async fn ip(conn: &zbus::Connection, dev: &zbus::Proxy<'_>, d: &mut Details) {
+pub(crate) async fn ip(conn: &zbus::Connection, dev: &zbus::Proxy<'_>, d: &mut Details) {
     if let Ok(path) = dev.get_property::<OwnedObjectPath>("Ip4Config").await {
         if path.as_str() != "/" {
             if let Ok(c) = proxy(conn, path.as_str(), "org.freedesktop.NetworkManager.IP4Config").await {

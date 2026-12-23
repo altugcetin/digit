@@ -115,7 +115,7 @@ enum Act {
 }
 
 const PAGES: [(&str, &str, &str, &str, &str); 22] = [
-    ("wifi", "Wi-Fi", "Settings", "wifi", "wifi wi-fi wireless wlan network internet hotspot password ssid"),
+    ("network", "Network and Wi-Fi", "Settings", "language", "wifi wi-fi wireless wlan network internet hotspot password ssid ethernet wired lan dns ip router vpn wireguard"),
     ("bluetooth", "Bluetooth", "Settings", "bluetooth", "bluetooth pair pairing headphones headset mouse keyboard controller adapter blueman"),
     ("displays", "Displays", "Settings", "monitor", "display displays monitor monitors screen resolution refresh rate hz scale rotation arrange"),
     ("welcome", "Welcome tour", "Set up Digit", "waving_hand", "welcome tour onboarding setup start intro getting started wizard"),
