@@ -1,5 +1,6 @@
 use crate::app::App;
 use crate::draw::{self, Face};
+use crate::morph::{Morph, Outline};
 use crate::paint::Paint;
 use crate::session::{self, Act};
 use gtk::glib::translate::{FromGlibPtrFull, ToGlibPtr};
@@ -46,12 +47,20 @@ struct Sheet {
     reveal: Rc<Cell<Option<i64>>>,
 }
 
-/// How long unlocking takes to clear the wallpaper before the screen unlocks, and then for the
-/// clock to settle onto the desktop.
-const CLEAR_MS: i64 = 240;
-const SETTLE_MS: i64 = 600;
+/// How long unlocking takes to clear the wallpaper, and the clock to settle where the desktop has
+/// it meanwhile; the screen unlocks when it's there.
+const CLEAR_MS: i64 = 320;
+const SETTLE_MS: i64 = 560;
+/// When what else the desktop's clock shows starts to come in around it as it lands, and how long
+/// that takes.
+const REST_AT_MS: i64 = 340;
+const REST_MS: i64 = 220;
 /// How long the rest of the desktop takes to fade in once unlocked.
-const FADE_MS: i64 = 460;
+const FADE_MS: i64 = 380;
+/// How long unlocking waits at most for what shows once unlocked to be drawn, and how long all of
+/// it takes at most.
+const READY_MS: i64 = 300;
+const REVEAL_MS: i64 = 1500;
 
 /// `x` eased in and out, 0 to 1.
 fn smooth(x: f64) -> f64 {
@@ -64,42 +73,95 @@ fn part(start: i64, now: i64, ms: i64) -> f64 {
     ((now - start) as f64 / (ms * 1000) as f64).clamp(0.0, 1.0)
 }
 
-/// The middles and sizes of the lock screen's date and time on a screen `w` by `h`, `fade` of
-/// the way in.
-fn lock_lines(w: f64, h: f64, fade: f64) -> ((f64, f64, f64), (f64, f64, f64)) {
+/// How much is seen of the lock screen's date and time, and of the shadow under them.
+const DATE_A: f64 = 0.9;
+const TIME_A: f64 = 0.96;
+const SHADE: (f64, f32) = (0.25, 12.0);
+
+/// The lock screen's date and time on a screen `w` by `h`, `fade` of the way in: the text, its
+/// size, its weight and its middle.
+fn lock_lines(app: &App, h: f64, fade: f64) -> [(String, f64, Face, f64); 2] {
+    let dt = glib::DateTime::now_local().ok();
+    let text = |format: &str| dt.as_ref().and_then(|d| d.format(format).ok()).map(|s| s.to_string()).unwrap_or_default();
     let top = h * 0.14 + (1.0 - fade) * 10.0;
-    ((w / 2.0, top, 22.0), (w / 2.0, top + 22.0 + (h * 0.06).clamp(42.0, 88.0), (h * 0.105).clamp(72.0, 150.0)))
+    [(text("%A, %-d %B"), 22.0, Face::Text(560), top), (text(&app.cfg.clock), (h * 0.105).clamp(72.0, 150.0), Face::Text(420), top + 22.0 + (h * 0.06).clamp(42.0, 88.0))]
 }
 
-/// The lock screen's date and time, white, their middles and sizes `date_at` and `time_at`; with
-/// a soft shadow unless `flat`. In the desktop clock's font, when it has one of its own.
-#[allow(clippy::too_many_arguments)]
-fn lines(s: &gtk::Snapshot, p: &Paint, app: &App, w: f64, (date_at, time_at): ((f64, f64, f64), (f64, f64, f64)), date_shown: f64, flat: bool) {
-    let cfg = &app.cfg;
+/// Draws them, white; with a soft shadow unless `flat`. In the desktop clock's font, when it has
+/// one of its own.
+fn lines(s: &gtk::Snapshot, p: &Paint, app: &App, (w, h): (f64, f64), fade: f64, flat: bool) {
     let font = app.prefs.borrow().font_of("clock");
-    let dt = glib::DateTime::now_local().ok();
-    let date = dt.as_ref().and_then(|d| d.format("%A, %-d %B").ok()).map(|s| s.to_string()).unwrap_or_default();
-    let time = dt.as_ref().and_then(|d| d.format(&cfg.clock).ok()).map(|s| s.to_string()).unwrap_or_default();
-    let white = Rgb::new(1.0, 1.0, 1.0);
-    if !flat { s.push_shadow(&[gtk::gsk::Shadow::new(gdk::RGBA::new(0.0, 0.0, 0.0, 0.25), 0.0, 1.0, 12.0)]); }
+    if !flat { s.push_shadow(&[gtk::gsk::Shadow::new(gdk::RGBA::new(0.0, 0.0, 0.0, SHADE.0 as f32), 0.0, 1.0, SHADE.1)]); }
     draw::in_font(&font, || {
-        draw::text(s, p, cfg, &date, date_at.2, Face::Text(560), white.alpha(0.9 * date_shown), date_at.0 - w, date_at.1, 2.0 * w, pango::Alignment::Center);
-        draw::text(s, p, cfg, &time, time_at.2, Face::Text(420), white.alpha(0.96), time_at.0 - w, time_at.1, 2.0 * w, pango::Alignment::Center);
+        for ((text, px, face, mid), a) in lock_lines(app, h, fade).iter().zip([DATE_A, TIME_A]) {
+            draw::text(s, p, &app.cfg, text, *px, *face, Rgb::new(1.0, 1.0, 1.0).alpha(a), -w / 2.0, *mid, 2.0 * w, pango::Alignment::Center);
+        }
     });
     if !flat { s.pop(); }
 }
 
-/// Unlocking a bare screen: a surface of its own above the whole desktop shows the wallpaper as
-/// the lock screen left it, cleared, with its clock (`clock`: on the main screen). It waits so
-/// until `go` holds when it may start; then the wallpaper fades for the desktop to come in from
-/// under it, the bar and the widgets as they are, and the clock settles where the desktop's
-/// sits, which shows once it's there. Made before the screen unlocks, so it's there the moment
-/// it does.
-fn settle(app: &Rc<App>, monitor: &gdk::Monitor, go: Rc<Cell<Option<i64>>>, clock: bool) {
+/// The lock screen's clock on its way onto the desktop's `spot`, or away where there's none.
+struct Way {
+    date: Morph,
+    time: Morph,
+    spot: Option<crate::desk::Spot>,
+}
+
+impl Way {
+    fn new(p: &Paint, app: &App, (w, h): (f64, f64), spot: Option<crate::desk::Spot>) -> Self {
+        let font = app.prefs.borrow().font_of("clock");
+        let [date, time] = lock_lines(app, h, 1.0).map(|(text, px, face, mid)| {
+            let mut out = Outline::default();
+            draw::in_font(&font, || out = draw::outline(p, &app.cfg, &text, px, face, (0.0, 0.0), -w / 2.0, mid, 2.0 * w, pango::Alignment::Center));
+            out
+        });
+        let (to_date, to_time) = match &spot {
+            Some(s) => (s.date.clone().unwrap_or_else(|| date.moved(0.0, -24.0)), s.time.clone()),
+            None => (date.moved(0.0, -40.0), time.moved(0.0, -40.0)),
+        };
+        Self { date: Morph::new(date, to_date), time: Morph::new(time, to_time), spot }
+    }
+
+    /// Draws it `b` of the time on its way.
+    fn draw(&self, s: &gtk::Snapshot, b: f64, flat: bool) {
+        let m = kit::motion::GENTLE.at(b);
+        let mix = |a: f64, z: f64| a + (z - a) * m;
+        let white = Rgb::new(1.0, 1.0, 1.0);
+        let ink = self.spot.as_ref().map_or(white, |s| s.ink);
+        let ink = Rgb::new(mix(1.0, ink.r), mix(1.0, ink.g), mix(1.0, ink.b));
+        // What has no place on the desktop fades on its way out.
+        let gone = 1.0 - smooth(b / 0.5);
+        let (date, time) = match &self.spot {
+            Some(s) => (if s.date.is_some() { mix(DATE_A, crate::desk::DATE_A) } else { DATE_A * gone }, mix(TIME_A, crate::desk::TIME_A)),
+            None => (DATE_A * gone, TIME_A * gone),
+        };
+        if !flat {
+            let from = gdk::RGBA::new(0.0, 0.0, 0.0, SHADE.0 as f32);
+            let to = self.spot.as_ref().map_or(Some(from), |s| s.shade).unwrap_or(gdk::RGBA::new(0.0, 0.0, 0.0, 0.0));
+            let of = |a: f32, z: f32| mix(a as f64, z as f64) as f32;
+            let shade = gdk::RGBA::new(of(from.red(), to.red()), of(from.green(), to.green()), of(from.blue(), to.blue()), of(from.alpha(), to.alpha()));
+            s.push_shadow(&[gtk::gsk::Shadow::new(shade, 0.0, 1.0, of(SHADE.1, crate::desk::SHADE_R))]);
+        }
+        for (morph, a) in [(&self.date, date), (&self.time, time)] {
+            morph.at(m).iter().for_each(|(o, seen)| o.fill(s, &ink.alpha(a * seen).rgba()));
+        }
+        if !flat { s.pop(); }
+    }
+}
+
+/// What a bare screen unlocks into: a surface of its own above the whole desktop that shows the
+/// wallpaper and the clock (`clock`: on the main screen) just as the lock screen leaves them (see
+/// [`reveal`]). It's made and drawn before the screen unlocks, so nothing changes the moment it
+/// does. Once `go` holds that it may start, the wallpaper fades for the bar and the widgets to
+/// come in from under it, and the desktop's own clock, empty since the screen was locked (see
+/// `desk::hide`), comes in under this one as this one fades, both together looking the same all
+/// along (see `desk::hold`). Returns whether it's drawn.
+fn settle(app: &Rc<App>, monitor: &gdk::Monitor, go: Rc<Cell<Option<i64>>>, clock: bool) -> Rc<Cell<bool>> {
     let output = monitor.connector().map(|c| c.to_string()).unwrap_or_default();
     let window = gtk::Window::new();
     window.init_layer_shell();
-    window.set_layer(Layer::Overlay);
+    // Under a preview, which is no lock and lies on top itself.
+    window.set_layer(if active() { Layer::Overlay } else { Layer::Top });
     window.set_namespace(Some("digit-unlock"));
     window.set_exclusive_zone(-1);
     window.set_keyboard_mode(KeyboardMode::None);
@@ -111,22 +173,25 @@ fn settle(app: &Rc<App>, monitor: &gdk::Monitor, go: Rc<Cell<Option<i64>>>, cloc
     let paint = Paint::new(-1, -1);
     paint.set_hexpand(true);
     paint.set_vexpand(true);
-    let held = clock && crate::desk::hold(&output, true);
-    let spot: Rc<RefCell<Option<Option<crate::desk::Spot>>>> = Rc::default();
+    if clock {
+        crate::desk::hold(&output, true);
+    }
+    let ready = Rc::new(Cell::new(false));
     let sharp: RefCell<Option<Option<(gdk::Texture, graphene::Rect)>>> = RefCell::new(None);
+    let spot: RefCell<Option<Option<crate::desk::Spot>>> = RefCell::new(None);
+    // The desktop has its clock back.
+    let over = Rc::new(Cell::new(false));
     {
-        let (weak, a, output, go, spot) = (paint.downgrade(), Rc::downgrade(app), output.clone(), go.clone(), spot.clone());
+        let (weak, a, output, go, over, ready) = (paint.downgrade(), Rc::downgrade(app), output.clone(), go.clone(), over.clone(), ready.clone());
         paint.on_draw(move |s| {
             let (Some(p), Some(app)) = (weak.upgrade(), a.upgrade()) else { return };
             let (w, h) = (p.width() as f64, p.height() as f64);
-            if w < 2.0 || h < 2.0 {
+            if w < 2.0 || h < 2.0 || over.get() {
                 return;
             }
             let now = p.frame_clock().map(|c| c.frame_time()).unwrap_or_else(glib::monotonic_time);
-            let (b, veil) = match go.get() {
-                Some(start) if start != i64::MAX => (part(start, now, SETTLE_MS), 1.0 - smooth(part(start, now, FADE_MS))),
-                _ => (0.0, 1.0),
-            };
+            ready.set(true);
+            let veil = 1.0 - go.get().map_or(0.0, |start| smooth(part(start, now, FADE_MS)));
             // The wallpaper the lock screen cleared into, over the desktop until it fades.
             if veil > 0.0 {
                 let full = graphene::Rect::new(0.0, 0.0, w as f32, h as f32);
@@ -142,43 +207,8 @@ fn settle(app: &Rc<App>, monitor: &gdk::Monitor, go: Rc<Cell<Option<i64>>>, cloc
             if !clock {
                 return;
             }
-            let mut slot = spot.borrow_mut();
-            let spot = slot.get_or_insert_with(|| if held { crate::desk::spot(&app, &p, &output, (w as i32, h as i32)) } else { None });
-            let (mut date_at, mut time_at) = lock_lines(w, h, 1.0);
-            let m = kit::motion::STANDARD.at(b);
-            let mut date_shown = 1.0;
-            let shown = match spot.as_ref() {
-                Some(spot) => {
-                    time_at = toward(time_at, spot.time, m);
-                    match spot.date {
-                        Some(d) => date_at = toward(date_at, d, m),
-                        None => {
-                            date_shown = 1.0 - smooth(b / 0.4);
-                            date_at.1 -= 24.0 * m;
-                        }
-                    }
-                    1.0 - smooth((b - 0.3) / 0.55)
-                }
-                // No clock on the desktop: this one rises away.
-                None => {
-                    time_at.1 -= 40.0 * m;
-                    date_at.1 -= 40.0 * m;
-                    1.0 - smooth(b / 0.55)
-                }
-            };
-            if shown > 0.0 {
-                s.push_opacity(shown);
-                lines(s, &p, &app, w, (date_at, time_at), date_shown, kit::effects::reduced());
-                s.pop();
-            }
-            // The desktop's clock, as its own surface draws it, comes in where it sits.
-            if let Some(spot) = spot.as_ref() {
-                let desk = smooth((b - 0.25) / 0.6);
-                if desk > 0.0 {
-                    s.push_opacity(desk);
-                    crate::desk::paint_at(s, &p, &app, &output, spot);
-                    s.pop();
-                }
+            if let Some(spot) = spot.borrow_mut().get_or_insert_with(|| crate::desk::spot(&app, &p, &output, (w as i32, h as i32))) {
+                crate::desk::paint_at(s, &p, &app, &output, spot, (true, crate::desk::back(&output, now)));
             }
         });
     }
@@ -189,28 +219,28 @@ fn settle(app: &Rc<App>, monitor: &gdk::Monitor, go: Rc<Cell<Option<i64>>>, cloc
         }
     });
     window.present();
-    // Until it may start, then on its way; once there, the desktop's own clock shows again and
-    // this goes a moment later, the two drawing the same meanwhile.
+    // Until it may start; it goes when the desktop is all there.
     let (w, o) = (window.clone(), output.clone());
-    let done = Rc::new(Cell::new(false));
     paint.add_tick_callback(move |p, frames| {
         p.queue_draw();
         let now = frames.frame_time();
         let start = match go.get() {
             None => return glib::ControlFlow::Continue,
+            // The first frame unlocked.
             Some(i64::MAX) => {
                 go.set(Some(now));
                 now
             }
             Some(t) => t,
         };
-        let over = if clock { part(start, now, SETTLE_MS.max(FADE_MS)) } else { part(start, now, FADE_MS) };
-        if over < 1.0 || done.replace(true) {
-            return glib::ControlFlow::Continue;
-        }
         if clock {
             crate::desk::hold(&o, false);
         }
+        if part(start, now, FADE_MS) < 1.0 || (clock && crate::desk::back(&o, now) < 1.0) {
+            return glib::ControlFlow::Continue;
+        }
+        // Empty before it goes, for no compositor to fade a clock out over the other.
+        over.set(true);
         let w = w.clone();
         glib::timeout_add_local_once(Duration::from_millis(160), move || w.destroy());
         glib::ControlFlow::Break
@@ -223,11 +253,7 @@ fn settle(app: &Rc<App>, monitor: &gdk::Monitor, go: Rc<Cell<Option<i64>>>, cloc
             w.destroy();
         }
     });
-}
-
-/// `a` on its way to `b`, `t` of the way.
-fn toward(a: (f64, f64, f64), b: (f64, f64, f64), t: f64) -> (f64, f64, f64) {
-    (a.0 + (b.0 - a.0) * t, a.1 + (b.1 - a.1) * t, a.2 + (b.2 - a.2) * t)
+    ready
 }
 
 /// Whether `monitor` is the main screen (see `kit::screens::primary`).
@@ -409,6 +435,7 @@ pub fn lock(app: &Rc<App>) -> bool {
                 st.locked = true;
             }
         });
+        crate::desk::hide();
         glib::spawn_future_local(locked_hint(true));
         None
     });
@@ -420,6 +447,7 @@ pub fn lock(app: &Rc<App>) -> bool {
                 id.remove();
             }
         }
+        crate::desk::show();
         glib::idle_add_local_once(fallback);
         None
     });
@@ -496,6 +524,7 @@ fn finish(generation: u64) {
     if let Some(id) = st.clock {
         id.remove();
     }
+    crate::desk::show();
     // Unlocked: the system's readings, paused while locked, go on at once.
     if let Some(app) = st.app.upgrade() {
         crate::sysmon::wake(&app);
@@ -515,9 +544,10 @@ fn busy(app: &App, monitor: &gdk::Monitor) -> bool {
     app.spaces.borrow().iter().any(|sp| sp.output == output && sp.active && sp.filled)
 }
 
-/// The password was right. On each screen that unlocks into its bare desktop the wallpaper
-/// clears and the password fades, then the screen unlocks, and the clock settles onto the
-/// desktop above the bar and the widgets, which show as they are (see [`settle`]). At once
+/// The password was right. On each screen that unlocks into its bare desktop the wallpaper clears
+/// and the password fades, while the clock settles where the desktop has it, all on the lock
+/// screen itself: no frame of it waits for a desktop that has yet to wake up. Then the screen
+/// unlocks into the same picture, and the rest of the desktop fades in (see [`settle`]). At once
 /// without animations, or when the main screen unlocks into windows, which would cover it.
 fn reveal(generation: u64) {
     let app = STATE.with(|s| s.borrow().as_ref().and_then(|st| st.app.upgrade()));
@@ -525,38 +555,60 @@ fn reveal(generation: u64) {
         unlock(generation);
         return;
     };
-    if main_face().is_none_or(|f| busy(&app, &f.monitor)) {
+    let Some(main) = main_face().filter(|f| !busy(&app, &f.monitor)) else {
         unlock(generation);
         return;
-    }
+    };
     let go: Rc<Cell<Option<i64>>> = Rc::default();
-    let start = glib::monotonic_time();
+    let ready = RefCell::new(Vec::new());
     each(|f| {
         // A screen with windows waits as it is.
         if busy(&app, &f.monitor) {
             return;
         }
-        settle(&app, &f.monitor, go.clone(), f.main.get());
-        f.reveal.set(Some(start));
+        ready.borrow_mut().push(settle(&app, &f.monitor, go.clone(), f.main.get()));
+        f.reveal.set(Some(i64::MAX));
         f.paint.queue_draw();
-        let (column, actions) = (f.column.clone(), f.actions.clone());
+        let (column, actions, reveal) = (f.column.clone(), f.actions.clone(), f.reveal.clone());
         f.paint.add_tick_callback(move |p, clock| {
             p.queue_draw();
-            let r = part(start, clock.frame_time(), CLEAR_MS);
-            column.set_opacity(1.0 - smooth(r));
-            actions.set_opacity(1.0 - smooth(r));
-            if r >= 1.0 { glib::ControlFlow::Break } else { glib::ControlFlow::Continue }
+            let r = smooth(reveal.get().map_or(0.0, |start| part(start, clock.frame_time(), CLEAR_MS)));
+            column.set_opacity(1.0 - r);
+            actions.set_opacity(1.0 - r);
+            glib::ControlFlow::Continue
         });
     });
-    // A frame after the clear one; the clock starts settling with the first frame unlocked.
-    glib::timeout_add_local_once(Duration::from_millis((CLEAR_MS + 30) as u64), move || {
-        go.set(Some(i64::MAX));
+    // It starts once what comes after is drawn, for making that not to take from its time.
+    let (ready, asked, begun, done) = (ready.into_inner(), glib::monotonic_time(), Cell::new(None), go.clone());
+    main.paint.add_tick_callback(move |_, clock| {
+        let now = clock.frame_time();
+        let Some(start) = begun.get() else {
+            if ready.iter().all(|r| r.get()) || now - asked > READY_MS * 1000 {
+                begun.set(Some(now));
+                each(|f| if f.reveal.get().is_some() { f.reveal.set(Some(now)) });
+            }
+            return glib::ControlFlow::Continue;
+        };
+        // The frame after the last one of it.
+        if now - start < (SETTLE_MS + 10) * 1000 {
+            return glib::ControlFlow::Continue;
+        }
+        done.set(Some(i64::MAX));
         unlock(generation);
+        glib::ControlFlow::Break
+    });
+    // Whatever becomes of its frames, the screen unlocks.
+    glib::timeout_add_local_once(Duration::from_millis(REVEAL_MS as u64), move || {
+        if go.get().is_none() {
+            go.set(Some(i64::MAX));
+            unlock(generation);
+        }
     });
 }
 
 fn unlock(generation: u64) {
     if !current(generation) { return; }
+    crate::desk::show();
     let real = STATE.with(|s| match s.borrow().as_ref().map(|st| &st.mode) {
         Some(Mode::Real(i)) => Some(i.clone()),
         _ => None,
@@ -723,6 +775,7 @@ fn build(app: &Rc<App>, monitor: &gdk::Monitor, preview: bool, generation: u64, 
         let (a, reveal, output) = (Rc::downgrade(app), reveal.clone(), output.clone());
         // The sharp wallpaper, found once unlocking starts.
         let sharp: RefCell<Option<Option<(gdk::Texture, graphene::Rect)>>> = RefCell::new(None);
+        let way: RefCell<Option<Way>> = RefCell::new(None);
         paint.on_draw(move |s| {
             let Some(p) = weak.upgrade() else { return };
             let (w, h) = (p.width() as f64, p.height() as f64);
@@ -765,10 +818,25 @@ fn build(app: &Rc<App>, monitor: &gdk::Monitor, preview: bool, generation: u64, 
             if !main.get() {
                 return;
             }
-            // Unlocking, the clock stays where it is: its own surface takes it on (see `settle`).
+            // Unlocking, the clock settles onto the desktop's, and what else that one shows comes
+            // in around it as it lands.
+            if let (Some(start), Some(app)) = (reveal.get(), a.upgrade()) {
+                let mut slot = way.borrow_mut();
+                let way = slot.get_or_insert_with(|| Way::new(&p, &app, (w, h), crate::desk::spot(&app, &p, &output, (w as i32, h as i32))));
+                let rest = smooth(part(start, now - REST_AT_MS * 1000, REST_MS));
+                if let Some(spot) = way.spot.as_ref().filter(|_| rest > 0.0) {
+                    s.push_opacity(rest);
+                    crate::desk::paint_at(s, &p, &app, &output, spot, (rest >= 1.0, 0.0));
+                    s.pop();
+                }
+                if rest < 1.0 {
+                    way.draw(s, part(start, now, SETTLE_MS), effects);
+                }
+                return;
+            }
             s.push_opacity(fade);
             if let Some(app) = a.upgrade() {
-                lines(s, &p, &app, w, lock_lines(w, h, fade), 1.0, effects);
+                lines(s, &p, &app, (w, h), fade, effects);
             }
             s.pop();
         });

@@ -308,14 +308,31 @@ pub fn text(s: &gtk::Snapshot, widget: &impl IsA<gtk::Widget>, cfg: &Config, tex
         return;
     }
     let k = zoom();
-    let l = cached(widget, cfg, text, px * k, face, (width * k).round().max(1.0) as i32, align);
-    let h = l.pixel_extents().1.height() as f64 / k;
+    let (l, x, y) = placed(widget, cfg, text, px, face, x, mid, width, align);
     s.save();
-    // Rounded where a unit is a pixel; zoomed, a unit isn't one.
-    let (x, y) = if k == 1.0 { (x.round(), (mid - h / 2.0).round()) } else { (x, mid - h / 2.0) };
     s.translate(&graphene::Point::new(x as f32, y as f32));
     put(s, &l, color, k);
     s.restore();
+}
+
+/// The layout [`text`] draws, and where its corner goes.
+#[allow(clippy::too_many_arguments)]
+fn placed(widget: &impl IsA<gtk::Widget>, cfg: &Config, text: &str, px: f64, face: Face, x: f64, mid: f64, width: f64, align: pango::Alignment) -> (pango::Layout, f64, f64) {
+    let k = zoom();
+    let l = cached(widget, cfg, text, px * k, face, (width * k).round().max(1.0) as i32, align);
+    let h = l.pixel_extents().1.height() as f64 / k;
+    // Rounded where a unit is a pixel; zoomed, a unit isn't one.
+    let (x, y) = if k == 1.0 { (x.round(), (mid - h / 2.0).round()) } else { (x, mid - h / 2.0) };
+    (l, x, y)
+}
+
+/// The outlines of what [`text`] draws, on a snapshot whose corner is at `origin` on the screen
+/// and that's scaled as [`zoomed`] has it.
+#[allow(clippy::too_many_arguments)]
+pub fn outline(widget: &impl IsA<gtk::Widget>, cfg: &Config, text: &str, px: f64, face: Face, origin: (f64, f64), x: f64, mid: f64, width: f64, align: pango::Alignment) -> crate::morph::Outline {
+    let k = zoom();
+    let (l, x, y) = placed(widget, cfg, text, px, face, x, mid, width, align);
+    crate::morph::Outline::of(&l, (origin.0 + x * k, origin.1 + y * k), 1.0)
 }
 
 #[allow(clippy::too_many_arguments)]

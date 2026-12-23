@@ -1,9 +1,10 @@
 use crate::app::App;
 use crate::draw::{self, Face};
+use crate::morph::Outline;
 use crate::paint::Paint;
 use gtk::{cairo, gdk, glib, pango, prelude::*};
 use gtk4_layer_shell::{Edge, KeyboardMode, Layer, LayerShell};
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use std::time::Duration;
 
@@ -15,6 +16,11 @@ const PAD: f64 = crate::deskcards::CARD_PAD;
 const DATE_H: f64 = 44.0;
 const TIME_H: f64 = 96.0;
 const WEATHER_H: f64 = 66.0;
+/// How much is seen of the date and of the time.
+pub const DATE_A: f64 = 0.88;
+pub const TIME_A: f64 = 0.96;
+/// How soft the shadow under them is.
+pub const SHADE_R: f32 = 14.0;
 
 /// Which of the date and the weather show under the clock.
 fn rows(app: &App) -> (bool, bool) {
@@ -102,18 +108,19 @@ impl Roll {
     }
 }
 
-/// Where the desktop clock's surface sits on its screen and what it shows there, for the lock
-/// screen to settle its own clock onto.
+/// The desktop clock on its screen, for the lock screen's to turn into.
 pub struct Spot {
     /// The surface's top left corner, in the screen's coordinates.
-    pub origin: (f64, f64),
+    origin: (f64, f64),
     /// How much larger than as designed it is drawn.
-    pub k: f64,
-    pub center: bool,
-    /// The middle of the time, as drawn, and how tall its letters are.
-    pub time: (f64, f64, f64),
-    /// The same for the date, when it shows.
-    pub date: Option<(f64, f64, f64)>,
+    k: f64,
+    center: bool,
+    /// The time as drawn there, and the date when it shows.
+    pub time: Outline,
+    pub date: Option<Outline>,
+    pub ink: kit::palette::Rgb,
+    /// The shadow under them.
+    pub shade: Option<gdk::RGBA>,
 }
 
 /// Where the clock is on the screen `output`, `screen` big, laid out by `p`; None where it's off.
@@ -132,68 +139,141 @@ pub fn spot(app: &App, p: &Paint, output: &str, screen: (i32, i32)) -> Option<Sp
         (64.0 - pad, (app.reserve() + 36) as f64 - pad)
     };
     let (date_on, _) = rows(app);
-    let cfg = &app.cfg;
-    let time = glib::DateTime::now_local().ok().and_then(|d| d.format(&cfg.clock).ok()).map(|s| s.to_string()).unwrap_or_default();
-    let date = glib::DateTime::now_local().ok().and_then(|d| d.format("%A, %-d %B").ok()).map(|s| s.to_string()).unwrap_or_default();
+    let look = crate::deskcards::look(app, output, true, app.prefs.borrow().desktop_clock_bg, "clock");
+    let dt = glib::DateTime::now_local().ok();
+    let text = |format: &str| dt.as_ref().and_then(|d| d.format(format).ok()).map(|s| s.to_string()).unwrap_or_default();
+    let align = if center { pango::Alignment::Center } else { pango::Alignment::Left };
     let font = app.prefs.borrow().font_of("clock");
-    // The middle of a line, from its left as drawn: centered in the clock's width, or at its left.
-    let mid = |text: &str, px: f64, face: Face| {
-        if center {
-            return PAD + W as f64 / 2.0;
-        }
-        let wide = std::cell::Cell::new(0.0);
-        draw::zoomed(k, || draw::in_font(&font, || wide.set(draw::width(p, cfg, text, px, face))));
-        PAD + wide.get() / 2.0
+    let line = |text: &str, px: f64, face: Face, mid: f64| {
+        let mut out = Outline::default();
+        draw::zoomed(k, || draw::in_font(&font, || out = draw::outline(p, &app.cfg, text, px, face, origin, PAD, mid, W as f64, align)));
+        out
     };
-    let at = |x: f64, y: f64, px: f64| (origin.0 + x * k, origin.1 + y * k, px * k);
-    let time_y = PAD + if date_on { DATE_H } else { 0.0 } + 48.0;
     Some(Spot {
         origin,
         k,
         center,
-        time: at(mid(&time, 96.0, Face::Text(330)), time_y, 96.0),
-        date: date_on.then(|| at(mid(&date, 21.0, Face::Text(560)), PAD + 22.0, 21.0)),
+        time: line(&text(&app.cfg.clock), 96.0, Face::Text(330), PAD + if date_on { DATE_H } else { 0.0 } + 48.0),
+        date: date_on.then(|| line(&text("%A, %-d %B"), 21.0, Face::Text(560), PAD + 22.0)),
+        ink: look.ink,
+        shade: look.shade,
     })
 }
 
 /// Draws the desktop clock as its surface on `spot`'s screen shows it, onto `s` covering that
-/// screen, laid out by `p`.
-pub fn paint_at(s: &gtk::Snapshot, p: &Paint, app: &App, output: &str, spot: &Spot) {
+/// screen, laid out by `p`; without its time and date unless `lines`, and only what's left to see
+/// of it over that surface once that one is `e` of the way back (see [`left`]).
+pub fn paint_at(s: &gtk::Snapshot, p: &Paint, app: &App, output: &str, spot: &Spot, (lines, e): (bool, f64)) {
     s.save();
     s.translate(&gtk::graphene::Point::new(spot.origin.0 as f32, spot.origin.1 as f32));
     s.scale(spot.k as f32, spot.k as f32);
     let font = app.prefs.borrow().font_of("clock");
-    draw::zoomed(spot.k, || draw::in_font(&font, || draw::rasterized(|| draw_desk(s, p, app, output, spot.center, None))));
+    draw::zoomed(spot.k, || draw::in_font(&font, || draw::rasterized(|| draw_desk(s, p, app, output, spot.center, None, (lines, e)))));
     s.restore();
 }
 
-/// Hides the clock on the screen `output` while the lock screen's settles onto its place, or
-/// shows it again; whether there is one there.
-pub fn hold(output: &str, hide: bool) -> bool {
-    let window = DESKS.with(|d| d.borrow().iter().find(|(n, _, _)| n == output).map(|(_, w, _)| w.clone()));
-    let Some(window) = window else { return false };
-    if hide {
-        window.set_visible(false);
-    } else if !window.is_visible() {
-        window.present();
+/// How much is seen of something `a` opaque so that it looks the same all along while the same
+/// thing comes in under it, `e` of the way there.
+fn left(a: f64, e: f64) -> f64 {
+    if e >= 1.0 { 0.0 } else { a * (1.0 - e) / (1.0 - a * e) }
+}
+
+/// How long a clock's surface takes to show it again under the lock screen's.
+const BACK_MS: i64 = 200;
+
+/// Whether a clock's surface shows it, or stays there empty.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Held {
+    No,
+    /// Empty behind the lock screen.
+    Locked,
+    /// Empty for the lock screen's clock to turn into it.
+    Yes,
+    /// Shown again, and not drawn since.
+    Over,
+    /// Coming in under the lock screen's, since when once it's drawn.
+    Back(Option<i64>),
+}
+
+impl Held {
+    fn empty(self) -> bool {
+        matches!(self, Held::Locked | Held::Yes)
     }
-    true
+
+    /// How far it is back at `now`, 0 to 1.
+    fn seen(self, now: i64) -> f64 {
+        match self {
+            Held::Locked | Held::Yes | Held::Back(None) => 0.0,
+            Held::Back(Some(start)) => ((now - start) as f64 / (BACK_MS * 1000) as f64).clamp(0.0, 1.0),
+            Held::No | Held::Over => 1.0,
+        }
+    }
+}
+
+/// Changes how the clocks are held; `f` gives what one becomes, None for as it is.
+fn turn(f: impl Fn(&Desk) -> Option<Held>) {
+    let changed: Vec<Paint> = DESKS.with(|d| {
+        d.borrow().iter().filter_map(|d| f(d).map(|to| { d.held.set(to); d.paint.clone() })).collect()
+    });
+    changed.iter().for_each(|p| p.queue_draw());
+}
+
+/// Empties all clocks once the screen is locked. A surface behind the lock screen may get to draw
+/// only after it unlocks: emptied then, the clock would be seen in its place before the lock
+/// screen's gets there.
+pub fn hide() {
+    AWAY.set(true);
+    turn(|d| (d.held.get() != Held::Yes).then_some(Held::Locked));
+}
+
+/// Shows the clocks again that [`hide`] emptied, but for the one that is held.
+pub fn show() {
+    AWAY.set(false);
+    turn(|d| (d.held.get() == Held::Locked).then_some(Held::Over));
+}
+
+/// Keeps the clock on the screen `output` empty while the lock screen's settles onto its place, or
+/// lets it come in again; whether there is one there.
+pub fn hold(output: &str, hide: bool) -> bool {
+    turn(|d| match (hide, d.held.get()) {
+        _ if d.output != output => None,
+        (true, _) => Some(Held::Yes),
+        // Locked again meanwhile, it stays empty behind that.
+        (false, held) => held.empty().then_some(if AWAY.get() { Held::Locked } else { Held::Back(None) }),
+    });
+    DESKS.with(|d| d.borrow().iter().any(|d| d.output == output))
+}
+
+/// How far the clock on the screen `output` is back at `now` after [`hold`], 0 to 1; 1 too when
+/// it's gone.
+pub fn back(output: &str, now: i64) -> f64 {
+    DESKS.with(|d| d.borrow().iter().find(|d| d.output == output).map_or(1.0, |d| d.held.get().seen(now)))
+}
+
+/// A screen's clock.
+struct Desk {
+    output: String,
+    window: gtk::Window,
+    paint: Paint,
+    held: Rc<Cell<Held>>,
 }
 
 thread_local! {
-    static DESKS: RefCell<Vec<(String, gtk::Window, Paint)>> = const { RefCell::new(Vec::new()) };
+    static DESKS: RefCell<Vec<Desk>> = const { RefCell::new(Vec::new()) };
     static MODE: RefCell<String> = const { RefCell::new(String::new()) };
     static TIMER: RefCell<Option<glib::SourceId>> = const { RefCell::new(None) };
+    /// The screen is locked: clocks made meanwhile start empty.
+    static AWAY: Cell<bool> = const { Cell::new(false) };
 }
 
 pub fn changed(_app: &App) {
-    DESKS.with(|d| d.borrow().iter().for_each(|(_, _, p)| p.queue_draw()));
+    DESKS.with(|d| d.borrow().iter().for_each(|d| d.paint.queue_draw()));
 }
 
 fn clear() {
     let list = DESKS.with(|d| std::mem::take(&mut *d.borrow_mut()));
-    for (_, w, _) in list {
-        w.destroy();
+    for d in list {
+        d.window.destroy();
     }
     if let Some(id) = TIMER.with(|t| t.borrow_mut().take()) {
         id.remove();
@@ -204,7 +284,7 @@ fn tick() {
     let wait = 60 - glib::DateTime::now_local().map(|d| d.second()).unwrap_or(0).clamp(0, 59) as u64;
     let id = glib::timeout_add_local_once(Duration::from_secs(wait.max(1)), || {
         TIMER.with(|t| t.borrow_mut().take());
-        DESKS.with(|d| d.borrow().iter().for_each(|(_, _, p)| p.queue_draw()));
+        DESKS.with(|d| d.borrow().iter().for_each(|d| d.paint.queue_draw()));
         if DESKS.with(|d| !d.borrow().is_empty()) {
             tick();
         }
@@ -261,15 +341,40 @@ pub fn apply(app: &Rc<App>) {
         let a = Rc::downgrade(app);
         let output = name.clone();
         let roll = Rc::new(RefCell::new(Roll::default()));
+        let held = Rc::new(Cell::new(if AWAY.get() { Held::Locked } else { Held::No }));
+        let keep = held.clone();
         paint.on_draw(move |s| {
             let (Some(p), Some(app)) = (weak.upgrade(), a.upgrade()) else { return };
+            if keep.get().empty() {
+                return;
+            }
+            // What it showed before the screen was locked is no time to roll on from.
+            if matches!(keep.get(), Held::Over | Held::Back(None)) {
+                let mut r = roll.borrow_mut();
+                (r.shown, r.from) = (String::new(), None);
+            }
+            let now = p.frame_clock().map(|c| c.frame_time()).unwrap_or_else(glib::monotonic_time);
+            if keep.get() == Held::Back(None) {
+                keep.set(Held::Back(Some(now)));
+                let keep = keep.clone();
+                p.add_tick_callback(move |p, _| {
+                    p.queue_draw();
+                    if matches!(keep.get(), Held::Back(_)) { glib::ControlFlow::Continue } else { glib::ControlFlow::Break }
+                });
+            }
+            let seen = keep.get().seen(now);
+            if seen >= 1.0 {
+                keep.set(Held::No);
+            }
+            s.push_opacity(seen);
             s.scale(k as f32, k as f32);
             let font = app.prefs.borrow().font_of("clock");
             let rolling = {
                 let mut r = roll.borrow_mut();
-                draw::zoomed(k, || draw::in_font(&font, || draw::rasterized(|| draw_desk(s, &p, &app, &output, center, Some(&mut r)))));
+                draw::zoomed(k, || draw::in_font(&font, || draw::rasterized(|| draw_desk(s, &p, &app, &output, center, Some(&mut r), (true, 0.0)))));
                 r.from.is_some() && !std::mem::replace(&mut r.ticking, true)
             };
+            s.pop();
             // Frames until the digits have rolled in.
             if rolling {
                 let roll = roll.clone();
@@ -286,21 +391,17 @@ pub fn apply(app: &Rc<App>) {
             }
         });
         window.set_child(Some(&paint));
-        // Shown again after unlocking (see `hold`), it takes no clicks either.
-        let clickless = |w: &gtk::Window| {
+        window.connect_realize(|w| {
             if let Some(surface) = w.surface() {
                 surface.set_input_region(Some(&cairo::Region::create()));
             }
-        };
-        window.connect_realize(clickless);
-        window.connect_map(move |w| clickless(w.upcast_ref()));
+        });
         window.present();
-        DESKS.with(|d| d.borrow_mut().push((name, window, paint)));
+        DESKS.with(|d| d.borrow_mut().push(Desk { output: name, window, paint, held }));
     }
     tick();
 }
 
-/// `roll`: the time's digits as they roll in, where the clock draws them.
 /// The time on its way from `from` to `to`, `e` of the way there: what both share stays, sliding
 /// to where it sits in `to`, and the digits that changed roll up out of the line and in from
 /// under it. `row`: the line's left, its top and how wide it is.
@@ -327,7 +428,9 @@ fn rolled(s: &gtk::Snapshot, p: &Paint, cfg: &crate::config::Config, (from, to):
     s.pop();
 }
 
-fn draw_desk(s: &gtk::Snapshot, p: &Paint, app: &App, output: &str, center: bool, roll: Option<&mut Roll>) {
+/// `roll`: the time's digits as they roll in, where the clock draws them. Without `lines`, the
+/// time and the date are left out. `e`: how far the same clock under it is there (see [`left`]).
+fn draw_desk(s: &gtk::Snapshot, p: &Paint, app: &App, output: &str, center: bool, roll: Option<&mut Roll>, (lines, e): (bool, f64)) {
     let cfg = &app.cfg;
     let (date_on, weather_on) = rows(app);
     let look = crate::deskcards::look(app, output, true, app.prefs.borrow().desktop_clock_bg, "clock");
@@ -354,27 +457,37 @@ fn draw_desk(s: &gtk::Snapshot, p: &Paint, app: &App, output: &str, center: bool
         let h = height(date_on, wx.is_some());
         crate::deskcards::card(s, app, (x0 - PAD, 0.0, cw + 2.0 * PAD, h + 2.0 * PAD), fill);
     }
-    if let Some(shade) = look.shade {
-        s.push_shadow(&[gtk::gsk::Shadow::new(shade, 0.0, 1.0, 14.0)]);
+    // A card covers what comes in under it.
+    let e = if look.card.is_some() { 0.0 } else { e };
+    let seen = |a: f64| left(a, e);
+    if let Some(mut shade) = look.shade {
+        // It is seen as much as what casts it, too.
+        if e > 0.0 && e < 1.0 {
+            shade.set_alpha((seen(shade.alpha() as f64) * TIME_A / seen(TIME_A)) as f32);
+        }
+        s.push_shadow(&[gtk::gsk::Shadow::new(shade, 0.0, 1.0, SHADE_R)]);
     }
     let mut y = PAD;
     if date_on {
-        draw::text(s, p, cfg, &date, 21.0, Face::Text(560), ink.alpha(0.88), PAD, y + 22.0, w, align);
+        if lines {
+            draw::text(s, p, cfg, &date, 21.0, Face::Text(560), ink.alpha(seen(DATE_A)), PAD, y + 22.0, w, align);
+        }
         y += DATE_H;
     }
     let on = app.prefs.borrow().desktop_motion;
     match roll.and_then(|r| r.step(&time, glib::monotonic_time(), on)) {
-        Some((from, e)) => rolled(s, p, cfg, (&from, &time), e, ink.alpha(0.96), (PAD, y, w), align),
-        None => draw::text(s, p, cfg, &time, 96.0, Face::Text(330), ink.alpha(0.96), PAD, y + 48.0, w, align),
+        Some((from, e)) => rolled(s, p, cfg, (&from, &time), e, ink.alpha(TIME_A), (PAD, y, w), align),
+        None if !lines => {}
+        None => draw::text(s, p, cfg, &time, 96.0, Face::Text(330), ink.alpha(seen(TIME_A)), PAD, y + 48.0, w, align),
     }
     y += TIME_H;
     if let (Some(line), Some(wx)) = (line, wx) {
         y += 10.0;
         let tw = draw::width(p, cfg, &line, 17.0, Face::Text(500)).ceil();
         let gx = PAD + if center { (w - tw - 30.0) / 2.0 } else { 2.0 };
-        draw::icon(s, p, cfg, crate::weather::glyph(wx.code, wx.day), 22.0, true, ink.alpha(0.9), gx + 11.0, y + 18.0);
-        draw::text(s, p, cfg, &line, 17.0, Face::Text(500), ink.alpha(0.88), gx + 30.0, y + 18.0, tw + 2.0, pango::Alignment::Left);
-        draw::text(s, p, cfg, &wx.place, 14.0, Face::Text(450), ink.alpha(0.66), PAD, y + 44.0, if center { w } else { w - 4.0 }, align);
+        draw::icon(s, p, cfg, crate::weather::glyph(wx.code, wx.day), 22.0, true, ink.alpha(seen(0.9)), gx + 11.0, y + 18.0);
+        draw::text(s, p, cfg, &line, 17.0, Face::Text(500), ink.alpha(seen(0.88)), gx + 30.0, y + 18.0, tw + 2.0, pango::Alignment::Left);
+        draw::text(s, p, cfg, &wx.place, 14.0, Face::Text(450), ink.alpha(seen(0.66)), PAD, y + 44.0, if center { w } else { w - 4.0 }, align);
     }
     if look.shade.is_some() {
         s.pop();
@@ -384,6 +497,25 @@ fn draw_desk(s: &gtk::Snapshot, p: &Paint, app: &App, output: &str, center: bool
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_clock_looks_the_same_while_another_comes_in_under_it() {
+        for a in [0.3, 0.66, 0.96] {
+            for e in [0.0, 0.2, 0.5, 0.9, 1.0] {
+                let both = 1.0 - (1.0 - a * e) * (1.0 - left(a, e));
+                assert!((both - a).abs() < 1e-9, "{a} {e}: {both}");
+            }
+        }
+        assert_eq!(left(1.0, 1.0), 0.0);
+    }
+
+    #[test]
+    fn a_held_clock_is_back_only_some_time_after_it_is_drawn_again() {
+        assert!(Held::Locked.empty() && Held::Yes.empty() && !Held::Back(None).empty());
+        assert_eq!([Held::Locked, Held::Yes, Held::Back(None)].map(|h| h.seen(9_000_000)), [0.0; 3]);
+        assert_eq!([0, BACK_MS * 500, BACK_MS * 1000].map(|t| Held::Back(Some(50)).seen(50 + t)), [0.0, 0.5, 1.0]);
+        assert_eq!(Held::Over.seen(0), 1.0);
+    }
 
     #[test]
     fn the_time_rolls_only_when_it_changes_and_only_with_animations_on() {

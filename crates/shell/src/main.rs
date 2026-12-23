@@ -57,6 +57,7 @@ mod media;
 mod menus;
 mod metrics;
 mod modes;
+mod morph;
 mod network;
 mod night;
 mod notch;
