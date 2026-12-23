@@ -880,7 +880,9 @@ fn widget_at(d: &Rc<RefCell<Desktop>>, x: f64, y: f64) -> Option<&'static str> {
     let battery = crate::batterywidget::card_rect(&places[1], devices, screen, app.reserve(), crate::desk::room(&app, &d.output), crate::dock::room(&d.output), app.prefs.borrow().size_of("battery"), crate::batterywidget::opened(&d.output));
     let clock = crate::desk::rect(&app, &d.output, screen);
     let all = clock.map(|r| ("clock", r)).into_iter().chain(battery.map(|r| ("battery", r))).chain(crate::deskcards::named_rects(&app, &d.output, screen));
-    all.into_iter().find(|(_, r)| x >= r.x && x <= r.x + r.w && y >= r.y && y <= r.y + r.h).map(|(name, _)| name)
+    // The others can't be seen while the words have the screen to themselves.
+    let away = crate::alone::away(&d.output);
+    all.into_iter().filter(|(name, _)| !away || *name == "lyrics").find(|(_, r)| x >= r.x && x <= r.x + r.w && y >= r.y && y <= r.y + r.h).map(|(name, _)| name)
 }
 
 /// The Now playing buttons moved, came or went: each surface leaves their place again, with its
@@ -903,7 +905,7 @@ fn leave_widget_buttons(d: &Rc<RefCell<Desktop>>) {
     let (Some(app), Some(surface)) = (d.app.upgrade(), d.window.surface()) else { return };
     let (w, h) = (d.geometry.0, d.geometry.1);
     let region = gtk::cairo::Region::create_rectangle(&gtk::cairo::RectangleInt::new(0, 0, w, h));
-    for r in crate::deskcards::media_buttons(&app, &d.output, (w, h)).into_iter().chain(crate::deskcards::system_buttons(&app, &d.output, (w, h))).chain(crate::batterywidget::buttons(&app, &d.output, (w, h))) {
+    for r in crate::deskcards::media_buttons(&app, &d.output, (w, h)).into_iter().chain(crate::deskcards::system_buttons(&app, &d.output, (w, h))).chain(crate::batterywidget::buttons(&app, &d.output, (w, h))).filter(|_| !crate::alone::away(&d.output)) {
         let _ = region.subtract_rectangle(&gtk::cairo::RectangleInt::new(r.x.floor() as i32, r.y.floor() as i32, r.w.ceil() as i32 + 1, r.h.ceil() as i32 + 1));
     }
     surface.set_input_region(Some(&region));

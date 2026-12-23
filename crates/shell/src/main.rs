@@ -1,3 +1,4 @@
+mod alone;
 mod app;
 mod appgrid;
 mod appmenu;

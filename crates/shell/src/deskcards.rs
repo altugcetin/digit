@@ -638,6 +638,7 @@ pub fn apply(app: &Rc<App>) {
             system_input(app, &paint, &live, &output, k);
         }
         menu_on_right_click(app, &paint, &output, kind.name());
+        crate::alone::join(&paint, &output);
         window.set_child(Some(&paint));
         window.connect_realize(|w| {
             if let Some(surface) = w.surface() {
@@ -797,7 +798,7 @@ fn draw(s: &gtk::Snapshot, p: &Paint, app: &App, kind: Kind, output: &str, top: 
     // rings and buttons take theirs once drawn.
     if kind != Kind::System && let Some(surface) = p.root().and_then(|r| r.surface()) {
         let region = cairo::Region::create();
-        if kind == Kind::Media && drawn && controls {
+        if kind == Kind::Media && drawn && controls && !crate::alone::away(output) {
             for (_, (x, y, w, h)) in buttons() {
                 let (x, y) = (AIR + (x - AIR) * k, AIR + (y - AIR) * k);
                 let _ = region.union_rectangle(&cairo::RectangleInt::new(x as i32, y as i32, (w * k).ceil() as i32, (h * k).ceil() as i32));
@@ -871,7 +872,7 @@ fn take_clicks(p: &Paint, output: &str, targets: &[(Spot, Rect)], k: f64) {
     let rects: Vec<Rect> = targets.iter().map(|(_, (x, y, w, h))| (AIR + (x - AIR) * k, AIR + (y - AIR) * k, w * k, h * k)).collect();
     if let Some(surface) = p.root().and_then(|r| r.surface()) {
         let region = cairo::Region::create();
-        for (x, y, w, h) in &rects {
+        for (x, y, w, h) in rects.iter().filter(|_| !crate::alone::away(output)) {
             let _ = region.union_rectangle(&cairo::RectangleInt::new(*x as i32, *y as i32, w.ceil() as i32, h.ceil() as i32));
         }
         surface.set_input_region(Some(&region));

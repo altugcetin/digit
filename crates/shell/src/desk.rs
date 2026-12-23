@@ -123,10 +123,11 @@ pub struct Spot {
     pub shade: Option<gdk::RGBA>,
 }
 
-/// Where the clock is on the screen `output`, `screen` big, laid out by `p`; None where it's off.
+/// Where the clock is on the screen `output`, `screen` big, laid out by `p`; None where it's off
+/// or away (see `alone`).
 pub fn spot(app: &App, p: &Paint, output: &str, screen: (i32, i32)) -> Option<Spot> {
     let mode = mode_on(app, output);
-    if mode == "off" || mode.is_empty() || !app.cfg.wallpaper {
+    if mode == "off" || mode.is_empty() || !app.cfg.wallpaper || crate::alone::away(output) {
         return None;
     }
     let center = mode == "center";
@@ -241,12 +242,15 @@ pub fn hold(output: &str, hide: bool) -> bool {
         // Locked again meanwhile, it stays empty behind that.
         (false, held) => held.empty().then_some(if AWAY.get() { Held::Locked } else { Held::Back(None) }),
     });
-    DESKS.with(|d| d.borrow().iter().any(|d| d.output == output))
+    !crate::alone::away(output) && DESKS.with(|d| d.borrow().iter().any(|d| d.output == output))
 }
 
 /// How far the clock on the screen `output` is back at `now` after [`hold`], 0 to 1; 1 too when
-/// it's gone.
+/// it's gone, or away and never drawn.
 pub fn back(output: &str, now: i64) -> f64 {
+    if crate::alone::away(output) {
+        return 1.0;
+    }
     DESKS.with(|d| d.borrow().iter().find(|d| d.output == output).map_or(1.0, |d| d.held.get().seen(now)))
 }
 
@@ -390,6 +394,7 @@ pub fn apply(app: &Rc<App>) {
                 });
             }
         });
+        crate::alone::join(&paint, &name);
         window.set_child(Some(&paint));
         window.connect_realize(|w| {
             if let Some(surface) = w.surface() {

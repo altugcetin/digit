@@ -223,6 +223,7 @@ pub fn apply(app: &Rc<App>) {
         let open = Rc::new(RefCell::new(Open::default()));
         input(app, &paint, &open, &output, k);
         crate::deskcards::menu_on_right_click(app, &paint, &output, "battery");
+        crate::alone::join(&paint, &output);
         let o = open.clone();
         let out = output.clone();
         paint.on_draw(move |s| {
@@ -363,7 +364,7 @@ fn take_clicks(p: &Paint, output: &str, targets: &[(Spot, Rect)], k: f64) {
     let rects: Vec<Rect> = targets.iter().map(|(_, (x, y, w, h))| (AIR + (x - AIR) * k, AIR + (y - AIR) * k, w * k, h * k)).collect();
     if let Some(surface) = p.root().and_then(|r| r.surface()) {
         let region = cairo::Region::create();
-        for (x, y, w, h) in &rects {
+        for (x, y, w, h) in rects.iter().filter(|_| !crate::alone::away(output)) {
             let _ = region.union_rectangle(&cairo::RectangleInt::new(*x as i32, *y as i32, w.ceil() as i32, h.ceil() as i32));
         }
         surface.set_input_region(Some(&region));

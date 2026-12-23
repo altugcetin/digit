@@ -151,6 +151,12 @@ pub fn apply(app: &Rc<App>) {
         places.push((m, output, place, k, side, down));
     }
     let out = !places.is_empty();
+    let (alone, moves) = {
+        let prefs = app.prefs.borrow();
+        (prefs.desktop_lyrics_alone, prefs.desktop_motion && !motion::reduced())
+    };
+    let kept: Vec<String> = places.iter().filter(|_| alone).map(|p| p.1.clone()).collect();
+    crate::alone::keep(&kept, moves);
     if SHOWN.with_borrow(|s| *s != key) || CARDS.with_borrow(Vec::len) != places.len() {
         SHOWN.set(key);
         for c in CARDS.take() {
@@ -198,14 +204,15 @@ fn build(app: &Rc<App>, m: &gdk::Monitor, output: String, place: &str, k: f64, (
     let (weak, a) = (paint.downgrade(), Rc::downgrade(app));
     paint.on_draw(move |s| {
         let (Some(p), Some(app)) = (weak.upgrade(), a.upgrade()) else { return };
-        let (font, moves, card, follows) = {
+        let (font, moves, card, follows, alone) = {
             let prefs = app.prefs.borrow();
-            (prefs.font_of("lyrics"), prefs.desktop_motion && !motion::reduced(), prefs.desktop_lyrics_bg, prefs.desktop_lyrics_beat)
+            (prefs.font_of("lyrics"), prefs.desktop_motion && !motion::reduced(), prefs.desktop_lyrics_bg, prefs.desktop_lyrics_beat, prefs.desktop_lyrics_alone)
         };
         let now = glib::monotonic_time();
         let look = crate::deskcards::look(&app, &output, top, card, "lyrics");
         let (mut l, mut stage) = (live.borrow_mut(), stage.borrow_mut());
         let at = l.step(crate::lyrics::now(now), now, moves);
+        crate::alone::follow(&output, alone && l.view.target() > 0.0, moves);
         l.next = None;
         if let (Some(at), Some(song)) = (at, &l.song) {
             let behind = look.card.unwrap_or_else(|| {
