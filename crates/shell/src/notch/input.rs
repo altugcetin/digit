@@ -77,7 +77,10 @@ impl Notch {
                 let keys: Vec<Hot> = hot.into_iter().chain(tile).collect();
                 v.feel.hover(&keys, now);
             }
-            (v.canvas.clone(), changed.then_some(hot.is_some()), inside, was)
+            if changed && hot == Some(Hot::Lights) {
+                crate::privacy::look(&v.app);
+            }
+            (v.canvas.clone(), changed.then_some(hot.is_some_and(|h| h != Hot::Lights)), inside, was)
         };
         if inside != was {
             self.hover(inside);
@@ -94,7 +97,7 @@ impl Notch {
             let now = App::now();
             match v.hot_at(x, y, now) {
                 // The bars are dragged, not pressed; what's on them is.
-                Some(Hot::Seek) | None => return,
+                Some(Hot::Seek | Hot::Lights) | None => return,
                 Some(Hot::Volume) if v.tuning && !v.tuner(now).is_some_and(|t| t.icon.contains(x, y)) => return,
                 Some(hot) => v.feel.press(hot, now),
             }

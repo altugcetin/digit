@@ -720,6 +720,10 @@ fn guard(app: &Rc<App>, streams: &[Stream]) -> Vec<u32> {
 }
 
 fn speaker(app: &App, name: &str, binary: &str) -> String {
+    // What gpu-screen-recorder, digit's own recorder too, calls its streams.
+    if name.starts_with("gsr-") {
+        return "Screen recorder".into();
+    }
     let generic = generic_name(name);
     if !binary.is_empty() && (generic || app.apps.find(binary).is_some()) {
         app.apps.display_name(binary)

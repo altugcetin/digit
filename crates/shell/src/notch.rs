@@ -90,6 +90,7 @@ enum Hot {
     PhoneSwitch,
     PhoneDismiss(usize),
     Action(usize),
+    Lights,
 }
 
 impl Hot {
@@ -104,7 +105,7 @@ impl Hot {
             Hot::Volume => 4,
             Hot::Tab(i) => if i < 2 { 5 + i } else { 11 },
             Hot::Gear => 7,
-            Hot::Day(_) | Hot::Tile(_) | Hot::Remove(_) | Hot::Device(_) | Hot::Tool(_) | Hot::Sender(_) | Hot::PhoneAction(_) | Hot::PhoneSwitch | Hot::PhoneDismiss(_) => 9,
+            Hot::Day(_) | Hot::Tile(_) | Hot::Remove(_) | Hot::Device(_) | Hot::Tool(_) | Hot::Sender(_) | Hot::PhoneAction(_) | Hot::PhoneSwitch | Hot::PhoneDismiss(_) | Hot::Lights => 9,
         }
     }
 }
@@ -1035,6 +1036,7 @@ impl Notch {
         }
         if open {
             crate::calendar::refresh(&app);
+            crate::privacy::look(&app);
             if self.0.borrow().tab == Tab::Tray {
                 crate::share::scan(&app);
             }
@@ -1144,6 +1146,9 @@ impl View {
         }
         if self.volume_zone(now).is_some_and(|z| z.contains(x, y)) {
             return Some(Hot::Volume);
+        }
+        if self.lights_rect().is_some_and(|r| r.contains(x, y)) {
+            return Some(Hot::Lights);
         }
         if self.gear_rect(now).contains(x, y) {
             return Some(Hot::Gear);
@@ -1851,6 +1856,7 @@ impl View {
             s.translate(&graphene::Point::new(0.0, self.content_lift(now) as f32));
             s.push_opacity(shown);
             self.draw_sheet(s, now);
+            self.draw_uses(s, now);
             s.pop();
             s.restore();
             s.pop();

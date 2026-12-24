@@ -6,6 +6,9 @@ use std::os::unix::ffi::OsStrExt;
 use std::rc::Rc;
 use std::time::Duration;
 
+mod users;
+pub use users::{look, uses};
+
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Light {
     Camera,
@@ -21,6 +24,14 @@ impl Light {
             Light::Mic => "mic",
             Light::Screen => "screen_share",
             Light::Record => "radio_button_checked",
+        }
+    }
+
+    pub fn color(self) -> kit::palette::Rgb {
+        match self {
+            Light::Camera => kit::palette::GREEN,
+            Light::Mic => kit::palette::Rgb::new(1.0, 0.62, 0.04),
+            Light::Screen | Light::Record => kit::palette::RED,
         }
     }
 
@@ -113,8 +124,12 @@ fn awake() -> bool {
     })
 }
 
+fn maps(pid: u32) -> bool {
+    std::fs::read(format!("/proc/{pid}/maps")).is_ok_and(|b| b.windows(10).any(|w| w == b"/dev/video"))
+}
+
 fn mapped(pids: &[u32]) -> bool {
-    pids.iter().any(|p| std::fs::read(format!("/proc/{p}/maps")).is_ok_and(|b| b.windows(10).any(|w| w == b"/dev/video")))
+    pids.iter().any(|p| maps(*p))
 }
 
 fn light(app: &Rc<App>, on: bool) {

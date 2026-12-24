@@ -116,6 +116,52 @@ impl View {
         }
     }
 
+    /// The lights of the open notch, with some room around them.
+    pub(super) fn lights_rect(&self) -> Option<Rect> {
+        let n = self.app.lights.borrow().count();
+        let edge = CX + SHEET_W / 2.0 - self.header() / 2.0;
+        let w = 12.0 * n.saturating_sub(1) as f64;
+        (n > 0).then(|| Rect { x: edge - w - 9.0, y: 0.0, w: w + 22.0, h: self.header() })
+    }
+
+    /// What uses the camera, the microphone and the screen, under the lights while they're pointed at.
+    pub(super) fn draw_uses(&self, s: &gtk::Snapshot, now: i64) {
+        const ROW: f64 = 32.0;
+        let k = self.feel.glow(Hot::Lights, now).clamp(0.0, 1.0);
+        if k < 0.01 {
+            return;
+        }
+        let uses = crate::privacy::uses(&self.app);
+        if uses.is_empty() {
+            return;
+        }
+        let pal = self.pal.get();
+        let start = pango::Alignment::Left;
+        let label = uses.iter().map(|(l, _)| self.text_width(l.label(), 13.0, REST)).fold(0.0, f64::max).ceil() + 2.0;
+        let names = uses.iter().map(|(_, who)| self.text_width(who, 13.0, POINT)).fold(0.0, f64::max).ceil() + 2.0;
+        let names = names.min(260.0);
+        let (w, h) = (10.0 + 22.0 + 10.0 + label + 16.0 + names + 14.0, uses.len() as f64 * ROW + 12.0);
+        let (x, y) = (CX + SHEET_W / 2.0 - 12.0 - w, self.header() + 2.0 - 6.0 * (1.0 - k));
+        let card = graphene::Rect::new(x as f32, y as f32, w as f32, h as f32);
+        s.push_opacity(k);
+        s.push_rounded_clip(&gsk::RoundedRect::from_rect(card, self.corner(16.0, h)));
+        s.append_color(&pal.body.alpha(1.0).rgba(), &card);
+        s.append_color(&pal.ink_main.alpha(0.12).rgba(), &card);
+        for (i, (light, who)) in uses.iter().enumerate() {
+            let mid = y + 6.0 + (i as f64 + 0.5) * ROW;
+            let color = light.color();
+            let disc = graphene::Rect::new((x + 10.0) as f32, (mid - 11.0) as f32, 22.0, 22.0);
+            s.push_rounded_clip(&gsk::RoundedRect::from_rect(disc, self.corner(11.0, 22.0)));
+            s.append_color(&color.alpha(0.2).rgba(), &disc);
+            s.pop();
+            self.icon(s, light.icon(), 14.0, true, color, x + 21.0, mid);
+            self.text(s, light.label(), 13.0, REST, pal.ink_meta, x + 42.0, mid, label, start);
+            self.text(s, who, 13.0, POINT, pal.ink_main, x + 42.0 + label + 16.0, mid, names, start);
+        }
+        s.pop();
+        s.pop();
+    }
+
     pub(super) fn vol_right(&self, now: i64) -> f64 {
         self.wings(&Head::Open, now).3 - 38.0
     }
@@ -371,11 +417,7 @@ impl View {
                 self.text(s, name, 14.0, POINT, pal.ink_main, r0, mid, right, end);
             }
             Head::Peek(Peek::Privacy { light, who }) => {
-                let color = match light {
-                    crate::privacy::Light::Camera => GREEN,
-                    crate::privacy::Light::Mic => ORANGE,
-                    crate::privacy::Light::Screen | crate::privacy::Light::Record => RED,
-                };
+                let color = light.color();
                 let tx = self.badge(s, l0, mid, 22.0, color, light.icon(), 14.0);
                 self.text(s, light.label(), 15.0, REST, pal.ink_main, tx, mid, (l0 + left - tx).max(0.0), start);
                 self.text(s, who, 15.0, POINT, color.mix(pal.ink_main, 0.55), r0, mid, right, end);
