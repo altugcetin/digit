@@ -1,5 +1,6 @@
 //! "Hide other widgets": while the Lyrics widget shows a song's words, the other desktop widgets
-//! of its screen fade away, and come back once there are none for a moment.
+//! of its screen fade away, and come back once there are none for a moment. Behind a fullscreen
+//! app they all stay as last drawn, and catch up once it's gone.
 
 use crate::paint::Paint;
 use gtk::{cairo, glib, prelude::*};
@@ -29,6 +30,8 @@ impl Screen {
 /// Another widget, on its screen.
 struct Widget {
     output: String,
+    /// A fullscreen app is over it.
+    covered: bool,
     paint: glib::WeakRef<Paint>,
 }
 
@@ -51,8 +54,26 @@ pub fn join(paint: &Paint, output: &str) {
     ease(paint, output);
     WIDGETS.with_borrow_mut(|w| {
         w.retain(|w| w.paint.upgrade().is_some());
-        w.push(Widget { output: output.to_string(), paint: paint.downgrade() });
+        w.push(Widget { output: output.to_string(), covered: false, paint: paint.downgrade() });
     });
+}
+
+/// Draws the widget `paint` again, unless a fullscreen app covers it: then once it's gone.
+pub fn redraw(paint: &Paint) {
+    if !WIDGETS.with_borrow(|w| w.iter().any(|w| w.covered && w.paint.upgrade().as_ref() == Some(paint))) {
+        paint.queue_draw();
+    }
+}
+
+/// `covered` tells the screens a fullscreen app covers now.
+pub fn cover(covered: impl Fn(&str) -> bool) {
+    let back: Vec<Paint> = WIDGETS.with_borrow_mut(|w| {
+        w.iter_mut().filter_map(|w| {
+            let was = std::mem::replace(&mut w.covered, covered(&w.output));
+            w.paint.upgrade().filter(|_| was && !w.covered)
+        }).collect()
+    });
+    back.iter().for_each(|p| p.queue_draw());
 }
 
 /// The Lyrics widget on the screen `output` shows words, or doesn't; `on` whether they fade.

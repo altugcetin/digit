@@ -124,7 +124,7 @@ thread_local! {
 
 /// A device's level changed.
 pub fn changed() {
-    WIDGETS.with(|w| w.borrow().iter().for_each(|(_, paint)| paint.queue_draw()));
+    WIDGETS.with(|w| w.borrow().iter().for_each(|(_, paint)| crate::alone::redraw(paint)));
 }
 
 /// Whether a history is open on the screen `output`.

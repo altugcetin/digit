@@ -271,7 +271,7 @@ thread_local! {
 }
 
 pub fn changed(_app: &App) {
-    DESKS.with(|d| d.borrow().iter().for_each(|d| d.paint.queue_draw()));
+    DESKS.with(|d| d.borrow().iter().for_each(|d| crate::alone::redraw(&d.paint)));
 }
 
 fn clear() {
@@ -288,7 +288,7 @@ fn tick() {
     let wait = 60 - glib::DateTime::now_local().map(|d| d.second()).unwrap_or(0).clamp(0, 59) as u64;
     let id = glib::timeout_add_local_once(Duration::from_secs(wait.max(1)), || {
         TIMER.with(|t| t.borrow_mut().take());
-        DESKS.with(|d| d.borrow().iter().for_each(|d| d.paint.queue_draw()));
+        DESKS.with(|d| d.borrow().iter().for_each(|d| crate::alone::redraw(&d.paint)));
         if DESKS.with(|d| !d.borrow().is_empty()) {
             tick();
         }

@@ -353,22 +353,22 @@ fn hover(paint: &Paint, live: &Rc<RefCell<Live>>, at: Option<usize>) {
 
 /// Redraws the widgets, after the weather or the palette changed.
 pub fn changed() {
-    CARDS.with(|c| c.borrow().iter().for_each(|c| c.paint.queue_draw()));
+    CARDS.with(|c| c.borrow().iter().for_each(|c| crate::alone::redraw(&c.paint)));
 }
 
 /// Redraws what's playing, after a track or its state changed.
 pub fn media_changed() {
-    CARDS.with(|c| c.borrow().iter().filter(|c| c.kind == Kind::Media).for_each(|c| c.paint.queue_draw()));
+    CARDS.with(|c| c.borrow().iter().filter(|c| c.kind == Kind::Media).for_each(|c| crate::alone::redraw(&c.paint)));
 }
 
 /// Redraws the System widget, after a new reading.
 pub fn system_changed() {
-    CARDS.with(|c| c.borrow().iter().filter(|c| c.kind == Kind::System).for_each(|c| c.paint.queue_draw()));
+    CARDS.with(|c| c.borrow().iter().filter(|c| c.kind == Kind::System).for_each(|c| crate::alone::redraw(&c.paint)));
 }
 
 /// Redraws the Screen Time widget, after time was counted.
 pub fn screentime_changed() {
-    CARDS.with(|c| c.borrow().iter().filter(|c| c.kind == Kind::ScreenTime).for_each(|c| c.paint.queue_draw()));
+    CARDS.with(|c| c.borrow().iter().filter(|c| c.kind == Kind::ScreenTime).for_each(|c| crate::alone::redraw(&c.paint)));
 }
 
 /// The dock started or stopped keeping room: widgets in its corners move.

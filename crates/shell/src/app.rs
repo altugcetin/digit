@@ -858,6 +858,7 @@ impl App {
         crate::dock::settle_all();
         crate::spaces::changed(self);
         crate::panel_corner::relayer(self);
+        crate::alone::cover(|output| self.covered(output));
         crate::lyricwidget::changed();
         crate::glow::changed();
         crate::snow::apply(self);
