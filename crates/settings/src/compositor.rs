@@ -118,11 +118,12 @@ pub fn build() -> gtk::Widget {
     }
     body.append(&fx);
 
-    // niri doesn't tear.
+    // niri doesn't tear, and scans out directly on its own.
     if !niri {
         body.append(&ui::heading("Games"));
         let games = ui::card();
         toggle(&games, "sports_esports", "Allow tearing", "Fullscreen games with vsync off show each frame at once, for less input lag. A tear line can show", "hypr_tearing", b("hypr_tearing", false));
+        choice(&games, "speed", "Direct scanout", "A fullscreen app's picture goes straight to the display when nothing is over it, for a little less lag. Turn it off if the screen flickers", "hypr_scanout", &[("off", "Off"), ("games", "Games only"), ("always", "On")], &s("hypr_scanout", "off"));
         body.append(&games);
     }
 

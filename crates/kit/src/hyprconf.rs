@@ -374,6 +374,9 @@ fn compositor() -> String {
     compositor_with(&crate::prefs::read(), crate::motion::reduced(), crate::effects::reduced())
 }
 
+/// The windows of games: gamescope, Steam's and what runs in Wine.
+const GAMES: &str = "^(gamescope|steam_app_.*|.*\\.exe)$";
+
 fn compositor_with(t: &toml::Table, motion: bool, reduced: bool) -> String {
     // Compositor animations off under Motion and effects stills the compositor like Reduce motion.
     let motion = motion || !crate::prefs::flag(t, "compositor_motion", true);
@@ -487,7 +490,14 @@ fn compositor_with(t: &toml::Table, motion: bool, reduced: bool) -> String {
     // A full-screen app that asks for HDR or wide color switches the display only when the user
     // allowed it in Displays (which needs a display in 10-bit color). Hyprland's own default
     // switches an 8-bit display too, then warns that wide color is on without 10-bit.
-    sections.push(format!("    render = {{ cm_auto_hdr = {} }},", i32::from(crate::prefs::flag(t, "hdr_fullscreen", false))));
+    // Direct scanout: a full-screen window's picture goes straight to the display. With 2 only
+    // that of a window known as a game, which most don't say they are: see GAMES.
+    let scanout = match text("scanout", "off").as_deref() {
+        Some("games") => 2,
+        Some("always") => 1,
+        _ => 0,
+    };
+    sections.push(format!("    render = {{ cm_auto_hdr = {}, direct_scanout = {scanout} }},", i32::from(crate::prefs::flag(t, "hdr_fullscreen", false))));
     if !input.is_empty() {
         sections.push(format!("    input = {{\n{}\n    }},", input.iter().map(|l| format!("        {l},")).collect::<Vec<_>>().join("\n")));
     }
@@ -499,6 +509,9 @@ fn compositor_with(t: &toml::Table, motion: bool, reduced: bool) -> String {
     }
     if !sections.is_empty() {
         out.push_str(&format!("hl.config({{\n{}\n}})\n", sections.join("\n")));
+    }
+    if scanout == 2 {
+        out.push_str(&format!("hl.window_rule({{ name = \"digit-games\", match = {{ class = {} }}, content = \"game\" }})\n", lua_str(GAMES)));
     }
     // Motion: how windows open and close, and which way workspaces slide.
     let enabled = !motion;
@@ -705,6 +718,15 @@ mod tests {
     }
 
     #[test]
+    fn direct_scanout_is_off_for_games_or_always() {
+        let of = |s: &str| compositor_with(&s.parse().unwrap(), false, false);
+        assert!(of("").contains("direct_scanout = 0") && !of("").contains("content ="));
+        assert!(of("hypr_scanout = 'always'").contains("direct_scanout = 1"));
+        let games = of("hypr_scanout = 'games'");
+        assert!(games.contains("direct_scanout = 2") && games.contains("content = \"game\"") && games.contains("gamescope"));
+    }
+
+    #[test]
     fn tearing_stays_off_until_it_is_allowed() {
         assert!(compositor_with(&toml::Table::new(), false, false).contains("allow_tearing = false"));
         assert!(compositor_with(&"hypr_tearing = true".parse().unwrap(), false, false).contains("allow_tearing = true"));
@@ -907,9 +929,9 @@ mod tests {
         assert!(rendered.contains("bind(\"SUPER + mouse_down\", step_workspace(1))"));
         assert!(compositor_with(&toml::Table::new(), false, false).contains("binds = { scroll_event_delay = 150 }"));
         // Full-screen HDR switching stays off until Displays turns it on.
-        assert!(compositor_with(&toml::Table::new(), false, false).contains("render = { cm_auto_hdr = 0 }"));
+        assert!(compositor_with(&toml::Table::new(), false, false).contains("render = { cm_auto_hdr = 0,"));
         let on: toml::Table = toml::from_str("hdr_fullscreen = true").unwrap();
-        assert!(compositor_with(&on, false, false).contains("render = { cm_auto_hdr = 1 }"));
+        assert!(compositor_with(&on, false, false).contains("render = { cm_auto_hdr = 1,"));
         assert!(rendered.contains("bind(\"SUPER + SHIFT + mouse_down\", per_layout({ default = hl.dsp.window.cycle_next({ next = true }), scrolling = hl.dsp.layout(\"focus r\") }))"));
         assert!(rendered.contains("bind(\"SUPER + SHIFT + mouse_up\", per_layout({ default = hl.dsp.window.cycle_next({ next = false }), scrolling = hl.dsp.layout(\"focus l\") }))"));
     }
