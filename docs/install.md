@@ -1,12 +1,12 @@
 # Installing Digit
 
-Digit runs on **Hyprland** or **niri**. There are three ways to install it:
+Digit runs on **Hyprland** or **niri**. There are four ways to install it:
 
-| | Arch Linux (AUR) | Fedora (COPR) | From source |
-| --- | --- | --- | --- |
-| Distros | Arch and Arch-based | Fedora 44+ | Arch, Fedora 44+, openSUSE Tumbleweed |
-| Goes to | `/usr` | `/usr` | `/usr/local` |
-| Updates | your AUR helper | `sudo dnf upgrade` | `git pull`, `make`, `sudo make install` |
+| | Arch Linux (AUR) | Fedora (COPR) | openSUSE (COPR) | From source |
+| --- | --- | --- | --- | --- |
+| Distros | Arch and Arch-based | Fedora 44+ | Tumbleweed | Arch, Fedora 44+, openSUSE Tumbleweed |
+| Goes to | `/usr` | `/usr` | `/usr` | `/usr/local` |
+| Updates | your AUR helper | `sudo dnf upgrade` | `sudo zypper dup` | `git pull`, `make`, `sudo make install` |
 
 Use one of them: `make install` stops when a package is installed.
 
@@ -33,6 +33,17 @@ The package is ready-built. If you have neither compositor, Hyprland comes with 
 [`lionheartp/Hyprland`](https://copr.fedorainfracloud.org/coprs/lionheartp/Hyprland/) COPR
 that the first command enables too. A compositor you already have is kept, and nothing
 is added next to it.
+
+## openSUSE Tumbleweed (COPR)
+
+```bash
+sudo zypper addrepo --refresh https://copr.fedorainfracloud.org/coprs/elrondforwin/digit-opensuse/repo/opensuse-tumbleweed/elrondforwin-digit-opensuse-opensuse-tumbleweed.repo
+sudo zypper install digit-git       # or: digit-git niri
+```
+
+This is the same package, built for Tumbleweed. Zypper asks once whether to trust the
+repository's key: answer `a` (always), as Enter rejects it and stops the install. Hyprland
+comes from openSUSE itself, when you have neither compositor.
 
 ## From source
 
@@ -108,6 +119,8 @@ overwrites them.
 **AUR:** `sudo pacman -R digit-git`
 
 **Fedora:** `sudo dnf remove digit-git`
+
+**openSUSE:** `sudo zypper remove digit-git`
 
 **From source:** run `sudo make uninstall` in your checkout, with the same `PREFIX` if you
 gave one. It leaves alone anything that belongs to a package.

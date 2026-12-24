@@ -52,6 +52,16 @@ sudo dnf install digit-git
 Hyprland comes with it when you have no compositor. For niri, run
 `sudo dnf install digit-git niri` instead.
 
+**openSUSE Tumbleweed** (COPR)
+
+```bash
+sudo zypper addrepo --refresh https://copr.fedorainfracloud.org/coprs/elrondforwin/digit-opensuse/repo/opensuse-tumbleweed/elrondforwin-digit-opensuse-opensuse-tumbleweed.repo
+sudo zypper install digit-git
+```
+
+Zypper asks once whether to trust the repository's key: answer `a` (always). Hyprland comes
+with it here too; for niri, run `sudo zypper install digit-git niri`.
+
 Then log out and pick **Hyprland with Digit** or **niri with Digit** on the login screen.
 
 ### Building from source
