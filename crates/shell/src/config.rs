@@ -155,6 +155,8 @@ pub struct Config {
     pub desktop_lyrics_beat: bool,
     /// The other widgets fade away while it shows a song's words. On unless turned off.
     pub desktop_lyrics_alone: bool,
+    /// It hides while the workspace shown has a tiled window. On unless turned off.
+    pub desktop_lyrics_tiled: bool,
     /// Light along the edges of the screen that moves with the music. Off unless asked for.
     pub desktop_glow: bool,
     /// Each widget's color (see `kit::deskwidget`): "auto", "white", "black" or "accent".
@@ -310,6 +312,7 @@ impl Default for Config {
             desktop_lyrics_online: true,
             desktop_lyrics_beat: true,
             desktop_lyrics_alone: true,
+            desktop_lyrics_tiled: true,
             desktop_glow: false,
             desktop_clock_ink: "auto".into(),
             desktop_battery_ink: "auto".into(),
@@ -430,6 +433,7 @@ pub struct Prefs {
     pub desktop_lyrics_online: bool,
     pub desktop_lyrics_beat: bool,
     pub desktop_lyrics_alone: bool,
+    pub desktop_lyrics_tiled: bool,
     pub desktop_glow: bool,
     pub desktop_clock_ink: String,
     pub desktop_battery_ink: String,
@@ -560,6 +564,7 @@ impl From<&Config> for Prefs {
             desktop_lyrics_online: c.desktop_lyrics_online,
             desktop_lyrics_beat: c.desktop_lyrics_beat,
             desktop_lyrics_alone: c.desktop_lyrics_alone,
+            desktop_lyrics_tiled: c.desktop_lyrics_tiled,
             desktop_glow: c.desktop_glow,
             desktop_clock_ink: c.desktop_clock_ink.clone(),
             desktop_battery_ink: c.desktop_battery_ink.clone(),

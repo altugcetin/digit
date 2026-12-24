@@ -853,6 +853,7 @@ impl App {
         self.changed();
         crate::dock::settle_all();
         crate::spaces::changed(self);
+        crate::lyricwidget::changed();
     }
 
     pub fn set_gadgets(&self, list: Vec<crate::devices::Gadget>) {

@@ -209,7 +209,8 @@ fn build(app: &Rc<App>, m: &gdk::Monitor, output: String, place: &str, k: f64, (
         let now = p.frame_clock().map(|c| c.frame_time()).filter(|t| *t > 0).unwrap_or_else(glib::monotonic_time);
         let look = crate::deskcards::look(&app, &output, top, false, "lyrics");
         let (mut l, mut stage) = (live.borrow_mut(), stage.borrow_mut());
-        let at = l.step(crate::lyrics::now(now), now, moves);
+        let hides = app.prefs.borrow().desktop_lyrics_tiled && crate::compositor::shows(&app.spaces.borrow(), &output, |s| s.tiled);
+        let at = l.step(crate::lyrics::now(now).filter(|_| !hides), now, moves);
         crate::alone::follow(&output, alone && l.view.target() > 0.0, moves);
         l.next = None;
         if let (Some(at), Some(song)) = (at, &l.song) {

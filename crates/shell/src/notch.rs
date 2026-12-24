@@ -1994,7 +1994,7 @@ fn with_next(mut list: Vec<crate::compositor::Space>, all: &[crate::compositor::
         while all.iter().any(|s| s.idx == idx) {
             idx += 1;
         }
-        crate::compositor::Space { id: idx, idx, output: output.to_string(), active: false, focused: false, filled: false, covered: false }
+        crate::compositor::Space { id: idx, idx, output: output.to_string(), active: false, focused: false, filled: false, covered: false, tiled: false }
     });
     list.push(next);
     list
@@ -2006,7 +2006,7 @@ mod next_space_tests {
     use crate::compositor::Space;
 
     fn space(idx: u64, output: &str, active: bool, filled: bool) -> Space {
-        Space { id: idx, idx, output: output.into(), active, focused: active, filled, covered: false }
+        Space { id: idx, idx, output: output.into(), active, focused: active, filled, covered: false, tiled: false }
     }
 
     fn shown(all: &[Space], output: &str) -> Vec<u64> {
@@ -2033,7 +2033,7 @@ mod next_space_tests {
     #[test]
     fn niris_trailing_empty_workspace_is_the_one_shown() {
         let mut all: Vec<Space> = (1..=3).map(|i| space(i, "eDP-1", i == 3, true)).collect();
-        all.push(Space { id: 42, idx: 4, output: "eDP-1".into(), active: false, focused: false, filled: false, covered: false });
+        all.push(Space { id: 42, idx: 4, output: "eDP-1".into(), active: false, focused: false, filled: false, covered: false, tiled: false });
         let list: Vec<Space> = all.iter().filter(|s| s.filled || s.active).cloned().collect();
         assert_eq!(with_next(list, &all, "eDP-1").last().map(|s| s.id), Some(42));
     }

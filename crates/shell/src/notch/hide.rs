@@ -216,7 +216,7 @@ mod tests {
     use crate::compositor::Space;
 
     fn space(output: &str, active: bool, filled: bool, covered: bool) -> Space {
-        Space { id: 1, idx: 1, output: output.into(), active, focused: active, filled, covered }
+        Space { id: 1, idx: 1, output: output.into(), active, focused: active, filled, covered, tiled: false }
     }
 
     #[test]

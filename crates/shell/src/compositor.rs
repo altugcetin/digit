@@ -23,6 +23,8 @@ pub struct Space {
     pub filled: bool,
     /// It's shown with a scratchpad's windows over it.
     pub covered: bool,
+    /// It has a tiled window.
+    pub tiled: bool,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -201,7 +203,44 @@ fn space_of(w: &Value) -> Option<Space> {
         focused: w.get("is_focused").and_then(Value::as_bool).unwrap_or(false),
         filled: w.get("active_window_id").is_some_and(|v| !v.is_null()),
         covered: false,
+        tiled: false,
     })
+}
+
+/// Whether the workspace shown on the screen `output` is one that `is` holds for.
+pub fn shows(spaces: &[Space], output: &str, is: impl Fn(&Space) -> bool) -> bool {
+    spaces.iter().any(|s| s.output == output && s.active && is(s))
+}
+
+/// Keeps `tiles`, the workspace of each tiled window by its id, with niri's events.
+fn read_tiles(event: &Value, tiles: &mut std::collections::HashMap<u64, u64>) {
+    let one = event.get("WindowOpenedOrChanged").and_then(|e| e.get("window"));
+    let all = event.get("WindowsChanged").and_then(|e| e.get("windows")).and_then(Value::as_array);
+    if let Some(all) = all.map(Vec::as_slice).or(one.map(std::slice::from_ref)) {
+        if one.is_none() {
+            tiles.clear();
+        }
+        for w in all {
+            let Some(id) = w.get("id").and_then(Value::as_u64) else { continue };
+            let floating = w.get("is_floating").and_then(Value::as_bool).unwrap_or(false);
+            match w.get("workspace_id").and_then(Value::as_u64).filter(|_| !floating) {
+                Some(space) => tiles.insert(id, space),
+                None => tiles.remove(&id),
+            };
+        }
+    } else if let Some(id) = event.get("WindowClosed").and_then(|e| e.get("id")).and_then(Value::as_u64) {
+        tiles.remove(&id);
+    }
+}
+
+/// Notes on `spaces` which have tiled windows; whether that changed any.
+fn mark_tiled(spaces: &mut [Space], tiles: &std::collections::HashMap<u64, u64>) -> bool {
+    let mut changed = false;
+    for s in spaces {
+        let tiled = tiles.values().any(|on| *on == s.id);
+        changed |= std::mem::replace(&mut s.tiled, tiled) != tiled;
+    }
+    changed
 }
 
 fn read_spaces(event: &Value, spaces: &mut Vec<Space>) -> bool {
@@ -242,6 +281,7 @@ fn events(tx: async_channel::Sender<Feed>) {
                 let mut live: std::collections::HashMap<u64, bool> = std::collections::HashMap::new();
                 let mut spaces: Vec<Space> = Vec::new();
                 let mut windows: Vec<Running> = Vec::new();
+                let mut tiles = std::collections::HashMap::new();
                 let mut tick = 0u64;
                 let mut sent = usize::MAX;
                 let mut keyboard: (Vec<String>, Option<u64>) = (Vec::new(), None);
@@ -303,10 +343,15 @@ fn events(tx: async_channel::Sender<Feed>) {
                             if read_windows(&event, &mut windows, &mut tick) && tx.send_blocking(Feed::Windows(windows.clone())).is_err() {
                                 return;
                             }
+                            read_tiles(&event, &mut tiles);
+                            if mark_tiled(&mut spaces, &tiles) && tx.send_blocking(Feed::Spaces(spaces.clone())).is_err() {
+                                return;
+                            }
                         }
                     } else if line.starts_with("{\"Workspace") {
                         if let Ok(event) = serde_json::from_str::<Value>(&line) {
-                            if read_spaces(&event, &mut spaces) && tx.send_blocking(Feed::Spaces(spaces.clone())).is_err() {
+                            let changed = read_spaces(&event, &mut spaces);
+                            if (mark_tiled(&mut spaces, &tiles) || changed) && tx.send_blocking(Feed::Spaces(spaces.clone())).is_err() {
                                 return;
                             }
                         }
@@ -326,18 +371,20 @@ fn events(tx: async_channel::Sender<Feed>) {
     }
 }
 
-fn running_list() -> Vec<Running> {
-    let mut list: Vec<Running> = kit::wm::windows().into_iter().map(|w| Running { minimized: w.minimized, id: w.id, app_id: w.app_id, focused: w.focused, stamp: w.stamp }).collect();
+fn running_list(windows: &[kit::wm::Win]) -> Vec<Running> {
+    let mut list: Vec<Running> = windows.iter().map(|w| Running { minimized: w.minimized, id: w.id, app_id: w.app_id.clone(), focused: w.focused, stamp: w.stamp }).collect();
     list.sort_by_key(|r| r.id);
     list
 }
 
-fn space_list() -> Vec<Space> {
-    kit::wm::workspaces().into_iter().map(|w| Space { id: w.id, idx: w.idx, output: w.output, active: w.active, focused: w.focused, filled: w.filled, covered: w.covered }).collect()
+fn space_list(windows: &[kit::wm::Win]) -> Vec<Space> {
+    let has = |id: u64, is: fn(&kit::wm::Win) -> bool| windows.iter().any(|w| w.space == id && is(w));
+    kit::wm::workspaces().into_iter().map(|w| Space { tiled: has(w.id, |w| !w.floating), id: w.id, idx: w.idx, output: w.output, active: w.active, focused: w.focused, filled: w.filled, covered: w.covered }).collect()
 }
 
 fn snapshot(tx: &async_channel::Sender<Feed>, last: &mut (Vec<Running>, Vec<Space>)) -> bool {
-    let (windows, spaces) = (running_list(), space_list());
+    let all = kit::wm::windows();
+    let (windows, spaces) = (running_list(&all), space_list(&all));
     if windows != last.0 {
         last.0 = windows.clone();
         if tx.send_blocking(Feed::Windows(windows)).is_err() {
@@ -523,6 +570,23 @@ pub fn watch(app: &std::rc::Rc<crate::app::App>) {
 #[cfg(test)]
 mod compositor_tests {
     use super::*;
+
+    #[test]
+    fn niri_a_workspace_is_tiled_while_a_window_on_it_is() {
+        let window = |id: u64, space: u64, floating: bool| json!({"id": id, "workspace_id": space, "is_floating": floating});
+        let (mut spaces, mut tiles) = (Vec::new(), std::collections::HashMap::new());
+        read_spaces(&json!({"WorkspacesChanged": {"workspaces": [{"id": 1, "idx": 1, "output": "A", "is_active": true}, {"id": 2, "idx": 2, "output": "A"}]}}), &mut spaces);
+        let mut on = |event: Value| {
+            read_tiles(&event, &mut tiles);
+            mark_tiled(&mut spaces, &tiles);
+            shows(&spaces, "A", |s| s.tiled)
+        };
+        assert!(!on(json!({"WindowsChanged": {"windows": [window(7, 1, true), window(8, 2, false)]}})), "it floats, or is elsewhere");
+        assert!(on(json!({"WindowOpenedOrChanged": {"window": window(7, 1, false)}})));
+        assert!(!on(json!({"WindowOpenedOrChanged": {"window": window(7, 2, false)}})));
+        assert!(on(json!({"WindowOpenedOrChanged": {"window": window(9, 1, false)}})));
+        assert!(!on(json!({"WindowClosed": {"id": 9}})));
+    }
 
     #[test]
     fn hypr_layout_ignores_menu_keymaps_and_missing_layouts() {
