@@ -43,6 +43,8 @@ pub struct Win {
     pub minimized: bool,
     pub space: u64,
     pub floating: bool,
+    /// Fullscreen, not just maximized. Only known on Hyprland.
+    pub fullscreen: bool,
     pub stamp: u64,
     pub output: String,
     pub rect: Option<(f64, f64, f64, f64)>,
@@ -186,6 +188,7 @@ pub fn windows() -> Vec<Win> {
                     minimized: false,
                     space: w.get("workspace_id").and_then(Value::as_u64).unwrap_or(0),
                     floating: w.get("is_floating").and_then(Value::as_bool).unwrap_or(false),
+                    fullscreen: false,
                     stamp: w.get("focus_timestamp").and_then(|t| Some(t.get("secs")?.as_u64()? * 1_000_000_000 + t.get("nanos")?.as_u64()?)).unwrap_or(0),
                     output: String::new(),
                     rect: None,
@@ -215,6 +218,7 @@ pub fn windows() -> Vec<Win> {
                         minimized: hypr_minimized(c),
                         space: if space > 0 { space as u64 } else { 0 },
                         floating: c.get("floating").and_then(Value::as_bool).unwrap_or(false),
+                        fullscreen: hypr_fullscreen(c),
                         stamp: (1_000_000 - history.clamp(0, 1_000_000)) as u64,
                         output: name_of(c.get("monitor").and_then(Value::as_i64).unwrap_or(-1)),
                         rect: at.zip(size).map(|(a, s)| (a.0, a.1, s.0, s.1)),
@@ -411,7 +415,11 @@ pub fn fullscreen_on(output: &str) -> bool {
 /// isn't: the workspace's own `hasfullscreen` counts it too, so the client's mode is read, where
 /// maximized is 1 and fullscreen 2.
 fn hypr_fullscreen_on(c: &Value, id: i64) -> bool {
-    c.get("workspace").and_then(|w| w.get("id")).and_then(Value::as_i64) == Some(id) && c.get("fullscreen").and_then(Value::as_i64).is_some_and(|m| m & 2 != 0)
+    c.get("workspace").and_then(|w| w.get("id")).and_then(Value::as_i64) == Some(id) && hypr_fullscreen(c)
+}
+
+fn hypr_fullscreen(c: &Value) -> bool {
+    c.get("fullscreen").and_then(Value::as_i64).is_some_and(|m| m & 2 != 0)
 }
 
 fn niri_fullscreen(output: &str) -> Option<bool> {

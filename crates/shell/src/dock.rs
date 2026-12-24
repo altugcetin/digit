@@ -489,6 +489,22 @@ pub fn lift(on: bool) {
     settle(&st);
 }
 
+fn layer_for(app: &App, mode: Mode, output: &str) -> Layer {
+    if mode == Mode::On { Layer::Top } else { crate::panel_corner::edge_layer(app, output) }
+}
+
+/// See `panel_corner::relayer`.
+pub fn relayer(app: &App) {
+    let Some(st) = current() else { return };
+    let Ok(mut s) = st.try_borrow_mut() else { return };
+    let layer = layer_for(app, s.mode, &s.output);
+    if let Some(back) = s.lifted.as_mut() {
+        *back = layer;
+    } else if s.window.layer() != layer {
+        s.window.set_layer(layer);
+    }
+}
+
 pub fn primary_changed(app: &Rc<App>) {
     PREFER.with(|p| p.borrow_mut().take());
     apply(app);
@@ -515,7 +531,7 @@ fn teardown(st: &Shared) {
 fn trigger(app: &Rc<App>, monitor: &gdk::Monitor, side: Side) -> gtk::Window {
     let w = gtk::Window::new();
     w.init_layer_shell();
-    w.set_layer(Layer::Overlay);
+    crate::panel_corner::join(app, &w, &monitor.connector().map(|c| c.to_string()).unwrap_or_default());
     w.set_namespace(Some("digit-dock-edge"));
     let edges: [Edge; 3] = match side {
         Side::Bottom => [Edge::Bottom, Edge::Left, Edge::Right],
@@ -652,7 +668,7 @@ pub fn apply(app: &Rc<App>) {
         crate::panel_corner::refresh(app);
         return;
     };
-    let layer = if mode == Mode::On { Layer::Top } else { Layer::Overlay };
+    let layer = layer_for(app, mode, &output);
     let reuse = old.filter(|st| {
         let (side, old_output, window) = {
             let s = st.borrow();

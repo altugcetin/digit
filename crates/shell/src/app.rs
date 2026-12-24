@@ -769,6 +769,9 @@ impl App {
         if primary_moved || before.desktop_widget != next.desktop_widget || before.desktop_screens != next.desktop_screens || before.desktop_raster != next.desktop_raster || before.desktop_sizes != next.desktop_sizes {
             crate::desk::apply(self);
         }
+        if before.fullscreen_edges != next.fullscreen_edges {
+            crate::panel_corner::relayer(self);
+        }
         crate::deskicons::apply(self);
         // Each widget's options (what the clock shows, levels, cards) redraw it, and the room the
         // clock takes moves what sits under it; apply only rebuilds what moved.
@@ -853,7 +856,15 @@ impl App {
         self.changed();
         crate::dock::settle_all();
         crate::spaces::changed(self);
+        crate::panel_corner::relayer(self);
         crate::lyricwidget::changed();
+        crate::glow::changed();
+    }
+
+    /// Whether a fullscreen app covers the screen `output`: the compositor may still have what's
+    /// under it drawn, so what moves there stops by itself.
+    pub fn covered(&self, output: &str) -> bool {
+        crate::compositor::shows(&self.spaces.borrow(), output, |s| s.full)
     }
 
     pub fn set_gadgets(&self, list: Vec<crate::devices::Gadget>) {

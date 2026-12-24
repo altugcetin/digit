@@ -1,11 +1,45 @@
 //! Shared placement for corner panels. Content stays upright; only the slab is mirrored.
 use crate::app::App;
 use crate::draw;
-use gtk::{gdk, graphene, gsk, prelude::*};
+use gtk::{gdk, glib, graphene, gsk, prelude::*};
 use gtk4_layer_shell::{Edge, KeyboardMode, Layer, LayerShell};
 use kit::corners::{self, Corner, Panel};
 use kit::palette::Rgb;
+use std::cell::RefCell;
 use std::rc::Rc;
+
+thread_local! {
+    /// The windows that answer at the edges of a screen, and which screen.
+    static EDGES: RefCell<Vec<(glib::WeakRef<gtk::Window>, String)>> = const { RefCell::new(Vec::new()) };
+}
+
+/// The layer for what answers at the edges of the screen `output`: over everything, but under a
+/// fullscreen app where the edges are quiet then. Anything over one, seen or not, keeps the
+/// compositor from handing its picture straight to the screen.
+pub fn edge_layer(app: &App, output: &str) -> Layer {
+    if app.covered(output) && !app.prefs.borrow().fullscreen_edges { Layer::Top } else { Layer::Overlay }
+}
+
+/// `window` answers at an edge of the screen `output`: keeps it on [`edge_layer`].
+pub fn join(app: &App, window: &gtk::Window, output: &str) {
+    window.set_layer(edge_layer(app, output));
+    EDGES.with_borrow_mut(|e| {
+        e.retain(|(w, _)| w.upgrade().is_some());
+        e.push((window.downgrade(), output.to_string()));
+    });
+}
+
+/// An app went fullscreen or no longer is, or the edges are to answer over one or not.
+pub fn relayer(app: &App) {
+    let edges: Vec<_> = EDGES.with_borrow(|e| e.iter().filter_map(|(w, o)| Some((w.upgrade()?, o.clone()))).collect());
+    for (window, output) in edges {
+        let layer = edge_layer(app, &output);
+        if window.is_layer_window() && window.layer() != layer {
+            window.set_layer(layer);
+        }
+    }
+    crate::dock::relayer(app);
+}
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Rect {
@@ -109,7 +143,7 @@ pub fn triggers(app: &Rc<App>, monitor: &gdk::Monitor) -> Vec<gtk::Window> {
         .map(|(corner, _)| {
             let window = gtk::Window::new();
             window.init_layer_shell();
-            window.set_layer(Layer::Overlay);
+            join(app, &window, &output);
             window.set_namespace(Some("digit-corner"));
             anchor(&window, corner);
             window.set_exclusive_zone(-1);

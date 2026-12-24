@@ -102,7 +102,7 @@ fn build(app: &Rc<App>, output: String) -> Paint {
     paint.on_draw(move |s| {
         let (Some(p), Some(app)) = (weak.upgrade(), a.upgrade()) else { return };
         let now = glib::monotonic_time();
-        let to = if app.media.borrow().playing && !motion::reduced() && !kit::effects::reduced() { 1.0 } else { 0.0 };
+        let to = if app.media.borrow().playing && !app.covered(&output) && !motion::reduced() && !kit::effects::reduced() { 1.0 } else { 0.0 };
         let mut v = view.get();
         if v.target() != to {
             v.go(to, now, if to > 0.0 { COME_MS } else { GO_MS }, motion::STANDARD);

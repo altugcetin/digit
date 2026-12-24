@@ -25,6 +25,8 @@ pub struct Space {
     pub covered: bool,
     /// It has a tiled window.
     pub tiled: bool,
+    /// It has a fullscreen window. Only known on Hyprland.
+    pub full: bool,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -204,6 +206,7 @@ fn space_of(w: &Value) -> Option<Space> {
         filled: w.get("active_window_id").is_some_and(|v| !v.is_null()),
         covered: false,
         tiled: false,
+        full: false,
     })
 }
 
@@ -379,7 +382,7 @@ fn running_list(windows: &[kit::wm::Win]) -> Vec<Running> {
 
 fn space_list(windows: &[kit::wm::Win]) -> Vec<Space> {
     let has = |id: u64, is: fn(&kit::wm::Win) -> bool| windows.iter().any(|w| w.space == id && is(w));
-    kit::wm::workspaces().into_iter().map(|w| Space { tiled: has(w.id, |w| !w.floating), id: w.id, idx: w.idx, output: w.output, active: w.active, focused: w.focused, filled: w.filled, covered: w.covered }).collect()
+    kit::wm::workspaces().into_iter().map(|w| Space { tiled: has(w.id, |w| !w.floating), full: has(w.id, |w| w.fullscreen), id: w.id, idx: w.idx, output: w.output, active: w.active, focused: w.focused, filled: w.filled, covered: w.covered }).collect()
 }
 
 fn snapshot(tx: &async_channel::Sender<Feed>, last: &mut (Vec<Running>, Vec<Space>)) -> bool {
@@ -481,7 +484,7 @@ fn hypr_events(tx: async_channel::Sender<Feed>) {
                             }
                         }
                     }
-                    "workspace" | "workspacev2" | "focusedmon" | "focusedmonv2" | "activewindowv2" | "openwindow" | "closewindow" | "movewindow" | "movewindowv2" | "createworkspacev2" | "destroyworkspacev2" | "moveworkspacev2" | "monitoradded" | "monitorremoved" | "changefloatingmode" | "activespecial" => {
+                    "workspace" | "workspacev2" | "focusedmon" | "focusedmonv2" | "activewindowv2" | "openwindow" | "closewindow" | "movewindow" | "movewindowv2" | "createworkspacev2" | "destroyworkspacev2" | "moveworkspacev2" | "monitoradded" | "monitorremoved" | "changefloatingmode" | "fullscreen" | "activespecial" => {
                         if !snapshot(&tx, &mut last) {
                             return;
                         }
