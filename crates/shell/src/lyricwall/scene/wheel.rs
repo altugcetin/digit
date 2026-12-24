@@ -83,7 +83,8 @@ impl Wheel {
 /// How far `w` has got to the middle at `t`, after `before`.
 fn come(w: &Word, before: Option<&Word>, t: f64, slow: f64, early: f32) -> f32 {
     let gap = before.map_or(slow, |b| w.start - b.start);
-    let long = (gap * 0.9).clamp(0.14, slow);
+    // In a slow song it doesn't jump there and wait.
+    let long = (gap * 0.9).clamp(0.14, slow.max((gap * 0.45).min(0.6)));
     ease_in_out(clamp01((t - w.start + early as f64 * long) / long))
 }
 

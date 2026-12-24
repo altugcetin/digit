@@ -12,7 +12,7 @@ use crate::lyricwall::text::{W_BLACK, W_BOLD, W_HEAVY};
 use super::presets::{Align, Enter, Exit, Layout, Letter, Preset};
 use super::{
     Builder, Deco, ENTER, Item, Pose, WordSpec, clamp01, clamp01f, ease_in_out, ease_out_back, ease_out_bounce,
-    ease_out_cubic, ease_out_elastic, ease_out_expo, ease_out_quart, held_stretch, lerp, rand01, repeat_tilt,
+    ease_out_cubic, ease_out_elastic, ease_out_expo, ease_out_quart, enter_secs, held_stretch, lerp, rand01, repeat_tilt,
     rock_angle, sing, stroke_fill, tape_path, wobble, word_key,
 };
 
@@ -35,7 +35,12 @@ impl EnterPose {
         EnterPose { dx: 0.0, dy: 0.0, rot: 0.0, scale: 1.0, sx: 1.0, sy: 1.0, skew: 0.0, alpha: 1.0, pivot_y: 0.0 };
 }
 
-/// `e` is the 0..1 progress over `ENTER`, `tau` the seconds since the word began.
+/// How long `w` takes to come in by `kind`: what slams or flickers does so however slow the song is.
+fn enter_in(kind: Enter, w: &Word) -> f64 {
+    if matches!(kind, Enter::Stamp | Enter::Flash | Enter::Neon | Enter::Glitch | Enter::Punch) { ENTER } else { enter_secs(w) }
+}
+
+/// `e` is the 0..1 progress over `enter_in`, `tau` the seconds since the word began.
 fn enter_pose(kind: Enter, e: f32, tau: f64, key: u64) -> EnterPose {
     let q = ease_out_quart(e);
     let fade = clamp01f(e * 3.0);
@@ -181,7 +186,7 @@ impl Builder<'_, '_> {
             .collect();
         let Some(last) = words.iter().rposition(|(w, _, _)| w.start <= t) else { return };
 
-        let e: Vec<f32> = words[..=last].iter().map(|(w, _, _)| clamp01((t - w.start) / ENTER)).collect();
+        let e: Vec<f32> = words[..=last].iter().map(|(w, _, _)| clamp01((t - w.start) / enter_secs(w))).collect();
         let q: Vec<f32> = e.iter().map(|x| ease_out_quart(*x)).collect();
         let mut slot = vec![0.0f32; last + 1];
         let mut acc = 0.0;
@@ -433,7 +438,7 @@ impl Builder<'_, '_> {
                 spec.outline = pr.outline;
                 spec.rot = repeat_tilt(w, t);
                 let tau = t - w.start;
-                let e = clamp01(tau / ENTER);
+                let e = clamp01(tau / enter_in(pr.enter, w));
                 if active && !line.whole {
                     spec.deco = pr.deco;
                     spec.deco_k = ease_out_cubic(clamp01(tau / 0.35));
@@ -564,7 +569,7 @@ impl Builder<'_, '_> {
         let alpha_k = super::exit_alpha(exit) * self.opacity();
         let w = &words[a];
         let tau = t - w.start;
-        let e = clamp01(tau / ENTER);
+        let e = clamp01(tau / enter_in(pr.enter, w));
         let key = word_key(w);
 
         let mut size = self.ctx.base * 2.1 * pr.size;
@@ -591,7 +596,7 @@ impl Builder<'_, '_> {
 
         // The previous word leaves.
         if a > 0 {
-            let f = clamp01(tau / 0.22);
+            let f = clamp01(tau / (0.22 * enter_in(pr.enter, w) / ENTER));
             if f < 1.0 {
                 let pw = &words[a - 1];
                 let mut ps = self.ctx.base * 2.1 * pr.size;

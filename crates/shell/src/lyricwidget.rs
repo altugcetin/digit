@@ -205,7 +205,8 @@ fn build(app: &Rc<App>, m: &gdk::Monitor, output: String, place: &str, k: f64, (
             let prefs = app.prefs.borrow();
             (prefs.font_of("lyrics"), prefs.desktop_motion && !motion::reduced(), prefs.desktop_lyrics_beat, prefs.desktop_lyrics_alone)
         };
-        let now = glib::monotonic_time();
+        // The time of the frame, not of this call within it, which is a little different each time.
+        let now = p.frame_clock().map(|c| c.frame_time()).filter(|t| *t > 0).unwrap_or_else(glib::monotonic_time);
         let look = crate::deskcards::look(&app, &output, top, false, "lyrics");
         let (mut l, mut stage) = (live.borrow_mut(), stage.borrow_mut());
         let at = l.step(crate::lyrics::now(now), now, moves);

@@ -134,6 +134,8 @@ impl Masks {
     /// where that goes.
     fn put(&mut self, s: &gtk::Snapshot, path: &Path, p: Place, by: (f32, f32), what: What, draw: impl Fn(&gdk::Texture, &graphene::Rect)) {
         let (n, k) = step(p.sx.abs().max(p.sy.abs()) / UNIT * p.scale);
+        // A glow is soft: half as large is as good, and takes a quarter of the time.
+        let k = if matches!(what, What::Along(wide) if wide >= 50) { k / 2.0 } else { k };
         let mask = self.kept.entry((path.id, n, what)).or_insert_with(|| mask(path, what, k));
         let Some(m) = mask else { return };
         (m.last, m.uses) = (self.frame, m.uses.saturating_add(1));
@@ -174,8 +176,8 @@ impl Masks {
     fn outline(&mut self, s: &gtk::Snapshot, path: &Path, p: Place, color: Rgba, width: f32) {
         let size = (p.sx * p.sy).abs().sqrt().max(1e-3);
         if color.a > 0.0 {
-            // In small steps: it's as good as the same from frame to frame.
-            let wide = ((width / size * 1000.0).round() as i32).max(1);
+            // In steps of a sixteenth, for one that changes with each frame not to be drawn anew in each.
+            let wide = (2f32.powf(((width / size * 1000.0).max(1.0).log2() * 12.0).round() / 12.0).round() as i32).max(1);
             self.put(s, path, p, (0.0, 0.0), What::Along(wide), |mask, at| tinted(s, mask, at, color));
         }
     }

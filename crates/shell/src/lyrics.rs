@@ -317,18 +317,34 @@ struct Clock {
     off: VecDeque<f64>,
     /// Readings in a row that were nowhere near.
     away: u8,
+    /// How much of the last corrections is still to be made up for, and since when.
+    owed: (f64, i64),
     /// The player has said where it is.
     known: bool,
 }
 
+/// How long a correction of the clock is spread over, in microseconds: the words speed up or slow
+/// down a little, rather than jump.
+const CATCH_UP: i64 = 1_000_000;
+
 impl Clock {
+    /// Where the words are to be: what's thought of the song, with corrections made little by little.
     fn now(&self, now: i64) -> f64 {
+        self.thought(now) - self.left(now)
+    }
+
+    /// What's left of the last corrections at `now`.
+    fn left(&self, now: i64) -> f64 {
+        self.owed.0 * (1.0 - (now - self.owed.1) as f64 / CATCH_UP as f64).clamp(0.0, 1.0)
+    }
+
+    fn thought(&self, now: i64) -> f64 {
         self.base + if self.playing { (now - self.at) as f64 / 1e6 } else { 0.0 }
     }
 
     /// The song is at `pos` now, whatever was thought before.
     fn set(&mut self, pos: f64, now: i64) {
-        (self.base, self.at, self.away) = (pos.max(0.0), now, 0);
+        (self.base, self.at, self.away, self.owed) = (pos.max(0.0), now, 0, (0.0, now));
         self.off.clear();
     }
 
@@ -359,7 +375,7 @@ impl Clock {
             return;
         }
         // It moved on at some point since it was last asked.
-        let off = pos + if self.steps { ASK_MS as f64 / 2000.0 } else { 0.0 } - self.now(now);
+        let off = pos + if self.steps { ASK_MS as f64 / 2000.0 } else { 0.0 } - self.thought(now);
         if off.abs() > 1.5 {
             // One such reading can still be about the song before.
             self.away += 1;
@@ -385,6 +401,9 @@ impl Clock {
         // Small steps, too small to see; the first readings are taken as they are.
         let step = if self.off.len() <= 2 { middle } else { middle.clamp(-0.06, 0.06) };
         self.base += step;
+        if self.off.len() > 2 {
+            self.owed = (self.left(now) + step, now);
+        }
         self.off.iter_mut().for_each(|o| *o -= step);
     }
 }
@@ -648,5 +667,26 @@ mod tests {
         c.read(0.0, 91_400_000);
         c.read(0.0, 91_600_000);
         assert!(c.now(91_600_000) > 120.0);
+    }
+
+    #[test]
+    fn the_words_dont_jump_when_the_clock_is_put_right() {
+        let mut c = Clock { playing: true, base: 10.0, known: true, ..Clock::default() };
+        let (mut last, mut most) = (c.now(0), 0.0f64);
+        for i in 1..2000i64 {
+            let now = i * 6_000;
+            // It's 0.3 s behind the player, whose answers are a little uneven.
+            if i % 33 == 0 {
+                c.read(10.3 + now as f64 / 1e6 + (i as f64).sin() * 0.03, now);
+            }
+            let at = c.now(now);
+            assert!(at > last, "it never goes back");
+            if i > 100 {
+                most = most.max((at - last - 0.006).abs());
+            }
+            last = at;
+        }
+        assert!(most < 0.003, "{most}");
+        assert!((last - 10.3 - 1999.0 * 0.006).abs() < 0.05, "{last}");
     }
 }

@@ -128,6 +128,8 @@ pub fn seed(track: &crate::lyricwall::player::TrackInfo) -> u64 {
 const LINE_FADE: f64 = 0.38;
 /// Seconds a word takes to slide into place.
 const ENTER: f64 = 0.26;
+/// The longest it takes, in slow songs.
+const ENTER_SLOW: f64 = 0.6;
 /// How much earlier than sung words start to animate in.
 pub const LEAD: f64 = 0.12;
 /// Lines further apart than this do not continue each other's column.
@@ -402,6 +404,12 @@ pub(crate) fn wobble(t: f64, k: f32) -> f32 {
 }
 fn word_key(w: &Word) -> u64 {
     (w.start * 1000.0) as u64
+}
+
+/// Seconds `w` takes to slide into place: longer when it's sung slowly, for the words of a slow
+/// song to glide rather than to jump and wait.
+pub(crate) fn enter_secs(w: &Word) -> f64 {
+    ((w.end - w.start) * 0.5).clamp(ENTER, ENTER_SLOW)
 }
 
 /// Horizontal stretch for held notes: a long "dooooğru" widens as it is sung.
