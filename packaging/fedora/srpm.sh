@@ -1,5 +1,6 @@
 #!/bin/sh
 # Makes Digit's source RPM from a commit: packaging/fedora/srpm.sh [output folder] [commit]
+# It is digit-git, versioned by the commit; with RELEASE=1 it is digit, at the spec's version.
 # Needs git, make, cargo, zstd, curl and rpm-build, and the network for the crates and fonts.
 set -eu
 
@@ -12,8 +13,13 @@ work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 
 mkdir "$work/sources"
-git -C "$root" show "$ref:packaging/fedora/digit.spec" >"$work/digit.spec"
+# By date, not by commit count: COPR clones only the last 500 commits.
+if [ -z "${RELEASE:-}" ]; then
+    TZ=UTC git -C "$root" log -1 --date=format-local:%Y%m%d%H%M%S --abbrev=7 --format='%%global snapshot %cd.git%h' "$ref" >"$work/digit.spec"
+fi
+git -C "$root" show "$ref:packaging/fedora/digit.spec" >>"$work/digit.spec"
 version=$(rpmspec -q --srpm --qf '%{VERSION}' "$work/digit.spec")
+version=${version%%^*}
 git -C "$root" archive --prefix="digit-$version/" -o "$work/sources/digit-$version.tar.gz" "$ref"
 tar -xf "$work/sources/digit-$version.tar.gz" -C "$work"
 (cd "$work/digit-$version" && cargo vendor --locked --versioned-dirs vendor >/dev/null)

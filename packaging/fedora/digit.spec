@@ -4,17 +4,20 @@
 # Cargo's own number for a release build, so more than one core works on digit.
 %global rustflags_codegen_units 16
 
-Name:           digit
-Version:        0.1.0
+# srpm.sh puts "snapshot" above this for digit-git, a build of any commit: its date and hash.
+%global base 0.1.0
+
+Name:           digit%{?snapshot:-git}
+Version:        %{base}%{?snapshot:^%{snapshot}}
 Release:        1%{?dist}
 Summary:        A calm GTK4 desktop for Hyprland and niri
 
 # Digit is MIT. The rest: the crates built into it, niri's icon (GPL) and the fonts (OFL, Apache).
 License:        MIT AND Apache-2.0 AND Apache-2.0 WITH LLVM-exception AND ISC AND Unicode-3.0 AND (Apache-2.0 OR MIT) AND (Unlicense OR MIT) AND (Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT) AND (BSD-2-Clause OR Apache-2.0 OR MIT) AND GPL-3.0-or-later AND OFL-1.1
 URL:            https://github.com/altugcetin/digit
-Source0:        %{name}-%{version}.tar.gz
+Source0:        digit-%{base}.tar.gz
 # The crates in Cargo.lock, so the build needs no network.
-Source1:        %{name}-%{version}-vendor.tar.zst
+Source1:        digit-%{base}-vendor.tar.zst
 # Fedora has no Readex Pro or Material Symbols, and its Rubik is from 2020.
 Source10:       ReadexPro.ttf
 Source11:       OFL-ReadexPro.txt
@@ -36,6 +39,14 @@ BuildRequires:  desktop-file-utils
 BuildRequires:  pkgconfig(gtk4) >= 4.18
 BuildRequires:  pkgconfig(gtk4-layer-shell-0) >= 1.2
 BuildRequires:  pkgconfig(wayland-client)
+
+# One of the two at a time; `dnf swap digit-git digit` changes over.
+%if 0%{?snapshot:1}
+Provides:       digit = %{version}-%{release}
+Conflicts:      digit
+%else
+Conflicts:      digit-git
+%endif
 
 Requires:       hicolor-icon-theme
 Requires:       pam-libs%{?_isa}
@@ -97,7 +108,7 @@ Settings, Files, Store and Screenshot apps. It adds "Hyprland with Digit" and
 alone.
 
 %prep
-%autosetup -a 1
+%autosetup -n digit-%{base} -a 1
 mkdir -p .cargo
 cat > .cargo/config.toml <<'EOF'
 [source.crates-io]
