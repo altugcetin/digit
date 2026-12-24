@@ -159,6 +159,9 @@ pub struct Config {
     pub desktop_lyrics_tiled: bool,
     /// Light along the edges of the screen that moves with the music. Off unless asked for.
     pub desktop_glow: bool,
+    /// Snow that falls over the wallpaper, or only while it snows outside. Off unless asked for.
+    pub desktop_snow: bool,
+    pub desktop_snow_weather: bool,
     /// Each widget's color (see `kit::deskwidget`): "auto", "white", "black" or "accent".
     pub desktop_clock_ink: String,
     pub desktop_battery_ink: String,
@@ -314,6 +317,8 @@ impl Default for Config {
             desktop_lyrics_alone: true,
             desktop_lyrics_tiled: true,
             desktop_glow: false,
+            desktop_snow: false,
+            desktop_snow_weather: false,
             desktop_clock_ink: "auto".into(),
             desktop_battery_ink: "auto".into(),
             desktop_media_ink: "auto".into(),
@@ -435,6 +440,8 @@ pub struct Prefs {
     pub desktop_lyrics_alone: bool,
     pub desktop_lyrics_tiled: bool,
     pub desktop_glow: bool,
+    pub desktop_snow: bool,
+    pub desktop_snow_weather: bool,
     pub desktop_clock_ink: String,
     pub desktop_battery_ink: String,
     pub desktop_media_ink: String,
@@ -566,6 +573,8 @@ impl From<&Config> for Prefs {
             desktop_lyrics_alone: c.desktop_lyrics_alone,
             desktop_lyrics_tiled: c.desktop_lyrics_tiled,
             desktop_glow: c.desktop_glow,
+            desktop_snow: c.desktop_snow,
+            desktop_snow_weather: c.desktop_snow_weather,
             desktop_clock_ink: c.desktop_clock_ink.clone(),
             desktop_battery_ink: c.desktop_battery_ink.clone(),
             desktop_media_ink: c.desktop_media_ink.clone(),

@@ -780,6 +780,7 @@ impl App {
         crate::deskcards::apply(self);
         crate::lyricwidget::apply(self);
         crate::glow::apply(self);
+        crate::snow::apply(self);
         crate::shade::changed();
         if before.screen_corners != next.screen_corners {
             crate::corners::apply(self);
@@ -859,6 +860,7 @@ impl App {
         crate::panel_corner::relayer(self);
         crate::lyricwidget::changed();
         crate::glow::changed();
+        crate::snow::apply(self);
     }
 
     /// Whether a fullscreen app covers the screen `output`: the compositor may still have what's
@@ -910,6 +912,7 @@ impl App {
         crate::desk::changed(self);
         crate::batterywidget::changed();
         crate::lock::appearance_changed();
+        crate::snow::changed();
         let wants = self.media.borrow().wings(Self::now()) || self.call.borrow().is_some();
         spectrum::want(self, wants);
         self.redraw();

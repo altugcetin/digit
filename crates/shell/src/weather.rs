@@ -34,6 +34,11 @@ pub fn glyph(code: i64, day: bool) -> &'static str {
     }
 }
 
+/// Whether it's snowing.
+pub fn snows(code: i64) -> bool {
+    glyph(code, true) == "weather_snowy"
+}
+
 pub fn describe(code: i64) -> &'static str {
     match code {
         0 => "Clear",
@@ -131,6 +136,7 @@ async fn refresh(app: Rc<App>, generation: u64) -> bool {
         if current() {
             crate::desk::changed(&app);
             crate::deskcards::changed();
+            crate::snow::apply(&app);
         }
     }
     true
@@ -151,6 +157,7 @@ pub fn start(app: &Rc<App>) {
             if app.prefs.borrow().weather_city.trim().is_empty() {
                 *app.weather.borrow_mut() = None;
                 crate::desk::changed(&app);
+                crate::snow::apply(&app);
                 return;
             }
             let ok = refresh(app, generation).await;

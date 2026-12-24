@@ -119,10 +119,10 @@ pub(crate) fn controlled(key: &str) -> Option<&'static str> {
 /// `still`: Compositor animations is off, which stops the compositor's animations on its own.
 fn controlled_in(key: &str, motion: bool, effects: bool, still: bool) -> Option<&'static str> {
     match key {
-        "smooth_scroll" | "smooth_caret" | "intro" | "intro_sound" | "compositor_motion" | "hypr_window_anim" | "hypr_workspace_anim" | "niri_motion" | "desktop_motion" | "desktop_lyrics_beat" | "desktop_glow" | "lock_motion" if motion => Some("Off while Reduce motion is on"),
+        "smooth_scroll" | "smooth_caret" | "intro" | "intro_sound" | "compositor_motion" | "hypr_window_anim" | "hypr_workspace_anim" | "niri_motion" | "desktop_motion" | "desktop_lyrics_beat" | "desktop_glow" | "desktop_snow" | "lock_motion" if motion => Some("Off while Reduce motion is on"),
         key if motion && Part::ALL.iter().any(|p| p.key() == key) => Some("Off while Reduce motion is on"),
         "hypr_window_anim" | "hypr_workspace_anim" | "niri_motion" if still => Some("Off while Compositor animations is off"),
-        "hypr_blur" | "hypr_shadow" | "menubar_look" | "desktop_glow" if effects => Some("Off while Reduce effects is on"),
+        "hypr_blur" | "hypr_shadow" | "menubar_look" | "desktop_glow" | "desktop_snow" if effects => Some("Off while Reduce effects is on"),
         _ => None,
     }
 }
@@ -401,11 +401,18 @@ fn find_switch(w: &gtk::Widget) -> Option<gtk::Switch> {
 
 fn when_on(source: &gtk::Box, target: &impl IsA<gtk::Widget>) {
     if let Some(sw) = find_switch(source.upcast_ref()) {
-        target.set_sensitive(sw.is_active() && !target.has_css_class("controlled"));
-        let target = target.as_ref().downgrade();
-        sw.connect_active_notify(move |s| {
-            if let Some(target) = target.upgrade() { target.set_sensitive(s.is_active() && !target.has_css_class("controlled")); }
-        });
+        let (from, target) = (source.downgrade(), target.as_ref().downgrade());
+        let switch = sw.downgrade();
+        let update = move || {
+            if let (Some(from), Some(sw), Some(target)) = (from.upgrade(), switch.upgrade(), target.upgrade()) {
+                target.set_sensitive(sw.is_active() && from.get_sensitive() && !target.has_css_class("controlled"));
+            }
+        };
+        update();
+        // The switch's own row turns grey while Reduce motion or effects is on.
+        let again = update.clone();
+        source.connect_sensitive_notify(move |_| again());
+        sw.connect_active_notify(move |_| update());
     }
 }
 
@@ -675,7 +682,7 @@ pub fn sections(page: &str) -> &'static [Section] {
         "appearance" => &[shell_look, app_look, roundness, window_buttons, app_themes, effects],
         "dock" => &[dock],
         "notch" => &[notch, menu_bar, workspaces],
-        "desktop" => &[crate::wallpaper::section_for, desktop, screen_edges],
+        "desktop" => &[crate::wallpaper::section_for, desktop, desktop_effects, screen_edges],
         "spotlight" => &[search, scopes, clipboard],
         "compositor" => &[session],
         "displays" => &[night_light],
@@ -1744,8 +1751,17 @@ fn desktop(body: &gtk::Box, t: &toml::Table) {
     field(&desk, "location_on", "Weather city", "Shown in Control Center, under the desktop clock and in the Weather widget. The city name goes to open-meteo.com over HTTPS; leave empty to keep weather off", "weather_city", &prefs::get_str(t, "weather_city", ""), "Istanbul", |_| true);
     choice(&desk, "device_thermostat", "Units", "", "weather_unit", &[("celsius", "°C"), ("fahrenheit", "°F")], &prefs::get_str(t, "weather_unit", "celsius"));
     toggle(&desk, "folder", "Desktop icons", "Show what's in your Desktop folder on the wallpaper", "desktop_icons", prefs::get_bool(t, "desktop_icons", true));
-    toggle(&desk, "blur_on", "Music glow", "While music plays, the edges of the wallpaper glow in its own colors and move with the sound", "desktop_glow", prefs::get_bool(t, "desktop_glow", false));
     toggle(&desk, "text_fields", "Draw widget text another way", "Can fix text that now and then disappears from the clock and the widgets, on some graphics setups. Leave it off unless that happens", "desktop_raster", prefs::get_bool(t, "desktop_raster", false));
+}
+
+/// What moves on the wallpaper itself.
+fn desktop_effects(body: &gtk::Box, t: &toml::Table) {
+    let desk = section(body, "Desktop effects");
+    toggle(&desk, "blur_on", "Music glow", "While music plays, the edges of the wallpaper glow in its own colors and move with the sound", "desktop_glow", prefs::get_bool(t, "desktop_glow", false));
+    let snow = toggle(&desk, "weather_snowy", "Snowfall", "Snow drifts down over the wallpaper, behind your windows, icons and widgets", "desktop_snow", prefs::get_bool(t, "desktop_snow", false));
+    let weather = toggle(&desk, "location_on", "Only when it snows outside", "Follows the weather in your weather city, set above", "desktop_snow_weather", prefs::get_bool(t, "desktop_snow_weather", false));
+    weather.add_css_class("nested");
+    when_on(&snow, &weather);
 }
 
 /// A picker for the font `widget` draws its text in: the shell's own, or any installed family.
@@ -2831,6 +2847,7 @@ mod reduction_tests {
         // The glow is both.
         assert_eq!(controlled_in("desktop_glow", false, false, false), None);
         assert!(controlled_in("desktop_glow", true, false, false).is_some() && controlled_in("desktop_glow", false, true, false).is_some());
+        assert!(controlled_in("desktop_snow", true, false, false).is_some() && controlled_in("desktop_snow", false, true, false).is_some());
         for key in ["reduce_motion", "reduced_effects", "renderer"] {
             assert_eq!(controlled_in(key, true, true, true), None);
         }

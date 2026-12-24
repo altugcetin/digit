@@ -84,6 +84,7 @@ mod session;
 mod shade;
 mod share;
 mod sni;
+mod snow;
 mod snapzone;
 mod spaces;
 mod spectrum;
@@ -364,6 +365,7 @@ fn run() {
                     deskcards::apply(&app);
                     lyricwidget::apply(&app);
                     glow::apply(&app);
+                    snow::apply(&app);
                     shade::apply(&app);
                     corners::apply(&app);
                 }
@@ -406,6 +408,7 @@ fn run() {
     deskcards::apply(&app);
     lyricwidget::apply(&app);
     glow::apply(&app);
+    snow::apply(&app);
     shade::apply(&app);
     corners::apply(&app);
     if app.cfg.clipboard {
@@ -547,6 +550,7 @@ fn reshape(app: &Rc<App>, output: &str) {
     deskcards::apply(app);
     lyricwidget::apply(app);
     glow::apply(app);
+    snow::apply(app);
     shade::apply(app);
     corners::apply(app);
 }
