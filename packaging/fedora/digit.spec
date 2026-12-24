@@ -3,6 +3,8 @@
 %global rustflags_debuginfo 1
 # Cargo's own number for a release build, so more than one core works on digit.
 %global rustflags_codegen_units 16
+# openSUSE has no flags of its own for Rust.
+%{!?build_rustflags:%global build_rustflags -Cdebuginfo=1 -Cstrip=none -Cforce-frame-pointers=yes}
 
 # srpm.sh puts "snapshot" above this for digit-git, a build of any commit: its date and hash.
 %global base 0.1.0
@@ -49,7 +51,11 @@ Conflicts:      digit-git
 %endif
 
 Requires:       hicolor-icon-theme
+%if 0%{?suse_version}
+Requires:       pam%{?_isa}
+%else
 Requires:       pam-libs%{?_isa}
+%endif
 Requires:       gvfs
 Requires:       polkit
 Requires:       upower
@@ -59,35 +65,48 @@ Requires:       curl
 Requires:       slurp
 Requires:       xdg-desktop-portal-gtk
 
-# A compositor: whichever is there already, and Hyprland when there is none. It isn't in
-# Fedora; without the lionheartp/Hyprland COPR, niri comes instead.
+# A compositor: whichever is there already, and Hyprland when there is none. openSUSE has it,
+# Fedora doesn't: without the lionheartp/Hyprland COPR, niri comes instead.
 Recommends:     (hyprland or niri)
 Suggests:       hyprland
 Recommends:     (xdg-desktop-portal-gnome if niri)
 Recommends:     (xwayland-satellite if niri)
 Recommends:     (xdg-desktop-portal-hyprland if hyprland)
+%if 0%{?suse_version}
+# For X11 apps; Hyprland's package doesn't bring it here.
+Recommends:     (xwayland if hyprland)
+%endif
 
 Recommends:     NetworkManager
 Recommends:     bluez
 Recommends:     pipewire-pulseaudio
 Recommends:     wireplumber
-Recommends:     ppd-service
 Recommends:     PackageKit
 Recommends:     flatpak
 Recommends:     bubblewrap
-Recommends:     squashfs-tools
-Recommends:     fuse-libs
-Recommends:     gvfs-mtp
 Recommends:     7zip
 Recommends:     wl-clipboard
 Recommends:     kitty
 Recommends:     cava
 # Not in Fedora; comes along when an enabled repository has it.
 Recommends:     gpu-screen-recorder
+Recommends:     qt6ct
+%if 0%{?suse_version}
+Recommends:     power-profiles-daemon
+Recommends:     PackageKit-backend-zypp
+Recommends:     squashfs
+Recommends:     libfuse2
+Recommends:     gvfs-backends
+Recommends:     breeze6-style
+%else
+Recommends:     ppd-service
+Recommends:     squashfs-tools
+Recommends:     fuse-libs
+Recommends:     gvfs-mtp
 Recommends:     adw-gtk3-theme
 Recommends:     plasma-breeze-qt6
 Recommends:     plasma-breeze-common
-Recommends:     qt6ct
+%endif
 
 Suggests:       fwupd
 Suggests:       tesseract
