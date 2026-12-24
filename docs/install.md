@@ -1,14 +1,14 @@
 # Installing Digit
 
-Digit runs on **Hyprland** or **niri**. There are two ways to install it:
+Digit runs on **Hyprland** or **niri**. There are three ways to install it:
 
-| | Arch Linux (AUR) | From source |
-| --- | --- | --- |
-| Distros | Arch and Arch-based | Arch, Fedora 44+, openSUSE Tumbleweed |
-| Goes to | `/usr` | `/usr/local` |
-| Updates | your AUR helper | `git pull`, `make`, `sudo make install` |
+| | Arch Linux (AUR) | Fedora (COPR) | From source |
+| --- | --- | --- | --- |
+| Distros | Arch and Arch-based | Fedora 44+ | Arch, Fedora 44+, openSUSE Tumbleweed |
+| Goes to | `/usr` | `/usr` | `/usr/local` |
+| Updates | your AUR helper | `sudo dnf upgrade` | `git pull`, `make`, `sudo make install` |
 
-Use one of them, not both: `make install` stops when the package is installed.
+Use one of them: `make install` stops when a package is installed.
 
 ## Arch Linux (AUR)
 
@@ -21,6 +21,18 @@ system-wide, the login sessions and the lock screen's PAM service included. Leav
 compositor out if you have one: the package doesn't pull one in. Optional features
 (Wi-Fi, Bluetooth, screen recording, phones in Files…) are listed as optional
 dependencies; pacman shows them after the install.
+
+## Fedora (COPR)
+
+```bash
+sudo dnf copr enable elrondforwin/digit
+sudo dnf install digit-git          # or: digit-git niri
+```
+
+The package is ready-built. If you have neither compositor, Hyprland comes with it, from the
+[`lionheartp/Hyprland`](https://copr.fedorainfracloud.org/coprs/lionheartp/Hyprland/) COPR
+that the first command enables too. A compositor you already have is kept, and nothing
+is added next to it.
 
 ## From source
 
@@ -94,6 +106,8 @@ overwrites them.
 ## Uninstalling
 
 **AUR:** `sudo pacman -R digit-git`
+
+**Fedora:** `sudo dnf remove digit-git`
 
 **From source:** run `sudo make uninstall` in your checkout, with the same `PREFIX` if you
 gave one. It leaves alone anything that belongs to a package.

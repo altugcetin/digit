@@ -42,6 +42,16 @@ yay -S digit-git
 A compositor doesn't come with it, so name the one you want if you have neither:
 `yay -S digit-git hyprland` or `yay -S digit-git niri`.
 
+**Fedora** 44 or newer (COPR)
+
+```bash
+sudo dnf copr enable elrondforwin/digit
+sudo dnf install digit-git
+```
+
+Hyprland comes with it when you have no compositor. For niri, run
+`sudo dnf install digit-git niri` instead.
+
 Then log out and pick **Hyprland with Digit** or **niri with Digit** on the login screen.
 
 ### Building from source
