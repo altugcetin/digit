@@ -268,14 +268,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "digit-installer"
-version = "0.1.0"
-dependencies = [
- "gtk4",
- "kit",
-]
-
-[[package]]
 name = "digit-settings"
 version = "0.1.0"
 dependencies = [

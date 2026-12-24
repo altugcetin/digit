@@ -39,17 +39,55 @@ Colors follow your wallpaper, and GTK and Qt apps follow along.
 yay -S digit-git
 ```
 
-**From source** on Arch, Fedora or openSUSE
+A compositor doesn't come with it, so name the one you want if you have neither:
+`yay -S digit-git hyprland` or `yay -S digit-git niri`.
 
-```bash
-git clone https://github.com/altugcetin/digit.git
-cd digit
-./install.sh
-```
+Then log out and pick **Hyprland with Digit** or **niri with Digit** on the login screen.
 
-The installer finds your distro, asks which compositor you want and installs what is
-missing. Then log out and pick **Hyprland with Digit** or **niri with Digit** on the
-login screen. Options and details are in [docs/install.md](docs/install.md).
+### Building from source
+
+1. Install what Digit needs to build and run. Swap `hyprland xdg-desktop-portal-hyprland`
+   for `niri xdg-desktop-portal-gnome xwayland-satellite` if you prefer niri.
+
+   **Arch Linux**
+
+   ```bash
+   sudo pacman -S --needed git base-devel rust gtk4 gtk4-layer-shell \
+     wtype slurp playerctl upower polkit gvfs xdg-desktop-portal-gtk \
+     hyprland xdg-desktop-portal-hyprland
+   ```
+
+   **Fedora** 44 or newer (Hyprland comes from a COPR; niri doesn't need the first line)
+
+   ```bash
+   sudo dnf copr enable lionheartp/Hyprland
+   sudo dnf install git make gcc cargo gtk4-devel gtk4-layer-shell-devel wayland-devel \
+     wtype slurp playerctl upower polkit gvfs xdg-desktop-portal-gtk \
+     hyprland xdg-desktop-portal-hyprland
+   ```
+
+   **openSUSE Tumbleweed**
+
+   ```bash
+   sudo zypper install git make gcc cargo gtk4-devel gtk4-layer-shell-devel wayland-devel \
+     wtype slurp playerctl upower polkit gvfs xdg-desktop-portal-gtk \
+     hyprland xdg-desktop-portal-hyprland xwayland
+   ```
+
+2. Build it as your user, then install it to `/usr/local`:
+
+   ```bash
+   git clone https://github.com/altugcetin/digit.git
+   cd digit
+   make
+   sudo make install
+   ```
+
+3. Log out and pick the Digit session on the login screen.
+
+To update, run `git pull`, `make` and `sudo make install` again. `sudo make uninstall`
+removes it. Optional packages, other folders and moving from the old `install.sh` are in
+[docs/install.md](docs/install.md).
 
 ## Shortcuts
 

@@ -2,7 +2,7 @@
 
 ## Project Structure & Module Organization
 
-Digit is a Rust 2024/GTK4 Wayland desktop for Hyprland and niri. The Cargo workspace contains eight crates:
+Digit is a Rust 2024/GTK4 Wayland desktop for Hyprland and niri. The Cargo workspace contains seven crates:
 
 - `crates/kit`: shared UI, styling, motion, preferences, and compositor integration.
 - `crates/shell`: the `digit` shell, panels, notifications, locking, and recording engine.
@@ -22,7 +22,7 @@ cargo test -p digit-settings             # Test one application
 cargo build --release -p digit-shell     # Build target/release/digit
 cargo run -p digit-settings -- screenshots # Open a Settings page
 digit msg status                        # Query the running shell
-./install.sh --dry-run                   # Preview installation
+make && sudo make install                # Install to /usr/local (docs/install.md)
 ```
 
 Add `--offline` when dependencies are cached. Avoid launching a second shell alongside the installed instance.

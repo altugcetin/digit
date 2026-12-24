@@ -362,7 +362,7 @@ pub fn nvidia() -> bool {
     Path::new("/sys/module/nvidia_drm").exists()
 }
 
-/// Whether the user asked for the NVIDIA variables, in the installer or in Settings.
+/// Whether the user asked for the NVIDIA variables, in Settings or with --nvidia-env.
 pub(crate) fn nvidia_env() -> bool {
     crate::prefs::flag(&crate::prefs::read(), "nvidia_env", false)
 }

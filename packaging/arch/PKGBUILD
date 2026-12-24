@@ -1,7 +1,7 @@
 # Maintainer: gonnachange
 #
-# Built from source with ./install.sh before? Run ./install.sh --uninstall in that checkout
-# first: its login sessions are in the way of this package's.
+# Installed from source before? Uninstall that first (docs/install.md): its login sessions are
+# in the way of this package's.
 
 pkgname=digit-git
 pkgver=r0.0000000
@@ -59,8 +59,6 @@ install=digit.install
 source=("digit::git+$url.git")
 sha256sums=(SKIP)
 
-_bins=(digit digitctl digit-settings digit-store digit-files digit-snap)
-
 pkgver() {
   cd digit
   printf 'r%s.%s' "$(git rev-list --count HEAD)" "$(git rev-parse --short=7 HEAD)"
@@ -75,20 +73,12 @@ prepare() {
 build() {
   cd digit
   export RUSTUP_TOOLCHAIN=stable CARGO_TARGET_DIR=target
-  cargo build --frozen --release -p digit-shell -p digitctl -p digit-settings -p digit-store -p digit-files -p digit-snap
+  make build CARGO_FLAGS=--frozen
 }
 
 package() {
   cd digit
-  local b
-  for b in "${_bins[@]}"; do
-    install -Dm755 "target/release/$b" "$pkgdir/usr/bin/$b"
-  done
-  install -Dm755 target/release/digit-device-support "$pkgdir/usr/lib/digit/device-support"
-  install -Dm755 data/session/digit-session "$pkgdir/usr/bin/digit-session"
-  install -Dm644 -t "$pkgdir/usr/share/wayland-sessions" data/session/*.desktop
-  install -Dm644 -t "$pkgdir/usr/share/applications" data/applications/*.desktop
-  install -Dm644 -t "$pkgdir/usr/share/icons/hicolor/scalable/apps" data/icons/hicolor/scalable/apps/*.svg
-  install -Dm644 data/pam/digit "$pkgdir/etc/pam.d/digit"
+  # The fonts are packages of their own here.
+  make install DESTDIR="$pkgdir" PREFIX=/usr FONTS=
   install -Dm644 LICENSE "$pkgdir/usr/share/licenses/$pkgname/LICENSE"
 }

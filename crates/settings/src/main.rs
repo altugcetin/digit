@@ -690,7 +690,7 @@ fn main() -> glib::ExitCode {
             }
         };
     }
-    // The installer's "Add NVIDIA variables", set before it writes the session config.
+    // The switch for NVIDIA's variables, for scripts and before the first login.
     if std::env::args().nth(1).as_deref() == Some("--nvidia-env") {
         let on = match std::env::args().nth(2).as_deref() {
             Some("on") => true,

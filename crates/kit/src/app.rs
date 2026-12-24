@@ -149,7 +149,7 @@ mod tests {
         for (id, _, _) in ICONS {
             let text = std::fs::read_to_string(data().join(format!("applications/{id}.desktop"))).unwrap();
             assert!(text.lines().any(|l| l == format!("Icon={id}")), "{id}");
-            // install.sh puts its own folder before the command; a package leaves it on PATH.
+            // make install puts its own folder before the command; a package leaves it on PATH.
             assert!(text.lines().filter(|l| l.starts_with("Exec=")).all(|l| l.starts_with("Exec=digit-")), "{id}");
         }
     }
