@@ -497,6 +497,8 @@ impl App {
             Some((Light::Camera, "In use".into()))
         } else if after.record.is_some() && after.record != before.record {
             let who = match after.record {
+                // It ran all along under a recording that ended.
+                Some(crate::gsr::Mode::Replay) if before.record.is_some() => "Stopped",
                 Some(crate::gsr::Mode::Replay) => "Instant replay on",
                 Some(crate::gsr::Mode::Stream) => "Live",
                 _ => "Started",
