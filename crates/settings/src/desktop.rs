@@ -1252,6 +1252,17 @@ fn notch(body: &gtk::Box, t: &toml::Table) {
         .collect();
     tiles(&notch, "toolbar", "Style", "Notch hugs the top edge, Dynamic Island floats as a pill, Bar spans the whole edge with the app, status and date", items, at, |i| save("notch_style", toml::Value::String(STYLES[i].0.into())));
     choice(&notch, "call", "Call activity", "A live pill with the call timer and voice waveform while an app uses the microphone", "notch_call", &[("voice", "Voice and video apps"), ("any", "Any app using the microphone"), ("off", "Off")], &prefs::get_str(&t, "notch_call", "voice"));
+    let (row, end) = ui::row(Some("dashboard_customize"), "Notch layout", "Which buttons, sections and tabs it has, and their order. The pencil at its top opens this too");
+    let edit = ui::button("Edit…", "");
+    edit.set_valign(gtk::Align::Center);
+    edit.connect_clicked(|_| {
+        let argv = ["digitctl", "msg", "notch", "edit"].map(std::ffi::OsStr::new);
+        if gio::Subprocess::newv(&argv, gio::SubprocessFlags::STDOUT_SILENCE | gio::SubprocessFlags::STDERR_SILENCE).is_err() {
+            ui::fail("Couldn't open the notch");
+        }
+    });
+    end.append(&edit);
+    notch.append(&row);
     media_players(&notch, t);
     toggle(&notch, "mic_off", "Block idle microphone", "Voice apps like Discord can keep listening after a call ends. Digit silences only their microphone stream until a real call starts, then gives it back instantly", "mic_guard", prefs::get_bool(&t, "mic_guard", true));
     toggle(&notch, "touch_app", "Open on hover", "Expand the notch when the pointer rests on it", "hover", prefs::get_bool(&t, "hover", true));

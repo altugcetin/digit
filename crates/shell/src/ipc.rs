@@ -78,7 +78,7 @@ async fn focused_output() -> Option<String> {
     gio::spawn_blocking(kit::wm::focused_output).await.ok().flatten()
 }
 
-const HELP: &str = "mode [list|status|set NAME [--duration 2h]|toggle [NAME]|off|wallpaper NAME] | open | close | toggle | tray | phone | note <words> | dnd [on|off|toggle|status] | night [on|off|toggle|status] | awake [on|off|toggle|status] | power [status|next|saver|balanced|performance] | volume [up|down|mute|<0-150>] | mic | brightness up|down | screenshot | pick | lock [preview] | session | control [sound|modes] | spaces | clipboard | settings | launcher [text] | menu <logo|app|window|date|N|traymenu N> | dock show|hide|toggle | trash-fly <pid> <x> <y> <size> [icon...] | layout <name> | wallpaper <image> | demo <peek> | gamebar [toggle|open|close|status] | record [panel|start|stop|toggle|pause|replay [on|off|toggle]|replay-save [seconds]|stream [on|off|toggle]|settings|status] | status | key <action>";
+const HELP: &str = "mode [list|status|set NAME [--duration 2h]|toggle [NAME]|off|wallpaper NAME] | open | close | toggle | tray | phone | notch edit | note <words> | dnd [on|off|toggle|status] | night [on|off|toggle|status] | awake [on|off|toggle|status] | power [status|next|saver|balanced|performance] | volume [up|down|mute|<0-150>] | mic | brightness up|down | screenshot | pick | lock [preview] | session | control [sound|modes] | spaces | clipboard | settings | launcher [text] | menu <logo|app|window|date|N|traymenu N> | dock show|hide|toggle | trash-fly <pid> <x> <y> <size> [icon...] | layout <name> | wallpaper <image> | demo <peek> | gamebar [toggle|open|close|status] | record [panel|start|stop|toggle|pause|replay [on|off|toggle]|replay-save [seconds]|stream [on|off|toggle]|settings|status] | status | key <action>";
 
 async fn handle(app: &Rc<App>, words: &[String]) -> String {
     let verb = words.first().map(String::as_str).unwrap_or("");
@@ -112,6 +112,13 @@ async fn handle(app: &Rc<App>, words: &[String]) -> String {
                 n.set_open(false);
             }
             notch.set_open(open);
+            "ok".into()
+        }
+        "notch" if words.get(1).map(String::as_str) == Some("edit") => {
+            let output = focused_output().await;
+            let notches: Vec<_> = app.notches.borrow().iter().cloned().collect();
+            let Some(notch) = notches.iter().find(|n| Some(n.output()) == output).or(notches.first()) else { return "no notch".into() };
+            notch.show_edit();
             "ok".into()
         }
         "trash-fly" => {

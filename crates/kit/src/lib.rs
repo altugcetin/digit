@@ -23,6 +23,7 @@ pub mod fuzzy;
 pub mod guard;
 pub mod hyprconf;
 pub mod niriconf;
+pub mod notch;
 pub mod setup;
 pub mod keybinds;
 pub mod modes;

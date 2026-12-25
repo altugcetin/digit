@@ -202,6 +202,7 @@ digitctl mode toggle gaming
 digitctl mode status          # active name and expiry in Unix seconds
 digit msg control modes       # Control Center with the modes unfolded
 digit msg control edit        # Control Center in its edit mode
+digit msg notch edit          # the notch in its edit mode
 digitctl mode wallpaper Gaming   # choose its wallpaper in the picker
 digitctl mode off
 digit msg dnd toggle          # Do Not Disturb

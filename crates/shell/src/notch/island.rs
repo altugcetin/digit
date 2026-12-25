@@ -163,11 +163,11 @@ impl View {
     }
 
     pub(super) fn vol_right(&self, now: i64) -> f64 {
-        self.wings(&Head::Open, now).3 - 38.0
+        self.wings(&Head::Open, now).3 - 68.0
     }
 
     pub(super) fn volume_zone(&self, now: i64) -> Option<Rect> {
-        let (level, muted) = self.app.volume.get()?;
+        let (level, muted) = self.app.volume.get().filter(|_| !self.edit.on)?;
         let (_, _, r0, _) = self.wings(&Head::Open, now);
         let r1 = self.vol_right(now);
         let h = self.header();
@@ -266,8 +266,14 @@ impl View {
             }
             Head::Open => {
                 let _ = (l0, left, r0, right);
+                let tabs = self.tabs();
+                let editing = self.edit.shown(now);
                 for (i, (r, icon, label)) in self.tab_rects().iter().enumerate() {
-                    let on = TABS[i].0 == self.tab;
+                    if self.edit.on && i > 0 {
+                        self.draw_edit_tab(s, tabs[i].0, now);
+                        continue;
+                    }
+                    let on = tabs[i].0 == self.tab;
                     let glow = self.glow[Hot::Tab(i).index()].value(now).clamp(0.0, 1.0);
                     let chosen = self.feel.on(Hot::Tab(i), on, now);
                     let fill = 0.14 * chosen + 0.07 * glow;
@@ -282,6 +288,15 @@ impl View {
                         self.text(s, label, 14.0, POINT, ink, r.x + 34.0, mid, r.w - 38.0, start);
                     });
                 }
+                if editing > 0.01 {
+                    s.push_opacity(editing);
+                    self.draw_edit_buttons(s, now);
+                    s.pop();
+                }
+                if editing > 0.99 {
+                    return;
+                }
+                s.push_opacity(1.0 - editing);
                 let g = self.gear_rect(now);
                 let glow = self.glow[7].value(now).clamp(0.0, 1.0);
                 feel::scaled(s, self.feel.scale(Hot::Gear, feel::SMALL, now), g.x + g.w / 2.0, mid, || {
@@ -292,7 +307,18 @@ impl View {
                     }
                     self.icon(s, "settings", 18.0, true, pal.ink_meta.mix(pal.ink_main, 1.0 - glow), g.x + g.w / 2.0, mid);
                 });
+                let p = self.pencil_rect(now);
+                let lit = self.feel.glow(Hot::Edit, now);
+                feel::scaled(s, self.feel.scale(Hot::Edit, feel::SMALL, now), p.x + p.w / 2.0, mid, || {
+                    if lit > 0.01 {
+                        s.push_rounded_clip(&gsk::RoundedRect::from_rect(p.graphene(), 13.0));
+                        s.append_color(&pal.ink_main.alpha(0.1 * lit).rgba(), &p.graphene());
+                        s.pop();
+                    }
+                    self.icon(s, "edit", 18.0, true, pal.ink_main.mix(pal.ink_meta, lit), p.x + p.w / 2.0, mid);
+                });
                 self.draw_volume(s, now);
+                s.pop();
             }
             Head::Peek(Peek::Volume { level, muted }) => {
                 let icon = if *muted { "volume_off" } else if *level < 0.5 { "volume_down" } else { "volume_up" };

@@ -7,6 +7,7 @@ use crate::audio::{self, Ask};
 use crate::metrics::{CARD_RADIUS, GAP as GAP_CONTROLS, PANEL_PAD};
 use crate::{blur, media};
 use kit::shape;
+use edit::Section;
 use gtk::prelude::*;
 use gtk::subclass::prelude::*;
 use gtk::{cairo, gdk, glib, graphene, gsk, pango};
@@ -15,6 +16,7 @@ use std::cell::{Cell, RefCell};
 use std::rc::{Rc, Weak};
 use std::time::Duration;
 
+mod edit;
 mod hide;
 mod input;
 mod island;
@@ -34,11 +36,10 @@ const ISLAND_PAD: f64 = 9.0;
 const SIDE_PAD: f64 = 22.0;
 const LEFT: f64 = CX - SHEET_W / 2.0 + SIDE_PAD;
 const RIGHT: f64 = CX + SHEET_W / 2.0 - SIDE_PAD;
-const MEDIA_W: f64 = 318.0;
-const CAL_X: f64 = LEFT + MEDIA_W + 28.0;
-const CAL_W: f64 = 262.0;
-const TOOLS_X: f64 = CAL_X + CAL_W + 28.0;
-const TOOLS: [(&str, &str); 4] = [("screenshot_region", "Screenshot"), ("colorize", "Pick color"), ("bedtime", "Do not disturb"), ("coffee", "Keep awake")];
+/// The open sheet's depth while it's being arranged.
+const EDIT_DEPTH: f64 = 229.0;
+/// From one of the Nook tab's buttons to the next.
+const PITCH: f64 = 52.0;
 const FILES_W: f64 = 452.0;
 const TILE: f64 = 82.0;
 /// The files' count and Clear, beside them.
@@ -90,6 +91,15 @@ enum Hot {
     PhoneDismiss(usize),
     Action(usize),
     Lights,
+    Edit,
+    Done,
+    Reset,
+    /// In the edit mode: something to move or hide, and the one in the hand.
+    Item(edit::Item),
+    Held(edit::Item),
+    /// Not a target: whether a button has anything to do, for its dimming.
+    Live(edit::Tool),
+    Hide(Section),
 }
 
 impl Hot {
@@ -104,12 +114,12 @@ impl Hot {
             Hot::Volume => 4,
             Hot::Tab(i) => if i < 2 { 5 + i } else { 11 },
             Hot::Gear => 7,
-            Hot::Day(_) | Hot::Tile(_) | Hot::Remove(_) | Hot::Clear | Hot::Device(_) | Hot::Tool(_) | Hot::Sender(_) | Hot::PhoneAction(_) | Hot::PhoneSwitch | Hot::PhoneDismiss(_) | Hot::Lights => 9,
+            Hot::Day(_) | Hot::Tile(_) | Hot::Remove(_) | Hot::Clear | Hot::Device(_) | Hot::Tool(_) | Hot::Sender(_) | Hot::PhoneAction(_) | Hot::PhoneSwitch | Hot::PhoneDismiss(_) | Hot::Lights | Hot::Edit | Hot::Done | Hot::Reset | Hot::Item(_) | Hot::Held(_) | Hot::Live(_) | Hot::Hide(_) => 9,
         }
     }
 }
 
-#[derive(Clone, Copy, PartialEq)]
+#[derive(Clone, Copy, PartialEq, Debug)]
 enum Tab {
     Nook,
     Tray,
@@ -174,6 +184,7 @@ enum Action {
     Next,
 }
 
+#[derive(Clone, Copy)]
 struct Rect {
     x: f64,
     y: f64,
@@ -263,6 +274,9 @@ struct View {
     tab: Tab,
     day: i32,
     tab_fade: Tween,
+    /// What it shows, as arranged in the edit mode.
+    layout: kit::notch::Layout,
+    edit: edit::Edit,
     /// How far the open tab's lists are scrolled.
     scrolls: [scroll::Scroll; 3],
     landing: Option<Landing>,
@@ -402,6 +416,8 @@ impl Notch {
             tab: Tab::Nook,
             day: 0,
             tab_fade: Tween::still(1.0),
+            layout: kit::notch::read(&crate::config::table()),
+            edit: edit::Edit::default(),
             scrolls: Default::default(),
             landing: None,
             dropping: false,
@@ -484,7 +500,7 @@ impl Notch {
         canvas.add_controller(scroll);
         // Hyprland offers MOVE as the only action before any negotiation; files are still only read.
         let target = gtk::DropTargetAsync::new(None, gdk::DragAction::COPY | gdk::DragAction::MOVE);
-        target.connect_accept(|_, drop| crate::tray::accepts_drop(drop));
+        target.connect_accept(|_, drop| kit::notch::read(&crate::config::table()).tabs.shows("tray") && crate::tray::accepts_drop(drop));
         let host: gtk::Widget = self.0.borrow().window.child().unwrap_or_else(|| canvas.clone().upcast());
         let to_canvas = {
             let (host, canvas) = (host.downgrade(), canvas.downgrade());
@@ -586,15 +602,23 @@ impl Notch {
             }
         });
         let weak = Rc::downgrade(&self.0);
-        drag.connect_drag_update(move |g, dx, _| {
-            if let (Some(v), Some((x, _))) = (weak.upgrade(), g.start_point()) {
-                Notch(v).move_drag(x + dx);
+        drag.connect_drag_update(move |g, dx, dy| {
+            if let (Some(v), Some((x, y))) = (weak.upgrade(), g.start_point()) {
+                let y = lifted(&v, y);
+                let notch = Notch(v);
+                if notch.drag_item((x, y), (dx, dy)) {
+                    g.set_state(gtk::EventSequenceState::Claimed);
+                    return;
+                }
+                notch.move_drag(x + dx);
             }
         });
         let weak = Rc::downgrade(&self.0);
         drag.connect_drag_end(move |g, dx, _| {
             if let (Some(v), Some((x, _))) = (weak.upgrade(), g.start_point()) {
-                Notch(v).end_drag(x + dx);
+                let notch = Notch(v);
+                notch.drop_item();
+                notch.end_drag(x + dx);
             }
         });
         canvas.add_controller(drag);
@@ -1026,6 +1050,10 @@ impl Notch {
                 }
                 v.day = 0;
                 v.scrolls = Default::default();
+                v.edit = edit::Edit::default();
+            }
+            if open {
+                v.layout = kit::notch::read(&crate::config::table());
             }
             if open && v.app.prefs.borrow().notch_close == "click" && v.scrim.is_none() {
                 let weak = Rc::downgrade(&self.0);
@@ -1159,8 +1187,14 @@ impl View {
         if self.lights_rect().is_some_and(|r| r.contains(x, y)) {
             return Some(Hot::Lights);
         }
+        if self.edit.on {
+            return self.edit_at(x, y, now);
+        }
         if self.gear_rect(now).contains(x, y) {
             return Some(Hot::Gear);
+        }
+        if self.pencil_rect(now).contains(x, y) {
+            return Some(Hot::Edit);
         }
         if let Some(i) = self.tab_rects().iter().position(|(r, _, _)| r.contains(x, y)) {
             return Some(Hot::Tab(i));
@@ -1170,7 +1204,7 @@ impl View {
                 if self.can_switch(now) && self.switch_rect().contains(x, y) {
                     return Some(Hot::CallSwitch);
                 }
-                if self.showing_call(now) {
+                if self.showing_call(now) && self.span(Section::Media).is_some() {
                     let (mute, open) = self.call_buttons();
                     if mute.contains(x, y) {
                         return Some(Hot::CallMute);
@@ -1179,7 +1213,7 @@ impl View {
                         return Some(Hot::CallOpen);
                     }
                 }
-                if let Some(i) = (0..TOOLS.len()).find(|&i| self.tool_rect(i).contains(x, y)) {
+                if let Some(i) = (0..self.tools().len()).find(|&i| self.tool_rect(i).contains(x, y)) {
                     return Some(Hot::Tool(i));
                 }
                 if let Some(i) = self.day_rects().iter().position(|(r, _)| r.contains(x, y)) {
@@ -1245,7 +1279,7 @@ impl View {
         let mid = self.header() / 2.0;
         let mut x = CX - SHEET_W / 2.0 + 14.0;
         let mut out = Vec::with_capacity(TABS.len());
-        for (_, icon, label) in TABS {
+        for (_, icon, label) in self.tabs() {
             let w = 40.0 + self.text_width(label, 14.0, POINT).ceil() + 12.0;
             out.push((Rect { x, y: mid - 13.0, w, h: 26.0 }, icon, label));
             x += w + 6.0;
@@ -1257,6 +1291,12 @@ impl View {
         let r1 = self.wings(&Head::Open, now).3;
         let mid = self.header() / 2.0;
         Rect { x: r1 - 22.0, y: mid - 13.0, w: 26.0, h: 26.0 }
+    }
+
+    /// The pencil before the gear.
+    fn pencil_rect(&self, now: i64) -> Rect {
+        let g = self.gear_rect(now);
+        Rect { x: g.x - 30.0, ..g }
     }
 
     fn over_body(&self, x: f64, y: f64, now: i64) -> bool {
@@ -1362,7 +1402,7 @@ impl View {
                 let right = 12.0 + crate::bars::W as f64;
                 (self.centre() + room + 2.0 * (left.max(right) - 8.0).max(0.0), 0.0, self.idle_r())
             }
-            Head::Open => (SHEET_W, OPEN_DEPTH + ISLAND_PAD * self.float.target().clamp(0.0, 1.0), 26.0),
+            Head::Open => (SHEET_W, if self.edit.on { EDIT_DEPTH } else { OPEN_DEPTH } + ISLAND_PAD * self.float.target().clamp(0.0, 1.0), 26.0),
         }
     }
 
@@ -1529,7 +1569,7 @@ impl View {
                 }
             });
         }
-        moving || rolling || pill || scrolling || self.app.palette_moving(now)
+        moving || rolling || pill || scrolling || self.edit.busy(now) || self.app.palette_moving(now)
     }
 
     fn call_time(&self, now: i64) -> String {
@@ -1718,13 +1758,17 @@ impl View {
                 let _ = region.union_rectangle(&cairo::RectangleInt::new(0, 0, self.span.max(WIDTH as i32), band));
             }
             surface.set_input_region(Some(&region));
-            if let Some(scrim) = self.scrim.as_ref().and_then(|w| w.surface()) {
+            if let Some((window, scrim)) = self.scrim.as_ref().and_then(|w| Some((w, w.surface()?))) {
                 let geo = self.monitor.geometry();
                 let full = cairo::Region::create_rectangle(&cairo::RectangleInt::new(0, 0, geo.width(), geo.height()));
                 let hole = region.copy();
                 hole.translate((geo.width() - self.window.width()) / 2, 0);
                 let _ = full.subtract(&hole);
                 scrim.set_input_region(Some(&full));
+                // The compositor hears of it with the next frame, which a still window has none of.
+                if let Some(child) = window.child() {
+                    child.queue_draw();
+                }
             }
             self.region = rect;
         }

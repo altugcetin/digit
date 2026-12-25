@@ -1,6 +1,7 @@
 //! The notch's pointer, drag and drop handling: hover, clicks, scrubbing, the volume tuner.
 
 use super::*;
+use super::edit::Tool;
 
 impl Notch {
     pub(super) fn hover(&self, inside: bool) {
@@ -22,7 +23,7 @@ impl Notch {
                 if let Some(v) = weak.upgrade() {
                     let fold = {
                         let v = v.borrow();
-                        v.leave == generation && !v.hovered && v.app.prefs.borrow().notch_close == "leave"
+                        v.leave == generation && !v.hovered && !v.edit.on && v.app.prefs.borrow().notch_close == "leave"
                     };
                     if fold {
                         Notch(v).set_open(false);
@@ -84,6 +85,7 @@ impl Notch {
                 // The bars are dragged, not pressed; what's on them is.
                 Some(Hot::Seek | Hot::Lights) | None => return,
                 Some(Hot::Volume) if v.tuning && !v.tuner(now).is_some_and(|t| t.icon.contains(x, y)) => return,
+                Some(Hot::Tool(i)) if !v.tools().get(i).is_some_and(|t| v.tool_live(*t)) => return,
                 Some(hot) => v.feel.press(hot, now),
             }
         }
@@ -96,6 +98,7 @@ impl Notch {
     }
 
     pub(super) fn switch_tab(&self, tab: Tab) {
+        self.set_edit(false);
         let app = {
             let mut v = self.0.borrow_mut();
             if v.tab == tab {
@@ -106,7 +109,7 @@ impl Notch {
             v.tab_fade.go(1.0, App::now(), 240, motion::STANDARD);
             v.scrolls = Default::default();
             // The other tab's buttons start as they are.
-            v.feel.retain(|h| matches!(h, Hot::Tab(_) | Hot::Gear | Hot::Volume));
+            v.feel.retain(|h| matches!(h, Hot::Tab(_) | Hot::Gear | Hot::Edit | Hot::Volume));
             v.hot = None;
             v.app.clone()
         };
@@ -123,9 +126,13 @@ impl Notch {
     }
 
     pub(super) fn tool(&self, i: usize) {
-        let app = self.0.borrow().app.clone();
-        match i {
-            0 => {
+        let (app, tool) = {
+            let v = self.0.borrow();
+            let Some(tool) = v.tools().get(i).copied() else { return };
+            (v.app.clone(), tool)
+        };
+        match tool {
+            Tool::Screenshot => {
                 self.set_open(false);
                 glib::timeout_add_local_once(Duration::from_millis(320), || {
                     glib::spawn_future_local(async {
@@ -133,7 +140,7 @@ impl Notch {
                     });
                 });
             }
-            1 => {
+            Tool::Color => {
                 self.set_open(false);
                 let weak = Rc::downgrade(&app);
                 glib::timeout_add_local_once(Duration::from_millis(320), move || {
@@ -151,14 +158,44 @@ impl Notch {
                     });
                 });
             }
-            2 => {
+            Tool::Quiet => {
                 app.set_dnd(!app.dnd.get());
                 app.history_changed();
             }
-            _ => {
+            Tool::Awake => {
                 let on = app.awake.borrow().as_ref().is_some_and(|a| a.on());
                 crate::awake::set(&app, !on);
                 app.history_changed();
+            }
+            Tool::Night => {
+                crate::night::force(&app, !crate::night::active(&app));
+                app.history_changed();
+            }
+            Tool::Record => {
+                self.set_open(false);
+                crate::gsr::toggle_record(&app);
+            }
+            Tool::Replay => {
+                self.set_open(false);
+                if let Err(e) = crate::gsr::switch(&app, crate::gsr::Mode::Replay, None) {
+                    crate::gsr::notify("Instant replay", &e);
+                }
+            }
+            Tool::ReplaySave => {
+                crate::gsr::save_replay(None);
+            }
+            Tool::Mic => audio::ask(Ask::MicFlip),
+            Tool::Clipboard => {
+                self.set_open(false);
+                crate::launcher::clipboard(&app);
+            }
+            Tool::Wallpaper => {
+                self.set_open(false);
+                crate::picker::toggle(&app);
+            }
+            Tool::Lock => {
+                self.set_open(false);
+                crate::lock::lock(&app);
             }
         }
         self.0.borrow().canvas.queue_draw();
@@ -328,6 +365,10 @@ impl Notch {
     }
 
     pub(super) fn begin_drag(&self, x: f64, y: f64) -> bool {
+        if self.grab_item(x, y) {
+            // It's a click until it moves.
+            return false;
+        }
         let level = {
             let mut v = self.0.borrow_mut();
             let now = App::now();
@@ -392,7 +433,7 @@ impl Notch {
             m.timing == Timing::Timed && m.can_seek
         };
         let Some(p) = v.player(App::now()) else { return false };
-        if !v.open || !seekable || !p.seek.contains(x, y) {
+        if !v.open || v.edit.on || !seekable || !p.seek.contains(x, y) {
             return false;
         }
         v.scrub = Self::seek_fraction(&v, x);
@@ -497,8 +538,32 @@ impl Notch {
                 crate::config::settings("notch", &app.cfg);
                 return;
             }
+            Some(Hot::Edit) => {
+                let on = self.0.borrow().edit.on;
+                self.set_edit(!on);
+                return;
+            }
+            Some(Hot::Done) => {
+                self.set_edit(false);
+                return;
+            }
+            Some(Hot::Reset) => {
+                self.reset_layout();
+                return;
+            }
+            Some(Hot::Item(item)) => {
+                self.click_item(item);
+                return;
+            }
+            Some(Hot::Hide(section)) => {
+                self.toggle_item(edit::Item::Section(section));
+                return;
+            }
             Some(Hot::Tab(i)) => {
-                self.switch_tab(TABS[i].0);
+                let tab = self.0.borrow().tabs().get(i).map(|t| t.0);
+                if let Some(tab) = tab {
+                    self.switch_tab(tab);
+                }
                 return;
             }
             Some(Hot::PhoneAction(i)) => {
@@ -569,7 +634,7 @@ impl Notch {
         }
         let (app, open, action) = {
             let v = self.0.borrow();
-            let action = if v.open && v.tab == Tab::Nook {
+            let action = if v.open && v.tab == Tab::Nook && !v.edit.on {
                 v.player(App::now()).and_then(|p| p.controls.into_iter().find(|(r, _)| r.contains(x, y)).map(|(_, a)| a))
             } else {
                 None
@@ -589,7 +654,7 @@ impl Notch {
             return;
         }
         if open {
-            if y <= app.cfg.header() {
+            if y <= app.cfg.header() && !self.0.borrow().edit.on {
                 self.set_open(false);
             }
             return;

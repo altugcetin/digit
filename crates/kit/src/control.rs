@@ -32,7 +32,27 @@ impl Order {
                 names.insert(at, name);
             }
         }
-        Self { names, hidden: all.iter().filter(|a| hidden.iter().any(|h| h == *a)).copied().collect() }
+        let mut hidden: Vec<&'static str> = all.iter().filter(|a| hidden.iter().any(|h| h == *a)).copied().collect();
+        hidden.sort_unstable();
+        Self { names, hidden }
+    }
+
+    /// The one stored in `t` under `keys`, its names and those hidden. `off`: hidden by default.
+    pub(crate) fn read(t: &toml::Table, [names, hidden]: [&str; 2], all: &'static [&'static str], off: &[&str]) -> Self {
+        let hidden = if t.contains_key(hidden) { crate::hidden::list(t, hidden) } else { off.iter().map(|s| s.to_string()).collect() };
+        Self::new(&crate::hidden::list(t, names), &hidden, all)
+    }
+
+    /// Stores it in `t`, but for what is as it comes.
+    pub(crate) fn put(&self, t: &mut toml::Table, keys: [&str; 2], all: &'static [&'static str], off: &[&str]) {
+        let default = Self::read(&toml::Table::new(), keys, all, off);
+        for (key, value, default) in [(keys[0], &self.names, &default.names), (keys[1], &self.hidden, &default.hidden)] {
+            if value == default {
+                t.remove(key);
+            } else {
+                t.insert(key.into(), toml::Value::Array(value.iter().map(|n| toml::Value::String((*n).into())).collect()));
+            }
+        }
     }
 
     pub fn names(&self) -> &[&'static str] {
@@ -78,12 +98,7 @@ impl Default for Layout {
 const KEYS: [[&str; 2]; 2] = [["control_buttons", "control_buttons_hidden"], ["control_sections", "control_sections_hidden"]];
 
 pub fn read(t: &toml::Table) -> Layout {
-    let order = |[names, hidden]: [&str; 2], all| {
-        let mut order = Order::new(&crate::hidden::list(t, names), &crate::hidden::list(t, hidden), all);
-        order.hidden.sort_unstable();
-        order
-    };
-    Layout { buttons: order(KEYS[0], &BUTTONS), sections: order(KEYS[1], &SECTIONS) }
+    Layout { buttons: Order::read(t, KEYS[0], &BUTTONS, &[]), sections: Order::read(t, KEYS[1], &SECTIONS, &[]) }
 }
 
 /// Stores the layout; one that is as it comes leaves nothing behind.
@@ -96,16 +111,8 @@ pub fn save(layout: &Layout) -> Result<(), String> {
 }
 
 fn put(t: &mut toml::Table, layout: &Layout) {
-    let list = |names: &[&str]| toml::Value::Array(names.iter().map(|n| toml::Value::String((*n).into())).collect());
-    for ([names, hidden], order, all) in [(KEYS[0], &layout.buttons, &BUTTONS[..]), (KEYS[1], &layout.sections, &SECTIONS[..])] {
-        for (key, value, default) in [(names, &order.names, order.names == all), (hidden, &order.hidden, order.hidden.is_empty())] {
-            if default {
-                t.remove(key);
-            } else {
-                t.insert(key.into(), list(value));
-            }
-        }
-    }
+    layout.buttons.put(t, KEYS[0], &BUTTONS, &[]);
+    layout.sections.put(t, KEYS[1], &SECTIONS, &[]);
 }
 
 #[cfg(test)]
