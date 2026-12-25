@@ -527,7 +527,7 @@ fn playing(app: &App) -> Option<Song> {
         length: m.length.round(),
         url: m.url.clone(),
         sonora: bus.to_lowercase().contains("sonora"),
-        online: app.prefs.borrow().desktop_lyrics_online,
+        online: app.prefs.borrow().desktop_lyrics_online && crate::media::may_look_up(&m),
     })
 }
 

@@ -778,6 +778,29 @@ fn site_name(url: &str) -> Option<String> {
     named.or_else(|| url.starts_with("http").then(|| host.to_string()))
 }
 
+/// Longer than this it's a film, a talk or a mix rather than a song, in seconds.
+const LONGEST_SONG: f64 = 600.0;
+
+/// Whether what plays may be asked for by name on the internet, as a song. What a browser plays
+/// can be anything, so it's to be on a site for music. Chromium and its kin don't tell the page:
+/// sites for music name an album there, and other videos have none.
+pub fn may_look_up(m: &crate::app::Media) -> bool {
+    const MUSIC: [&str; 9] = ["music.youtube.com", "open.spotify.com", "soundcloud.com", "music.apple.com", "deezer.com", "tidal.com", "bandcamp.com", "qobuz.com", "music.amazon.com"];
+    if m.length > LONGEST_SONG {
+        return false;
+    }
+    if !m.bus.as_deref().is_some_and(|b| is_browser(b, &m.player)) {
+        return m.length > 0.0;
+    }
+    match host(&m.url) {
+        // Some browsers don't tell how long it is.
+        Some(h) if MUSIC.iter().any(|s| h == *s || h.strip_suffix(s).is_some_and(|r| r.ends_with('.'))) => true,
+        Some("youtube.com" | "youtu.be") => m.length > 0.0,
+        Some(_) => false,
+        None => m.url.is_empty() && !m.album.is_empty() && m.length > 0.0,
+    }
+}
+
 fn source_label(url: &str, app_name: &str) -> String {
     match site_name(url) {
         Some(site) if !app_name.is_empty() && site != app_name => format!("{site} · {app_name}"),
@@ -934,6 +957,20 @@ mod tests {
         assert!(matches!(timing(&page), Timing::Untimed));
         assert!(is_browser("org.mpris.MediaPlayer2.firefox.instance_1_501", "zen"));
         assert!(!is_browser("org.mpris.MediaPlayer2.spotify", "spotify"));
+    }
+
+    #[test]
+    fn only_what_may_be_a_song_is_looked_up() {
+        let may = |bus: &str, url: &str, album: &str, length: f64| may_look_up(&crate::app::Media { bus: Some(format!("org.mpris.MediaPlayer2.{bus}")), url: url.into(), album: album.into(), length, ..Default::default() });
+        assert!(may("spotify", "", "", 200.0) && may("mpv", "file:///a.flac", "", 600.0));
+        assert!(!may("mpv", "file:///film.mkv", "", 601.0) && !may("mpv", "", "", 0.0));
+        let page = |url: &str, length: f64| may("firefox.instance_1", url, "", length);
+        assert!(page("https://music.youtube.com/watch?v=x", 0.0) && page("https://www.youtube.com/watch?v=x", 200.0) && page("https://band.bandcamp.com/track/x", 200.0));
+        assert!(!page("https://www.youtube.com/watch?v=x", 0.0), "it may be a long one");
+        assert!(!page("https://music.youtube.com/watch?v=x", 3600.0));
+        assert!(!page("https://news.example.org/clip", 90.0) && !page("https://notsoundcloud.com/x", 90.0) && !page("https://example.org/?u=https://deezer.com", 90.0));
+        assert!(!page("file:///home/me/clip.mp4", 90.0) && !page("", 90.0));
+        assert!(may("chromium.instance1", "", "Album", 200.0) && !may("chromium.instance1", "", "", 200.0));
     }
 
     #[test]
