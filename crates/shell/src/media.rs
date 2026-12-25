@@ -781,24 +781,26 @@ fn site_name(url: &str) -> Option<String> {
 /// Longer than this it's a film, a talk or a mix rather than a song, in seconds.
 const LONGEST_SONG: f64 = 600.0;
 
-/// Whether what plays may be asked for by name on the internet, as a song. What a browser plays
-/// can be anything, so it's to be on a site for music. Chromium and its kin don't tell the page:
-/// sites for music name an album there, and other videos have none.
+/// Whether what plays may be asked for by name on the internet, as a song. A music player's is one.
+/// What a browser plays can be anything: it's to name an album, be on a site for music, or say that
+/// it's music. Chromium and its kin don't tell the site.
 pub fn may_look_up(m: &crate::app::Media) -> bool {
     const MUSIC: [&str; 9] = ["music.youtube.com", "open.spotify.com", "soundcloud.com", "music.apple.com", "deezer.com", "tidal.com", "bandcamp.com", "qobuz.com", "music.amazon.com"];
-    if m.length > LONGEST_SONG {
+    if m.length > LONGEST_SONG || m.url.contains("youtube.com/shorts/") {
         return false;
     }
-    if !m.bus.as_deref().is_some_and(|b| is_browser(b, &m.player)) {
-        return m.length > 0.0;
-    }
-    match host(&m.url) {
-        // Some browsers don't tell how long it is.
-        Some(h) if MUSIC.iter().any(|s| h == *s || h.strip_suffix(s).is_some_and(|r| r.ends_with('.'))) => true,
-        Some("youtube.com" | "youtu.be") => m.length > 0.0,
-        Some(_) => false,
-        None => m.url.is_empty() && !m.album.is_empty() && m.length > 0.0,
-    }
+    let browser = m.bus.as_deref().is_some_and(|b| is_browser(b, &m.player));
+    // Some browsers don't tell how long it is, which only a site for music makes up for.
+    let site = || host(&m.url).is_some_and(|h| MUSIC.iter().any(|s| h == *s || h.strip_suffix(s).is_some_and(|r| r.ends_with('.'))));
+    if m.length > 0.0 { !browser || !m.album.is_empty() || site() || says_music(&m.title, &m.artist) } else { browser && site() }
+}
+
+/// Whether a video's own title says that it's a song, or its channel is one that YouTube makes for
+/// an artist's songs.
+fn says_music(title: &str, channel: &str) -> bool {
+    const KINDS: [&str; 12] = ["official video", "official music", "official audio", "official lyric", "music video", "lyric", "visualizer", "visualiser", "(audio)", "[audio]", "video klip", "resmi klip"];
+    let title = title.to_lowercase();
+    channel.ends_with("VEVO") || channel.ends_with(" - Topic") || KINDS.iter().any(|k| title.contains(k))
 }
 
 fn source_label(url: &str, app_name: &str) -> String {
@@ -961,16 +963,30 @@ mod tests {
 
     #[test]
     fn only_what_may_be_a_song_is_looked_up() {
-        let may = |bus: &str, url: &str, album: &str, length: f64| may_look_up(&crate::app::Media { bus: Some(format!("org.mpris.MediaPlayer2.{bus}")), url: url.into(), album: album.into(), length, ..Default::default() });
-        assert!(may("spotify", "", "", 200.0) && may("mpv", "file:///a.flac", "", 600.0));
-        assert!(!may("mpv", "file:///film.mkv", "", 601.0) && !may("mpv", "", "", 0.0));
-        let page = |url: &str, length: f64| may("firefox.instance_1", url, "", length);
-        assert!(page("https://music.youtube.com/watch?v=x", 0.0) && page("https://www.youtube.com/watch?v=x", 200.0) && page("https://band.bandcamp.com/track/x", 200.0));
-        assert!(!page("https://www.youtube.com/watch?v=x", 0.0), "it may be a long one");
+        let may = |bus: &str, url: &str, (title, artist, album): (&str, &str, &str), length: f64| {
+            may_look_up(&crate::app::Media { bus: Some(format!("org.mpris.MediaPlayer2.{bus}")), url: url.into(), title: title.into(), artist: artist.into(), album: album.into(), length, ..Default::default() })
+        };
+        let plain = ("Mockingbird", "Eminem", "");
+        assert!(may("spotify", "", plain, 200.0) && may("mpv", "file:///a.flac", plain, 600.0));
+        assert!(!may("mpv", "file:///film.mkv", plain, 601.0) && !may("mpv", "", plain, 0.0));
+        let page = |url: &str, length: f64| may("firefox.instance_1", url, plain, length);
+        assert!(page("https://music.youtube.com/watch?v=x", 0.0) && page("https://band.bandcamp.com/track/x", 200.0));
         assert!(!page("https://music.youtube.com/watch?v=x", 3600.0));
-        assert!(!page("https://news.example.org/clip", 90.0) && !page("https://notsoundcloud.com/x", 90.0) && !page("https://example.org/?u=https://deezer.com", 90.0));
-        assert!(!page("file:///home/me/clip.mp4", 90.0) && !page("", 90.0));
-        assert!(may("chromium.instance1", "", "Album", 200.0) && !may("chromium.instance1", "", "", 200.0));
+        for url in ["https://www.youtube.com/watch?v=x", "https://news.example.org/clip", "https://notsoundcloud.com/x", "https://example.org/?u=https://deezer.com", "file:///home/me/clip.mp4", ""] {
+            assert!(!page(url, 90.0), "{url}");
+        }
+        // In any browser, with or without the page.
+        for (bus, url) in [("firefox.instance_1", "https://www.youtube.com/watch?v=x"), ("chromium.instance1", "")] {
+            let video = |song, length| may(bus, url, song, length);
+            for song in [("Mockingbird", "Eminem", "Encore"), ("Eminem - Rap God (Explicit)", "EminemVEVO", ""), ("Roscoe", "Midlake - Topic", ""), ("Yellow (Official Video)", "Coldplay", ""), ("Band - Song [Lyrics]", "Someone", "")] {
+                assert!(video(song, 200.0), "{song:?}");
+                assert!(!video(song, 0.0) && !video(song, 601.0), "it may be a long one");
+                assert!(!may("firefox.instance_1", "https://www.youtube.com/shorts/x", song, 50.0), "{song:?}, in short");
+            }
+            for song in [plain, ("GTA 6'da Tanıdık Seslendirme Sanatçıları", "gthorse", ""), ("Game - Official Trailer", "Studio", ""), ("My new guitar", "Music Corner", "")] {
+                assert!(!video(song, 200.0), "{song:?}");
+            }
+        }
     }
 
     #[test]

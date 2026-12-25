@@ -15,7 +15,6 @@ mod geom;
 mod icons;
 mod lean;
 pub mod lrc;
-pub mod lyricsfile;
 pub mod lyrics;
 mod palette;
 mod player;
@@ -28,6 +27,7 @@ mod script;
 mod scene;
 #[allow(clippy::arc_with_non_send_sync)]
 mod text;
+pub mod ttml;
 
 pub use beat::{Beat, Ear};
 pub use color::Rgba;

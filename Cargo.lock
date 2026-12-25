@@ -299,6 +299,7 @@ dependencies = [
  "kit",
  "libc",
  "pulseaudio",
+ "roxmltree",
  "serde",
  "serde_json",
  "toml",

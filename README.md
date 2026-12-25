@@ -225,3 +225,4 @@ screen checks your password in a separate process. More in
 ## License
 
 [MIT](LICENSE). Fonts and crates keep their own licenses.
+Lyrics come from [lrc.red](https://lrc.red).

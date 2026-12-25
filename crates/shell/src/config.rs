@@ -149,7 +149,7 @@ pub struct Config {
     pub desktop_system_gpu: bool,
     pub desktop_system_temp: bool,
     pub desktop_screentime_bg: bool,
-    /// Looks each song's lyrics up on lrclib.net, unless they're in a file beside it. On unless turned off.
+    /// Looks each song's lyrics up on lrc.red, unless they're in a file beside it. On unless turned off.
     pub desktop_lyrics_online: bool,
     /// The words move with the music.
     pub desktop_lyrics_beat: bool,
@@ -434,7 +434,7 @@ pub struct Prefs {
     pub desktop_system_gpu: bool,
     pub desktop_system_temp: bool,
     pub desktop_screentime_bg: bool,
-    /// Looks each song's lyrics up on lrclib.net, unless they're in a file beside it. On unless turned off.
+    /// Looks each song's lyrics up on lrc.red, unless they're in a file beside it. On unless turned off.
     pub desktop_lyrics_online: bool,
     pub desktop_lyrics_beat: bool,
     pub desktop_lyrics_alone: bool,
