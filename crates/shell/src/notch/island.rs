@@ -1,6 +1,8 @@
 //! The island's head: clock, privacy lights, volume, notifications and the call/media peeks.
 
 use super::*;
+use crate::gsr::Mode;
+use crate::privacy::Light;
 use crate::feel;
 
 impl View {
@@ -94,25 +96,23 @@ impl View {
     }
 
     pub(super) fn draw_lights(&self, s: &gtk::Snapshot, now: i64) {
-        let (screen, capture) = (self.dots[0].value(now).clamp(0.0, 1.0), self.dots[1].value(now).clamp(0.0, 1.0));
-        if screen < 0.01 && capture < 0.01 {
-            return;
-        }
         let mid = self.header() / 2.0;
         // The outermost light sits as far from the right edge as from the top and bottom.
-        let edge = CX + self.w.value(now) / 2.0 - mid;
-        let mut x = edge;
-        for (alpha, color) in [(capture, self.capture.get()), (screen, RED)] {
-            if alpha < 0.01 {
+        let mut x = CX + self.w.value(now) / 2.0 - mid;
+        let replay = self.feel.on(Hot::Lights, self.taping.get() == Mode::Replay, now);
+        let tape = Light::Record(Mode::Replay).color().mix(Light::Record(Mode::Record).color(), replay);
+        for (shown, color) in self.lights.iter().zip([tape, Light::Screen.color(), Light::Camera.color(), Light::Mic.color()]) {
+            let shown = shown.value(now).clamp(0.0, 1.0);
+            if shown < 0.01 {
                 continue;
             }
-            for (r, a) in [(6.0 * (0.6 + 0.4 * alpha), 0.22 * alpha), (3.5 * (0.5 + 0.5 * alpha), alpha)] {
+            for (r, a) in [(6.0 * (0.6 + 0.4 * shown), 0.22 * shown), (3.5 * (0.5 + 0.5 * shown), shown)] {
                 let dot = graphene::Rect::new((x - r) as f32, (mid - r) as f32, (2.0 * r) as f32, (2.0 * r) as f32);
                 s.push_rounded_clip(&gsk::RoundedRect::from_rect(dot, r as f32));
                 s.append_color(&color.alpha(a).rgba(), &dot);
                 s.pop();
             }
-            x -= 12.0 * alpha;
+            x -= LIGHT * shown;
         }
     }
 
@@ -120,7 +120,7 @@ impl View {
     pub(super) fn lights_rect(&self) -> Option<Rect> {
         let n = self.app.lights.borrow().count();
         let edge = CX + SHEET_W / 2.0 - self.header() / 2.0;
-        let w = 12.0 * n.saturating_sub(1) as f64;
+        let w = LIGHT * n.saturating_sub(1) as f64;
         (n > 0).then(|| Rect { x: edge - w - 9.0, y: 0.0, w: w + 22.0, h: self.header() })
     }
 

@@ -69,9 +69,17 @@ fn pictures(dump: &Value, name: impl Fn(u32) -> String) -> Found {
     found
 }
 
+fn dump() -> Value {
+    Command::new("pw-dump").stdin(Stdio::null()).stderr(Stdio::null()).output().ok().and_then(|o| serde_json::from_slice(&o.stdout).ok()).unwrap_or(Value::Null)
+}
+
+/// Whether anyone gets a picture of the screen through PipeWire now. Takes a moment.
+pub fn shared() -> bool {
+    !pictures(&dump(), program).screen.is_empty()
+}
+
 fn search() -> Found {
-    let dump = Command::new("pw-dump").stdin(Stdio::null()).stderr(Stdio::null()).output().ok().and_then(|o| serde_json::from_slice(&o.stdout).ok()).unwrap_or(Value::Null);
-    let mut found = pictures(&dump, program);
+    let mut found = pictures(&dump(), program);
     for pid in holders().1.into_iter().filter(|p| maps(*p)) {
         let who = program(pid);
         if !SERVERS.contains(&who.as_str()) {
@@ -92,7 +100,7 @@ fn search() -> Found {
 pub fn look(app: &Rc<App>) {
     let used = {
         let l = app.lights.borrow();
-        !l.camera.is_empty() || l.sharing()
+        !l.camera.is_empty() || l.screen > 0 || l.record.is_some()
     };
     if !used || BUSY.replace(true) {
         return;
@@ -127,19 +135,21 @@ fn list(lights: &Lights, camera: Vec<String>, screen: Vec<String>) -> Vec<(Light
     if !lights.camera.is_empty() {
         out.push((Light::Camera, some(camera)));
     }
-    if !lights.mic.is_empty() {
-        out.push((Light::Mic, lights.mic.join(", ")));
+    let taped = lights.taped && lights.record.is_some();
+    let mic: Vec<&str> = lights.mic.iter().map(String::as_str).chain(taped.then_some("Screen recorder")).collect();
+    if !mic.is_empty() {
+        out.push((Light::Mic, mic.join(", ")));
     }
     if let Some(mode) = lights.record {
-        out.push((Light::Record, match mode {
+        out.push((Light::Record(mode), match mode {
             crate::gsr::Mode::Record => "Screen recorder",
             crate::gsr::Mode::Replay => "Instant replay",
             crate::gsr::Mode::Stream => "Live stream",
         }.into()));
     }
-    // While digit records, the compositor's word on sharing is digit's own; others are still told of.
+    // Digit's own recorder has its row; others are still told of.
     let screen: Vec<String> = screen.into_iter().filter(|n| lights.record.is_none() || n != "Screen recorder").collect();
-    if lights.screen > 0 && lights.record.is_none() || lights.record.is_some() && !screen.is_empty() {
+    if lights.screen > 0 || lights.record.is_some() && !screen.is_empty() {
         out.push((Light::Screen, some(screen)));
     }
     out
@@ -177,12 +187,23 @@ mod tests {
 
     #[test]
     fn each_thing_in_use_has_a_row() {
-        let mut l = Lights { mic: vec!["Discord".into(), "Firefox".into()], screen: 1, ..Lights::default() };
+        let mut l = Lights { mic: vec!["Discord".into(), "Firefox".into()], screen: 1, taped: true, ..Lights::default() };
         assert_eq!(list(&l, vec![], vec![]), [(Light::Mic, "Discord, Firefox".into()), (Light::Screen, "An app".into())]);
         // Digit's own recorder is told of once, and whoever shares the screen besides it too.
-        l.record = Some(crate::gsr::Mode::Replay);
-        assert_eq!(list(&l, vec![], vec!["Screen recorder".into()])[1..], [(Light::Record, "Instant replay".into())]);
-        assert_eq!(list(&l, vec![], vec!["Screen recorder".into(), "Discord".into()])[2..], [(Light::Screen, "Discord".into())]);
+        let replay = crate::gsr::Mode::Replay;
+        l.record = Some(replay);
+        assert_eq!(list(&l, vec![], vec!["Screen recorder".into(), "Discord".into()]), [(Light::Mic, "Discord, Firefox, Screen recorder".into()), (Light::Record(replay), "Instant replay".into()), (Light::Screen, "Discord".into())]);
+        l.screen = 0;
+        assert_eq!(list(&l, vec![], vec!["Screen recorder".into()])[1..], [(Light::Record(replay), "Instant replay".into())]);
         assert!(list(&Lights::default(), vec![], vec!["Discord".into()]).is_empty());
+    }
+
+    #[test]
+    fn digits_own_recorder_has_only_its_own_light() {
+        let mut l = Lights { taped: true, record: Some(crate::gsr::Mode::Replay), ..Lights::default() };
+        assert_eq!(l.shown(), [true, false, false, false]);
+        l.screen = 1;
+        l.mic.push("Discord".into());
+        assert_eq!(l.shown(), [true, true, false, true]);
     }
 }

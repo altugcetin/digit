@@ -32,6 +32,9 @@ struct Run {
     paused: Option<i64>,
     held: i64,
     replay: u32,
+    /// It gets the screen through the portal, which the compositor tells of as a cast.
+    #[serde(default)]
+    portal: bool,
 }
 
 #[derive(Default)]
@@ -98,6 +101,16 @@ pub fn status() -> Option<Status> {
         let paused = r.paused.map_or(0, |p| now - p);
         Some(Status { mode: r.mode, taping: r.taping.is_some(), paused: r.paused.is_some(), secs: ((now - from - r.held - paused).max(0) / 1_000_000) as u64, replay: r.replay })
     })
+}
+
+/// Whether the recorder itself is a cast to the compositor.
+pub fn casting() -> bool {
+    ENGINE.with(|e| e.borrow().run.as_ref().is_some_and(|r| r.portal))
+}
+
+/// Whether `pid` is digit's own recorder.
+pub fn owns(pid: i32) -> bool {
+    ENGINE.with(|e| e.borrow().run.as_ref().is_some_and(|r| r.pid == pid))
 }
 
 pub fn busy() -> bool {
@@ -374,15 +387,15 @@ fn start_on(app: &Rc<App>, mode: Mode, pick: Option<&'static str>) {
     }
     crate::gamebar::changed();
     glib::spawn_future_local(async move {
-        let built = target(pick).await.and_then(|(target, region)| argv(mode, &target, region.as_deref()));
-        let spawned = built.and_then(|(a, replay)| {
+        let built = target(pick).await.and_then(|(target, region)| argv(mode, &target, region.as_deref()).map(|(a, replay)| (a, replay, target == "portal")));
+        let spawned = built.and_then(|(a, replay, portal)| {
             let launcher = gio::SubprocessLauncher::new(gio::SubprocessFlags::STDIN_PIPE | gio::SubprocessFlags::STDOUT_SILENCE);
             launcher.set_stderr_file_path(Some(log_file()));
             let refs: Vec<&OsStr> = a.iter().map(OsStr::new).collect();
-            launcher.spawn(&refs).map(|p| (p, replay)).map_err(|e| e.to_string())
+            launcher.spawn(&refs).map(|p| (p, replay, portal)).map_err(|e| e.to_string())
         });
         ENGINE.with(|e| e.borrow_mut().starting = false);
-        let (p, replay) = match spawned {
+        let (p, replay, portal) = match spawned {
             Ok(x) => x,
             Err(e) => {
                 if !e.is_empty() {
@@ -394,7 +407,7 @@ fn start_on(app: &Rc<App>, mode: Mode, pick: Option<&'static str>) {
         };
         let Some(pid) = p.identifier().and_then(|i| i.parse::<i32>().ok()) else { return };
         let now = glib::real_time();
-        let run = Run { pid, mode, since: now, taping: (mode == Mode::Record).then_some(now), paused: None, held: 0, replay };
+        let run = Run { pid, mode, since: now, taping: (mode == Mode::Record).then_some(now), paused: None, held: 0, replay, portal };
         ENGINE.with(|e| e.borrow_mut().run = Some(run));
         save();
         changed();
@@ -577,7 +590,7 @@ mod identity_tests {
 
     #[test]
     fn stale_pause_and_stop_replies_leave_the_new_recording_untouched() {
-        let mut run = Some(Run { pid: 42, since: 200, mode: Mode::Record, taping: Some(200), paused: None, held: 0, replay: 60 });
+        let mut run = Some(Run { pid: 42, since: 200, mode: Mode::Record, taping: Some(200), paused: None, held: 0, replay: 60, portal: false });
         assert!(!update_run(&mut run, (42, 100), |r| r.paused = Some(300)));
         assert!(!update_run(&mut run, (42, 100), |r| r.taping = None));
         assert_eq!(run.as_ref().unwrap().paused, None);

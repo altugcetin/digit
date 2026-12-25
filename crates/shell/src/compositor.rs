@@ -457,7 +457,11 @@ fn hypr_events(tx: async_channel::Sender<Feed>) {
             if !snapshot(&tx, &mut last) {
                 return;
             }
-            let mut casts = 0usize;
+            // The events only tell of changes: a share that's on already is asked for.
+            let mut casts = usize::from(crate::privacy::shared());
+            if casts > 0 && tx.send_blocking(Feed::Casts(casts)).is_err() {
+                return;
+            }
             for line in BufReader::new(stream).lines() {
                 let Ok(line) = line else { break };
                 let (event, data) = line.split_once(">>").unwrap_or((line.as_str(), ""));
@@ -521,8 +525,9 @@ pub fn watch(app: &std::rc::Rc<crate::app::App>) {
         while let Ok(feed) = rx.recv().await {
             let Some(app) = weak.upgrade() else { break };
             match feed {
-                // digit's own recorder shows as recording, not as someone sharing the screen.
-                Feed::Casts(n) if n > 0 && crate::gsr::status().is_some() => {}
+                // digit's own recorder shows as recording, not as someone sharing the screen. Only what
+                // it gets through the portal is a cast.
+                Feed::Casts(n) if n > 0 && crate::gsr::casting() => {}
                 // A screenshot is a cast that starts and stops within a moment; only a cast that is
                 // still on (or starts again) a second later counts as sharing the screen.
                 Feed::Casts(n) if n > 0 => {

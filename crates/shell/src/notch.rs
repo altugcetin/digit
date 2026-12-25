@@ -38,6 +38,8 @@ const LEFT: f64 = CX - SHEET_W / 2.0 + SIDE_PAD;
 const RIGHT: f64 = CX + SHEET_W / 2.0 - SIDE_PAD;
 /// The open sheet's depth while it's being arranged.
 const EDIT_DEPTH: f64 = 229.0;
+/// From one of the privacy lights to the next.
+const LIGHT: f64 = 12.0;
 /// From one of the Nook tab's buttons to the next.
 const PITCH: f64 = 52.0;
 const FILES_W: f64 = 452.0;
@@ -265,8 +267,10 @@ struct View {
     tuning: bool,
     tune: Tween,
     sliding: bool,
-    dots: [Tween; 2],
-    capture: std::cell::Cell<Rgb>,
+    /// The privacy lights, in the order of `Lights::shown`.
+    lights: [Tween; 4],
+    /// What the recorder does or last did, for its light to fade out as it was.
+    taping: std::cell::Cell<crate::gsr::Mode>,
     hush: Tween,
     panel_triggers: Vec<gtk::Window>,
     /// Catches clicks elsewhere while the notch is open in "click" mode; the notch itself is cut out of it.
@@ -410,8 +414,8 @@ impl Notch {
             tuning: false,
             tune: Tween::still(0.0),
             sliding: false,
-            dots: [Tween::still(0.0); 2],
-            capture: std::cell::Cell::new(ORANGE),
+            lights: [Tween::still(0.0); 4],
+            taping: std::cell::Cell::new(crate::gsr::Mode::Record),
             hush: Tween::still(1.0),
             panel_triggers: Vec::new(),
             scrim: None,
@@ -1390,7 +1394,7 @@ impl View {
 
     fn room(&self) -> f64 {
         let n = self.app.lights.borrow().count();
-        if n == 0 { 0.0 } else { 8.0 + 12.0 * n as f64 }
+        if n == 0 { 0.0 } else { 8.0 + LIGHT * n as f64 }
     }
 
     /// Left edge for a leading icon or disc `size` tall: as far from the shape's left edge as
@@ -1520,10 +1524,11 @@ impl View {
         }
         {
             let lights = self.app.lights.borrow();
-            self.dots[0].go(if lights.sharing() { 1.0 } else { 0.0 }, now, 320, motion::STANDARD);
-            self.dots[1].go(if lights.capture() { 1.0 } else { 0.0 }, now, 320, motion::STANDARD);
-            if lights.capture() {
-                self.capture.set(if lights.camera.is_empty() { ORANGE } else { GREEN });
+            for (light, on) in self.lights.iter_mut().zip(lights.shown()) {
+                light.go(if on { 1.0 } else { 0.0 }, now, 320, motion::STANDARD);
+            }
+            if let Some(mode) = lights.record {
+                self.taping.set(mode);
             }
         }
         let playing = self.app.media.borrow().playing;
@@ -1590,7 +1595,7 @@ impl View {
             self.shadow.go(shadow, now, 360, motion::STANDARD);
         }
         let tweens = [&self.w, &self.depth, &self.r, &self.fade, &self.sheet, &self.back, &self.meter, &self.art_scale, &self.fill, &self.tune, &self.hush, &self.page, &self.flip, &self.float, &self.widen, &self.menu, &self.glass, &self.shadow, &self.over_in, &self.bar_away, &self.notch_away];
-        let moving = self.feel.busy(now) || tweens.into_iter().chain(self.glow.iter()).chain(self.dots.iter()).any(|t| !t.settled(now));
+        let moving = self.feel.busy(now) || tweens.into_iter().chain(self.glow.iter()).chain(self.lights.iter()).any(|t| !t.settled(now));
         let rolling = !motion::reduced() && self.roll.iter().flatten().any(|t| now < t + ROLL);
         let showing = self.pill.showing();
         let pill = self.pill.step(now);

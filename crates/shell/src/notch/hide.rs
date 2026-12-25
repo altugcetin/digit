@@ -37,7 +37,7 @@ impl View {
         }
         let held = self.near || self.strip.as_ref().is_some_and(|s| s.held().is_some());
         let lights = self.app.lights.borrow();
-        let busy = self.open || self.dropping || self.pill.showing() || lights.sharing() || lights.capture() || !matches!(self.want, Head::Idle(_));
+        let busy = self.open || self.dropping || self.pill.showing() || lights.count() > 0 || !matches!(self.want, Head::Idle(_));
         let empty = !crate::intro::playing() && empty(&self.app.spaces.borrow(), &self.output);
         away(&self.app.prefs.borrow().menubar_hide, empty, held, busy, self.app.wide())
     }

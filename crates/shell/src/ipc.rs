@@ -188,7 +188,7 @@ async fn handle(app: &Rc<App>, words: &[String]) -> String {
                 // An optional name tries long ones: demo output GA104 High Definition Audio Controller
                 "output" => Peek::Output { name: Some(words[2..].join(" ")).filter(|n| !n.is_empty()).unwrap_or_else(|| "AirPods Pro".into()).chars().take(64).collect(), icon: "headphones" },
                 "dnd" => Peek::Mode { icon: "bedtime", label: "Do not disturb", on: true },
-                "recording" => Peek::Privacy { light: crate::privacy::Light::Record, who: "Started".into() },
+                "recording" => Peek::Privacy { light: crate::privacy::Light::Record(crate::gsr::Mode::Record), who: "Started".into() },
                 "keyboard" => Peek::Osd { icon: "keyboard", text: "Turkish".into(), level: None },
                 "brightness" => Peek::Osd { icon: "light_mode", text: "Brightness".into(), level: Some(0.6) },
                 _ => return "demo battery | gadget | device | unplugged | output [name] | dnd | keyboard | brightness | recording".into(),

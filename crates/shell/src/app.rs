@@ -495,16 +495,17 @@ impl App {
             Some((Light::Mic, who.clone()))
         } else if before.camera.is_empty() && !after.camera.is_empty() {
             Some((Light::Camera, "In use".into()))
-        } else if after.record.is_some() && after.record != before.record {
-            let who = match after.record {
+        } else if let Some(mode) = after.record.filter(|_| after.record != before.record) {
+            use crate::gsr::Mode;
+            let (mode, who) = match mode {
                 // It ran all along under a recording that ended.
-                Some(crate::gsr::Mode::Replay) if before.record.is_some() => "Stopped",
-                Some(crate::gsr::Mode::Replay) => "Instant replay on",
-                Some(crate::gsr::Mode::Stream) => "Live",
-                _ => "Started",
+                Mode::Replay if before.record.is_some() => (Mode::Record, "Stopped"),
+                Mode::Replay => (mode, "Instant replay on"),
+                Mode::Stream => (mode, "Live"),
+                Mode::Record => (mode, "Started"),
             };
-            Some((Light::Record, who.into()))
-        } else if before.screen == 0 && after.screen > 0 && after.record.is_none() && crate::privacy::shared_anew(self.shared_until.get(), now) {
+            Some((Light::Record(mode), who.into()))
+        } else if before.screen == 0 && after.screen > 0 && crate::privacy::shared_anew(self.shared_until.get(), now) {
             Some((Light::Screen, "Started".into()))
         } else {
             None

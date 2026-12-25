@@ -1,4 +1,5 @@
 use crate::app::App;
+use crate::gsr::Mode;
 use gtk::{gio, glib};
 use std::cell::{Cell, RefCell};
 use std::ffi::{CStr, CString};
@@ -7,14 +8,15 @@ use std::rc::Rc;
 use std::time::Duration;
 
 mod users;
-pub use users::{look, uses};
+pub use users::{look, shared, uses};
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Light {
     Camera,
     Mic,
     Screen,
-    Record,
+    /// Digit's own recorder, and what it's doing.
+    Record(Mode),
 }
 
 impl Light {
@@ -23,15 +25,19 @@ impl Light {
             Light::Camera => "videocam",
             Light::Mic => "mic",
             Light::Screen => "screen_share",
-            Light::Record => "radio_button_checked",
+            Light::Record(Mode::Record) => "radio_button_checked",
+            Light::Record(Mode::Replay) => "replay",
+            Light::Record(Mode::Stream) => "sensors",
         }
     }
 
     pub fn color(self) -> kit::palette::Rgb {
         match self {
-            Light::Camera => kit::palette::GREEN,
-            Light::Mic => kit::palette::Rgb::new(1.0, 0.62, 0.04),
-            Light::Screen | Light::Record => kit::palette::RED,
+            Light::Camera => kit::palette::RED,
+            Light::Mic => kit::palette::GREEN,
+            Light::Screen => kit::palette::Rgb::new(1.0, 0.84, 0.04),
+            Light::Record(Mode::Replay) => kit::palette::Rgb::new(0.25, 0.61, 1.0),
+            Light::Record(_) => kit::palette::Rgb::new(0.75, 0.35, 0.95),
         }
     }
 
@@ -40,7 +46,7 @@ impl Light {
             Light::Camera => "Camera",
             Light::Mic => "Microphone",
             Light::Screen => "Screen sharing",
-            Light::Record => "Recording",
+            Light::Record(_) => "Recording",
         }
     }
 }
@@ -48,24 +54,25 @@ impl Light {
 #[derive(Clone, Default, PartialEq)]
 pub struct Lights {
     pub camera: Vec<String>,
+    /// Who listens to the microphone, digit's own recorder aside.
     pub mic: Vec<String>,
+    /// Digit's own recorder has the microphone in what it records.
+    pub taped: bool,
     pub talk: Vec<String>,
+    /// Who shares the screen, digit's own recorder aside.
     pub screen: usize,
-    /// What digit's own recorder is doing; it stands in for the screen sharing light.
-    pub record: Option<crate::gsr::Mode>,
+    /// What digit's own recorder is doing.
+    pub record: Option<Mode>,
 }
 
 impl Lights {
-    pub fn capture(&self) -> bool {
-        !self.camera.is_empty() || !self.mic.is_empty()
+    /// Which of the recorder, the screen, the camera and the microphone show, from the right.
+    pub fn shown(&self) -> [bool; 4] {
+        [self.record.is_some(), self.screen > 0, !self.camera.is_empty(), !self.mic.is_empty()]
     }
 
     pub fn count(&self) -> usize {
-        usize::from(self.capture()) + usize::from(self.sharing())
-    }
-
-    pub fn sharing(&self) -> bool {
-        self.screen > 0 || self.record.is_some()
+        self.shown().into_iter().filter(|on| *on).count()
     }
 }
 

@@ -38,6 +38,8 @@ struct Stream {
     owner: String,
     name: String,
     binary: String,
+    /// 0 when it doesn't say.
+    pid: i32,
     duplex: bool,
     muted: bool,
 }
@@ -222,7 +224,7 @@ impl Link {
             let me = owner(&o.props);
             let name = text(&o.props, protocol::Prop::ApplicationName);
             let duplex = has_playback(&me, &name, &playing);
-            names.push(Stream { source: o.source_index, index: o.index, name, binary: text(&o.props, protocol::Prop::ApplicationProcessBinary), owner: me, duplex, muted: o.muted });
+            names.push(Stream { source: o.source_index, index: o.index, name, binary: text(&o.props, protocol::Prop::ApplicationProcessBinary), pid: text(&o.props, protocol::Prop::ApplicationProcessId).parse().unwrap_or(0), owner: me, duplex, muted: o.muted });
         }
         let muted = server.default_source_name.as_ref().and_then(|d| sources.iter().find(|s| s.name.as_c_str() == d.as_c_str())).map(|s| s.muted);
         Some((names, muted))
@@ -820,7 +822,12 @@ pub fn start(app: &Rc<App>) {
                     let mut names: Vec<String> = Vec::new();
                     let mut talk: Vec<String> = Vec::new();
                     let guarded = guard(&app, &pairs);
+                    let mut taped = false;
                     for s in &pairs {
+                        if crate::gsr::owns(s.pid) {
+                            taped |= !s.muted;
+                            continue;
+                        }
                         let who = speaker(&app, &s.name, &s.binary);
                         if s.duplex && !talk.contains(&who) {
                             talk.push(who.clone());
@@ -832,6 +839,7 @@ pub fn start(app: &Rc<App>) {
                     app.set_lights(|l| {
                         l.mic = names;
                         l.talk = talk;
+                        l.taped = taped;
                     });
                 }
                 News::Sink { sink, seq, show } => {
@@ -873,7 +881,7 @@ mod tests {
     #[test]
     fn only_a_recent_call_switch_extends_the_idle_deadline() {
         let mut calls = Calls::default();
-        let mut s = Stream { source: 1, index: 7, owner: String::new(), name: "Discord".into(), binary: String::new(), duplex: true, muted: false };
+        let mut s = Stream { source: 1, index: 7, owner: String::new(), name: "Discord".into(), binary: String::new(), pid: 0, duplex: true, muted: false };
         calls.observe(&[s.clone()], 0);
         calls.observe(&[], 100);
         s.duplex = false;
