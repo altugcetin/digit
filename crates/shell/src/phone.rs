@@ -37,19 +37,23 @@ pub struct Phone {
 #[derive(Clone, Copy, PartialEq)]
 pub enum Action {
     Ring,
-    Ping,
     Clipboard,
     Browse,
     Mirror,
 }
 
-pub const ACTIONS: [(Action, &str, &str); 5] = [
+const ACTIONS: [(Action, &str, &str); 4] = [
     (Action::Mirror, "cast", "Mirror screen"),
     (Action::Ring, "ring_volume", "Ring"),
-    (Action::Ping, "vibration", "Ping"),
     (Action::Clipboard, "content_paste_go", "Send clipboard"),
     (Action::Browse, "folder_open", "Browse files"),
 ];
+
+struct Call {
+    label: String,
+    /// Until when it shows; one going on shows until it ends.
+    until: Option<i64>,
+}
 
 #[derive(Default)]
 struct State {
@@ -59,8 +63,10 @@ struct State {
     paired: Vec<Paired>,
     /// The device picked in the switcher, if any.
     chosen: Option<String>,
-    /// The latest call, as "Incoming call from …" and when it came.
-    call: Option<(String, i64)>,
+    /// The latest call, as "Incoming call from …".
+    call: Option<Call>,
+    /// scrcpy is installed, so the screen can be mirrored.
+    scrcpy: bool,
     /// A short status line from the last action, such as why mirroring failed, and when it was set.
     note: Option<(String, i64)>,
     loading: bool,
@@ -130,7 +136,25 @@ pub fn daemon() -> bool {
 
 pub fn call() -> Option<String> {
     let now = glib::monotonic_time();
-    STATE.with(|s| s.borrow().call.clone()).filter(|(_, at)| now - at < 10 * 60 * 1_000_000).map(|(c, _)| c)
+    STATE.with(|s| s.borrow().call.as_ref().filter(|c| c.until.is_none_or(|until| now < until)).map(|c| c.label.clone()))
+}
+
+/// The buttons for the phone, as an action, its icon and its name.
+pub fn actions() -> Vec<(Action, &'static str, &'static str)> {
+    let scrcpy = STATE.with(|s| s.borrow().scrcpy);
+    ACTIONS.into_iter().filter(|a| a.0 != Action::Mirror || scrcpy).collect()
+}
+
+/// What a telephony event of KDE Connect says about the call with `who`: its line, and for how
+/// many seconds it shows (None: until the call ends). None for an event that ends or isn't one.
+fn call_line(event: &str, who: &str) -> Option<(String, Option<i64>)> {
+    match event {
+        // Up to 26.12 the daemon doesn't tell that a call was picked up or ended.
+        "callReceived" | "ringing" => Some((format!("Incoming call from {who}"), Some(60))),
+        "missedCall" => Some((format!("Missed call from {who}"), Some(600))),
+        "talking" => Some((format!("On a call with {who}"), None)),
+        _ => None,
+    }
 }
 
 async fn call_bus(conn: &gio::DBusConnection, path: &str, iface: &str, method: &str, args: Option<glib::Variant>) -> Option<glib::Variant> {
@@ -252,6 +276,7 @@ pub fn refresh(app: &Rc<App>) {
             return true;
         }
         s.loading = true;
+        s.scrcpy = glib::find_program_in_path("scrcpy").is_some();
         false
     });
     if busy {
@@ -266,6 +291,10 @@ pub fn refresh(app: &Rc<App>) {
         let again = STATE.with(|s| {
             let mut s = s.borrow_mut();
             (s.daemon, s.paired, s.phone) = result;
+            // Out of reach, the phone can't tell when its call ends.
+            if !s.phone.as_ref().is_some_and(|p| p.reachable) {
+                s.call.take_if(|c| c.until.is_none());
+            }
             s.loading = false;
             std::mem::take(&mut s.again)
         });
@@ -295,13 +324,17 @@ fn watch(app: &Rc<App>) {
             if sig.interface_name == "org.kde.kdeconnect.device.telephony" && sig.signal_name == "callReceived" {
                 let (event, number, contact): (String, String, String) = sig.parameters.get().unwrap_or_default();
                 let who = if contact.is_empty() { number } else { contact };
-                let label = match event.as_str() {
-                    "ringing" => format!("Incoming call from {who}"),
-                    "missedCall" => format!("Missed call from {who}"),
-                    "talking" => format!("On a call with {who}"),
-                    _ => return,
-                };
-                STATE.with(|s| s.borrow_mut().call = Some((label, glib::monotonic_time())));
+                let line = call_line(&event, &who);
+                if let Some((_, Some(secs))) = line {
+                    // Clear it from the screen once it expires.
+                    let weak = weak.clone();
+                    glib::timeout_add_seconds_local_once(secs as u32 + 1, move || {
+                        if let Some(app) = weak.upgrade() {
+                            app.redraw();
+                        }
+                    });
+                }
+                STATE.with(|s| s.borrow_mut().call = line.map(|(label, secs)| Call { label, until: secs.map(|s| glib::monotonic_time() + s * 1_000_000) }));
             }
             if pending.replace(true) {
                 return;
@@ -332,7 +365,6 @@ pub fn act(app: &Rc<App>, action: Action) {
     let base = format!("/modules/kdeconnect/devices/{}", p.id);
     match action {
         Action::Ring => device_call(format!("{base}/findmyphone"), "org.kde.kdeconnect.device.findmyphone", "ring", None),
-        Action::Ping => device_call(format!("{base}/ping"), "org.kde.kdeconnect.device.ping", "sendPing", None),
         Action::Clipboard => device_call(format!("{base}/clipboard"), "org.kde.kdeconnect.device.clipboard", "sendClipboard", None),
         Action::Browse => device_call(format!("{base}/sftp"), "org.kde.kdeconnect.device.sftp", "startBrowsing", None),
         Action::Mirror => mirror(app, &p),
@@ -343,10 +375,6 @@ pub fn act(app: &Rc<App>, action: Action) {
 /// otherwise over Wi-Fi at the address KDE Connect knows (which needs wireless debugging).
 fn mirror(app: &Rc<App>, p: &Phone) {
     let weak = Rc::downgrade(app);
-    if glib::find_program_in_path("scrcpy").is_none() {
-        set_note(&weak, "Install scrcpy to mirror the screen");
-        return;
-    }
     let (name, address) = (p.name.clone(), p.address.clone());
     set_note(&weak, "Starting screen mirror…");
     glib::spawn_future_local(async move {
@@ -381,4 +409,17 @@ fn mirror(app: &Rc<App>, p: &Phone) {
 
 pub fn dismiss(note: &Note) {
     device_call(note.path.clone(), "org.kde.kdeconnect.device.notifications.notification", "dismiss", None);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::call_line;
+
+    #[test]
+    fn calls_show_while_they_ring_and_go_when_they_end() {
+        assert_eq!(call_line("callReceived", "Ada"), Some(("Incoming call from Ada".into(), Some(60))));
+        assert_eq!(call_line("talking", "Ada"), Some(("On a call with Ada".into(), None)));
+        assert_eq!(call_line("missedCall", "Ada"), Some(("Missed call from Ada".into(), Some(600))));
+        assert_eq!(call_line("callEnded", "Ada"), None);
+    }
 }

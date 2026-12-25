@@ -61,26 +61,11 @@ impl Notch {
             let now = App::now();
             let inside = at.is_some_and(|(x, y)| v.over_body(x, y, now));
             let was = v.hovered;
-            let hot = at.and_then(|(x, y)| v.hot_at(x, y, now));
-            let changed = hot != v.hot;
-            if changed {
-                v.hot = hot;
-                for i in 0..v.glow.len() {
-                    let on = hot.map(Hot::index) == Some(i);
-                    v.glow[i].go(if on { 1.0 } else { 0.0 }, now, if on { 160 } else { 280 }, motion::STANDARD);
-                }
-                // A tile stays lit under its own button.
-                let tile = match hot {
-                    Some(Hot::Remove(i)) => Some(Hot::Tile(i)),
-                    _ => None,
-                };
-                let keys: Vec<Hot> = hot.into_iter().chain(tile).collect();
-                v.feel.hover(&keys, now);
-            }
-            if changed && hot == Some(Hot::Lights) {
+            let changed = v.aim(now);
+            if changed && v.hot == Some(Hot::Lights) {
                 crate::privacy::look(&v.app);
             }
-            (v.canvas.clone(), changed.then_some(hot.is_some_and(|h| h != Hot::Lights)), inside, was)
+            (v.canvas.clone(), changed.then_some(v.hot.is_some_and(|h| h != Hot::Lights)), inside, was)
         };
         if inside != was {
             self.hover(inside);
@@ -119,6 +104,7 @@ impl Notch {
             v.tab = tab;
             v.tab_fade.set(0.0);
             v.tab_fade.go(1.0, App::now(), 240, motion::STANDARD);
+            v.scrolls = Default::default();
             // The other tab's buttons start as they are.
             v.feel.retain(|h| matches!(h, Hot::Tab(_) | Hot::Gear | Hot::Volume));
             v.hot = None;
@@ -238,7 +224,11 @@ impl Notch {
         match landing {
             DropLanding::Device(device) => crate::share::send(&app, &device, paths),
             DropLanding::Sender(sender) => crate::share::send_with(&app, &sender, paths),
-            DropLanding::Files => crate::tray::add(paths),
+            DropLanding::Files => {
+                crate::tray::add(paths);
+                // They go first.
+                self.0.borrow_mut().scrolls = Default::default();
+            }
         }
         self.0.borrow().canvas.queue_draw();
         true
@@ -249,7 +239,10 @@ impl Notch {
         if !v.open || v.tab != Tab::Tray {
             return None;
         }
-        (0..crate::tray::len().min(TILES)).find(|&i| v.tile_rect(i).contains(x, y) && !v.remove_rect(i).contains(x, y))
+        if !v.tiles_rect().contains(x, y) {
+            return None;
+        }
+        (0..crate::tray::len()).find(|&i| v.tile_rect(i).contains(x, y) && !v.remove_rect(i).contains(x, y))
     }
 
     pub(super) fn set_level(&self, level: f64) {
@@ -509,7 +502,9 @@ impl Notch {
                 return;
             }
             Some(Hot::PhoneAction(i)) => {
-                crate::phone::act(&app, crate::phone::ACTIONS[i].0);
+                if let Some(a) = crate::phone::actions().get(i) {
+                    crate::phone::act(&app, a.0);
+                }
                 return;
             }
             Some(Hot::PhoneSwitch) => {
@@ -535,6 +530,13 @@ impl Notch {
                 crate::tray::remove(i);
                 let at = self.0.borrow().pointer;
                 self.0.borrow_mut().hot = None;
+                self.point(at);
+                self.0.borrow().canvas.queue_draw();
+                return;
+            }
+            Some(Hot::Clear) => {
+                crate::tray::clear();
+                let at = self.0.borrow().pointer;
                 self.point(at);
                 self.0.borrow().canvas.queue_draw();
                 return;

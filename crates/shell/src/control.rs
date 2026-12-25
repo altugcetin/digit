@@ -113,19 +113,19 @@ struct Net {
 
 /// How quickly a wheel glide closes in on its target (as `kit::scroll`), and how long a touchpad
 /// fling coasts.
-const WHEEL_TAU: f64 = 70_000.0;
-const FLING_TAU: f64 = 325_000.0;
+pub(crate) const WHEEL_TAU: f64 = 70_000.0;
+pub(crate) const FLING_TAU: f64 = 325_000.0;
 
 /// Scrolling still to travel; each frame takes a share of it, so it eases out.
 #[derive(Default)]
-struct Glide {
-    left: f64,
+pub(crate) struct Glide {
+    pub(crate) left: f64,
     tau: f64,
     at: i64,
 }
 
 impl Glide {
-    fn push(&mut self, dy: f64, tau: f64, now: i64) {
+    pub(crate) fn push(&mut self, dy: f64, tau: f64, now: i64) {
         // Turning back drops what was left in the old direction.
         if self.left * dy < 0.0 {
             self.left = 0.0;
@@ -138,7 +138,7 @@ impl Glide {
     }
 
     /// The part to move by at `now`.
-    fn take(&mut self, now: i64) -> f64 {
+    pub(crate) fn take(&mut self, now: i64) -> f64 {
         let dt = (now - self.at).max(0) as f64;
         self.at = now;
         let mut part = self.left * (1.0 - (-dt / self.tau.max(1.0)).exp());
@@ -149,7 +149,7 @@ impl Glide {
         part
     }
 
-    fn stop(&mut self) {
+    pub(crate) fn stop(&mut self) {
         self.left = 0.0;
     }
 }

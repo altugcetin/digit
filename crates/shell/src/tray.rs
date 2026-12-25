@@ -98,7 +98,9 @@ pub fn add(paths: Vec<PathBuf>) {
             if items.iter().any(|old| old.path == it.path) { discarded.push(it); }
             else { items.insert(0, it); }
         }
-        discarded.extend(items.split_off(MAX.min(items.len())));
+        let over = items.split_off(MAX.min(items.len()));
+        over.iter().for_each(drop_copy);
+        discarded.extend(over);
         (discarded, items.clone())
     });
     save(&saved);
@@ -109,10 +111,22 @@ pub fn remove(i: usize) {
         (i < items.len()).then(|| (items.remove(i), items.clone()))
     });
     if let Some((gone, saved)) = removed {
-        if gone.path.starts_with(stash()) {
-            let _ = std::fs::remove_file(&gone.path);
-        }
+        drop_copy(&gone);
         save(&saved);
+    }
+}
+
+pub fn clear() {
+    let gone = with(std::mem::take);
+    gone.iter().for_each(drop_copy);
+    save(&[]);
+}
+
+/// A dropped image or text is a file of the tray's own, which goes to the trash with its item. The
+/// other files stay where they are.
+fn drop_copy(item: &Item) {
+    if item.path.starts_with(stash()) && let Err(e) = gio::File::for_path(&item.path).trash(gio::Cancellable::NONE) {
+        eprintln!("digit: tray: {e}");
     }
 }
 

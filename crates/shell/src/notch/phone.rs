@@ -1,6 +1,7 @@
 //! The open sheet's Phone tab.
 
 use super::*;
+use super::scroll::List;
 use crate::feel;
 
 impl View {
@@ -20,7 +21,18 @@ impl View {
 
     pub(super) fn note_rect(&self, i: usize) -> Rect {
         let x = self.phone_section_rect().x + 14.0;
-        Rect { x, y: self.body_top() + 14.0 + i as f64 * 38.0, w: RIGHT - 14.0 - x, h: 36.0 }
+        Rect { x, y: self.body_top() + 4.0 + i as f64 * NOTE - self.scrolled(List::Notes), w: RIGHT - 14.0 - x, h: NOTE - 2.0 }
+    }
+
+    /// The button that dismisses the notification in row `i`.
+    pub(super) fn dismiss_rect(&self, i: usize) -> Rect {
+        let r = self.note_rect(i);
+        Rect { x: r.x + r.w - 28.0, y: r.y + (r.h - 28.0) / 2.0, w: 28.0, h: 28.0 }
+    }
+
+    /// The rows beside the phone: its notifications, after the call if there is one.
+    pub(super) fn note_count(&self) -> usize {
+        crate::phone::phone().map_or(0, |p| p.notes.len()) + crate::phone::call().is_some() as usize
     }
 
     pub(super) fn phone_section_rect(&self) -> Rect {
@@ -78,15 +90,16 @@ impl View {
         if let Some((kind, _)) = &phone.signal {
             status.push(kind.clone());
         }
+        let actions = crate::phone::actions();
         // The status line gives way to the hovered button's name, then to an action's outcome.
         let hovered = match self.hot {
-            Some(Hot::PhoneAction(i)) if phone.reachable => crate::phone::ACTIONS.get(i).map(|a| a.2.to_string()),
+            Some(Hot::PhoneAction(i)) if phone.reachable => actions.get(i).map(|a| a.2.to_string()),
             Some(Hot::PhoneSwitch) => next.as_ref().map(|n| format!("Switch to {}", n.name)),
             _ => None,
         };
         let line = hovered.or_else(crate::phone::note).unwrap_or_else(|| if status.is_empty() { "Connected".to_string() } else { status.join(" · ") });
         self.text(s, &line, 12.0, REST, if phone.reachable { pal.ink_meta } else { pal.ink_faint }, p.x + 66.0, p.y + 45.0, p.w - 80.0, start);
-        for (i, (_, icon, _)) in crate::phone::ACTIONS.iter().enumerate() {
+        for (i, (_, icon, _)) in actions.iter().enumerate() {
             let r = self.phone_action_rect(i);
             let key = Hot::PhoneAction(i);
             let fill = if phone.reachable { 0.09 + 0.08 * self.feel.glow(key, now) } else { 0.04 };
@@ -108,20 +121,18 @@ impl View {
         let call = crate::phone::call();
         if phone.notes.is_empty() && call.is_none() {
             let msg = if phone.reachable { "No notifications from your phone" } else { "Notifications show up while the phone is reachable" };
-            self.text(s, msg, 13.0, REST, pal.ink_meta, x, top + 25.0, w - 44.0, start);
-            let close = Rect { x: card.x + card.w - 44.0, y: card.y + 10.0, w: 30.0, h: 30.0 };
-            self.icon(s, "close", 16.0, false, pal.ink_faint, close.x + close.w / 2.0, close.y + close.h / 2.0);
+            self.text(s, msg, 13.0, REST, pal.ink_meta, x, top + 25.0, w, start);
             return;
         }
+        s.push_rounded_clip(&gsk::RoundedRect::from_rect(card.graphene(), self.corner(CARD_RADIUS, card.h)));
         if let Some(c) = &call {
             let r = self.note_rect(0);
             let mid = r.y + r.h / 2.0;
             self.icon(s, "call", 18.0, true, GREEN, r.x + 16.0, mid);
             self.text(s, c, 13.0, Face::Text(560), pal.ink_main, r.x + 36.0, mid, r.w - 44.0, start);
         }
-        for (row, i) in phone_rows(call.is_some(), phone.notes.len()) {
-            let n = &phone.notes[i];
-            let r = self.note_rect(row);
+        for (i, n) in phone.notes.iter().enumerate() {
+            let r = self.note_rect(i + call.is_some() as usize);
             let mid = r.y + r.h / 2.0;
             match &n.icon {
                 Some(t) => self.draw_paintable(s, t.upcast_ref(), r.x + 4.0, mid - 12.0, 24.0, 6.0),
@@ -145,9 +156,7 @@ impl View {
                 });
             }
         }
-        let more = phone.notes.len() + call.is_some() as usize;
-        if more > NOTES {
-            self.text(s, &format!("+{} more", more - NOTES), 11.0, REST, pal.ink_faint, x, top + 4.0 + NOTES as f64 * 38.0 + 6.0, w, pango::Alignment::Right);
-        }
+        s.pop();
+        self.draw_scrollbar(s, List::Notes, &card);
     }
 }

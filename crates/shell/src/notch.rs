@@ -19,6 +19,7 @@ mod hide;
 mod input;
 mod island;
 mod phone;
+mod scroll;
 mod sheet;
 mod tray;
 
@@ -40,11 +41,12 @@ const TOOLS_X: f64 = CAL_X + CAL_W + 28.0;
 const TOOLS: [(&str, &str); 4] = [("screenshot_region", "Screenshot"), ("colorize", "Pick color"), ("bedtime", "Do not disturb"), ("coffee", "Keep awake")];
 const FILES_W: f64 = 452.0;
 const TILE: f64 = 82.0;
-const TILES: usize = 5;
+/// The files' count and Clear, beside them.
+const FILES_END: f64 = 44.0;
 const PHONE_W: f64 = 300.0;
-const NOTES: usize = 3;
+const NOTE: f64 = 38.0;
 
-const DEVICES: usize = 2;
+const DEVICE: f64 = 26.0;
 const CHIP: f64 = 28.0;
 const CHIPS: usize = 7;
 const ROLL: i64 = 260_000;
@@ -66,10 +68,6 @@ fn surface_height(header: f64, scale: f64, available: i32) -> i32 {
     if available > 0 { aligned.min(available) } else { aligned }
 }
 
-fn phone_rows(call: bool, notes: usize) -> impl Iterator<Item = (usize, usize)> {
-    (usize::from(call)..NOTES).zip(0..notes)
-}
-
 #[derive(Clone, Copy, PartialEq)]
 enum Hot {
     Control(usize),
@@ -81,6 +79,7 @@ enum Hot {
     Day(usize),
     Tile(usize),
     Remove(usize),
+    Clear,
     Device(usize),
     Sender(usize),
     CallMute,
@@ -105,7 +104,7 @@ impl Hot {
             Hot::Volume => 4,
             Hot::Tab(i) => if i < 2 { 5 + i } else { 11 },
             Hot::Gear => 7,
-            Hot::Day(_) | Hot::Tile(_) | Hot::Remove(_) | Hot::Device(_) | Hot::Tool(_) | Hot::Sender(_) | Hot::PhoneAction(_) | Hot::PhoneSwitch | Hot::PhoneDismiss(_) | Hot::Lights => 9,
+            Hot::Day(_) | Hot::Tile(_) | Hot::Remove(_) | Hot::Clear | Hot::Device(_) | Hot::Tool(_) | Hot::Sender(_) | Hot::PhoneAction(_) | Hot::PhoneSwitch | Hot::PhoneDismiss(_) | Hot::Lights => 9,
         }
     }
 }
@@ -264,6 +263,8 @@ struct View {
     tab: Tab,
     day: i32,
     tab_fade: Tween,
+    /// How far the open tab's lists are scrolled.
+    scrolls: [scroll::Scroll; 3],
     landing: Option<Landing>,
     dropping: bool,
     badge: RefCell<Option<(String, Option<gdk::Paintable>)>>,
@@ -401,6 +402,7 @@ impl Notch {
             tab: Tab::Nook,
             day: 0,
             tab_fade: Tween::still(1.0),
+            scrolls: Default::default(),
             landing: None,
             dropping: false,
             badge: RefCell::new(None),
@@ -461,16 +463,22 @@ impl Notch {
             }
         });
         canvas.add_controller(motion);
-        let scroll = gtk::EventControllerScroll::new(gtk::EventControllerScrollFlags::VERTICAL);
+        let scroll = gtk::EventControllerScroll::new(gtk::EventControllerScrollFlags::BOTH_AXES | gtk::EventControllerScrollFlags::KINETIC);
         let weak = Rc::downgrade(&self.0);
-        scroll.connect_scroll(move |_, _, dy| {
+        scroll.connect_scroll(move |c, dx, dy| {
             if weak.upgrade().is_some_and(|v| {
                 let notch = Notch(v);
-                notch.wheel(dy) || notch.scroll_spaces_at_pointer(dy)
+                notch.scroll_list(dx, dy, c.unit() == gdk::ScrollUnit::Wheel) || dy != 0.0 && (notch.wheel(dy) || notch.scroll_spaces_at_pointer(dy))
             }) {
                 glib::Propagation::Stop
             } else {
                 glib::Propagation::Proceed
+            }
+        });
+        let weak = Rc::downgrade(&self.0);
+        scroll.connect_decelerate(move |_, vx, vy| {
+            if let Some(v) = weak.upgrade() {
+                Notch(v).fling_list(vx, vy);
             }
         });
         canvas.add_controller(scroll);
@@ -1017,6 +1025,7 @@ impl Notch {
                     v.tab = Tab::Nook;
                 }
                 v.day = 0;
+                v.scrolls = Default::default();
             }
             if open && v.app.prefs.borrow().notch_close == "click" && v.scrim.is_none() {
                 let weak = Rc::downgrade(&self.0);
@@ -1191,24 +1200,33 @@ impl View {
                 if !phone.reachable {
                     return None;
                 }
-                if let Some(i) = (0..crate::phone::ACTIONS.len()).find(|&i| self.phone_action_rect(i).contains(x, y)) {
+                if let Some(i) = (0..crate::phone::actions().len()).find(|&i| self.phone_action_rect(i).contains(x, y)) {
                     return Some(Hot::PhoneAction(i));
                 }
-                phone_rows(crate::phone::call().is_some(), phone.notes.len()).find(|&(row, i)| phone.notes[i].dismissable && self.note_rect(row).contains(x, y)).map(|(_, i)| Hot::PhoneDismiss(i))
+                if !self.phone_section_rect().contains(x, y) {
+                    return None;
+                }
+                let first = crate::phone::call().is_some() as usize;
+                (0..phone.notes.len()).find(|&i| phone.notes[i].dismissable && self.dismiss_rect(first + i).contains(x, y)).map(Hot::PhoneDismiss)
             }
             Tab::Tray => {
-                for i in 0..crate::tray::len().min(TILES) {
-                    if self.remove_rect(i).contains(x, y) {
-                        return Some(Hot::Remove(i));
+                if self.tiles_rect().contains(x, y) {
+                    for i in 0..crate::tray::len() {
+                        if self.remove_rect(i).contains(x, y) {
+                            return Some(Hot::Remove(i));
+                        }
+                        if self.tile_rect(i).contains(x, y) {
+                            return Some(Hot::Tile(i));
+                        }
                     }
-                    if self.tile_rect(i).contains(x, y) {
-                        return Some(Hot::Tile(i));
-                    }
+                }
+                if crate::tray::len() > 0 && self.clear_rect().contains(x, y) {
+                    return Some(Hot::Clear);
                 }
                 if let Some(i) = (0..crate::share::senders().len().min(CHIPS)).find(|&i| self.chip_rect(i).contains(x, y)) {
                     return Some(Hot::Sender(i));
                 }
-                (0..crate::share::devices().len().min(DEVICES)).find(|&i| self.device_rect(i).contains(x, y)).map(Hot::Device)
+                self.device_at(x, y).map(Hot::Device)
             }
         }
     }
@@ -1254,7 +1272,7 @@ impl View {
         if let Some(i) = (0..crate::share::senders().len().min(CHIPS)).find(|&i| self.chip_rect(i).contains(x, y)) {
             return Some(Landing::Sender(i));
         }
-        if let Some(i) = (0..crate::share::devices().len().min(DEVICES)).find(|&i| self.device_rect(i).contains(x, y)) {
+        if let Some(i) = self.device_at(x, y) {
             return Some(Landing::Device(i));
         }
         if self.share_rect().contains(x, y) {
@@ -1470,6 +1488,7 @@ impl View {
                 c.set_opacity(if slides { 1.0 } else { self.over_in.value(now).clamp(0.0, 1.0) });
             }
         }
+        let scrolling = self.scroll_step(now);
         self.update_region(now);
         self.update_frost(now);
         self.place_bars(now);
@@ -1510,7 +1529,7 @@ impl View {
                 }
             });
         }
-        moving || rolling || pill || self.app.palette_moving(now)
+        moving || rolling || pill || scrolling || self.app.palette_moving(now)
     }
 
     fn call_time(&self, now: i64) -> String {
@@ -1975,12 +1994,6 @@ mod tests {
         assert_eq!(surface_height(34.0, 1.25, 0), 456);
     }
 
-    #[test]
-    fn phone_call_reserves_first_row() {
-        assert_eq!(phone_rows(false, 4).collect::<Vec<_>>(), vec![(0, 0), (1, 1), (2, 2)]);
-        assert_eq!(phone_rows(true, 4).collect::<Vec<_>>(), vec![(1, 0), (2, 1)]);
-        assert_eq!(phone_rows(true, 0).count(), 0);
-    }
 }
 
 /// The workspaces in use on `output`, and when the active one is the last of them and has

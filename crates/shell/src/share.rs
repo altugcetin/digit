@@ -71,8 +71,11 @@ fn set_status(app: &std::rc::Weak<App>, status: Option<Status>) {
 }
 
 pub fn failed(app: &Rc<App>, message: &str) {
-    let weak = Rc::downgrade(app);
-    let status = Status::Failed(message.into());
+    finish(Rc::downgrade(app), Status::Failed(message.into()));
+}
+
+/// Shows how it ended for a few seconds.
+fn finish(weak: std::rc::Weak<App>, status: Status) {
     set_status(&weak, Some(status.clone()));
     glib::timeout_add_local_once(Duration::from_secs(8), move || {
         if STATE.with(|s| s.borrow().status.as_ref() == Some(&status)) {
@@ -92,7 +95,7 @@ pub fn send(app: &Rc<App>, device: &Device, files: Vec<PathBuf>) {
         Via::KdeConnect { id } => {
             glib::spawn_future_local(async move {
                 let ok = kit::send::kde_send(&id, &files).await;
-                set_status(&weak, Some(if ok { Status::Sent(name) } else { Status::Failed("KDE Connect".into()) }));
+                finish(weak, if ok { Status::Sent(name) } else { Status::Failed("KDE Connect couldn't send".into()) });
             });
         }
         Via::LocalSend { ip, port, https, fingerprint } => {
@@ -109,38 +112,31 @@ pub fn send(app: &Rc<App>, device: &Device, files: Vec<PathBuf>) {
             });
             glib::spawn_future_local(async move {
                 while let Ok(status) = rx.recv().await {
-                    set_status(&weak, Some(status));
+                    match status {
+                        Status::Sent(_) | Status::Failed(_) => finish(weak.clone(), status),
+                        _ => set_status(&weak, Some(status)),
+                    }
                 }
             });
         }
     }
-    let weak = Rc::downgrade(app);
-    glib::timeout_add_local_once(Duration::from_secs(240), move || {
-        let done = STATE.with(|s| matches!(s.borrow().status, Some(Status::Sent(_) | Status::Failed(_))));
-        if done {
-            set_status(&weak, None);
-        }
-    });
 }
 
 #[derive(Clone)]
 pub struct Sender {
     pub name: String,
-    pub info: Option<gtk::gio::AppInfo>,
-    pub web: Option<&'static str>,
+    pub info: gtk::gio::AppInfo,
     pub icon: Option<gtk::gdk::Paintable>,
 }
 
+/// Apps that send files their own way. LocalSend and KDE Connect devices are found directly.
 const KNOWN: &[(&str, &str)] = &[
-    ("localsend", "LocalSend"),
     ("blip", "Blip"),
     ("warpinator", "Warpinator"),
     ("nozwock.packet", "Packet"),
     ("rquickshare", "RQuickShare"),
     ("quickshare", "Quick Share"),
     ("drey.warp", "Warp"),
-    ("kdeconnect.handler", "KDE Connect"),
-    ("kdeconnect-handler", "KDE Connect"),
     ("blueman-sendto", "Bluetooth"),
     ("bluetooth-sendto", "Bluetooth"),
     ("telegram", "Telegram"),
@@ -166,9 +162,8 @@ pub fn senders() -> Vec<Sender> {
             (Some(i), Some(t)) => Some(t.lookup_by_gicon(&i, 48, 2, gtk::TextDirection::Ltr, gtk::IconLookupFlags::empty()).upcast()),
             _ => None,
         };
-        list.push(Sender { name: label.to_string(), info: Some(info), web: None, icon });
+        list.push(Sender { name: label.to_string(), info, icon });
     }
-    list.push(Sender { name: "PairDrop".into(), info: None, web: Some("https://pairdrop.net/"), icon: None });
     SENDERS.with(|s| *s.borrow_mut() = Some(list.clone()));
     list
 }
@@ -183,24 +178,18 @@ pub fn send_with(app: &Rc<App>, sender: &Sender, files: Vec<PathBuf>) {
         crate::apps::prepare(c.upcast_ref());
     }
     let ctx = context.as_ref().map(|c| c.upcast_ref::<gtk::gio::AppLaunchContext>());
-    let result = match (&sender.info, sender.web) {
-        (_, Some(url)) => gtk::gio::AppInfo::launch_default_for_uri(url, ctx).map_err(|e| e.to_string()),
-        (Some(info), None) => {
-            let gfiles: Vec<gtk::gio::File> = files.iter().map(gtk::gio::File::for_path).collect();
-            if !gfiles.is_empty() && info.supports_files() {
-                info.launch(&gfiles, ctx).map_err(|e| e.to_string())
-            } else if !gfiles.is_empty() && info.supports_uris() {
-                let uris: Vec<String> = gfiles.iter().map(|f| f.uri().to_string()).collect();
-                let refs: Vec<&str> = uris.iter().map(String::as_str).collect();
-                info.launch_uris(&refs, ctx).map_err(|e| e.to_string())
-            } else {
-                info.launch(&[], ctx).map_err(|e| e.to_string())
-            }
-        }
-        _ => Ok(()),
+    let info = &sender.info;
+    let gfiles: Vec<gtk::gio::File> = files.iter().map(gtk::gio::File::for_path).collect();
+    let result = if !gfiles.is_empty() && info.supports_files() {
+        info.launch(&gfiles, ctx)
+    } else if !gfiles.is_empty() && info.supports_uris() {
+        let uris: Vec<String> = gfiles.iter().map(|f| f.uri().to_string()).collect();
+        let refs: Vec<&str> = uris.iter().map(String::as_str).collect();
+        info.launch_uris(&refs, ctx)
+    } else {
+        info.launch(&[], ctx)
     };
     if let Err(e) = result {
-        STATE.with(|s| s.borrow_mut().status = Some(Status::Failed(e)));
-        app.redraw();
+        failed(app, &e.to_string());
     }
 }
