@@ -75,6 +75,34 @@ Digit registers its own polkit authentication agent for the login session (`crat
 - Three failed attempts end the request. Escape or Cancel dismisses it, and nothing runs.
 - Set `polkit = false` in `config.toml` to leave authentication to another agent.
 
+## Network
+
+Digit has no account, no telemetry and no server of its own. This is what it sends, and
+when. Whoever is asked also sees your IP address, as with any web request.
+
+| What | Where | When | Off with |
+|---|---|---|---|
+| Title and artist of the song that plays | `lrclib.net` | The Lyrics widget is on (it's off by default) and has no answer kept | **Look up online** in the widget's options, or the widget itself |
+| Your city's name, then its coordinates | `open-meteo.com` | A city is set for the weather | Leaving the city empty |
+| A request for the calendar | The addresses you subscribed to | Calendars are added | Removing them |
+| A request for the cover | The address the player gives for it | A player shows art from the web | Hiding that player |
+| A request for the picture | The address it was dragged from | You drop a picture from a browser on the tray | |
+| Searches and requests for apps and updates | Your distribution's repositories, Flathub, the AUR, and GitHub or the address in an AppImage for its updates | You use Store or look for updates in Settings | |
+| This computer's name, and the files you chose | Devices on your network, over LocalSend or KDE Connect | You open the share panel, and send | |
+
+Lyrics are asked for by name, so what's asked for is kept narrow:
+
+- Nothing longer than 10 minutes, and nothing whose length isn't known, but for sites for
+  music in browsers that don't tell it.
+- From a browser, only sites for music (YouTube Music, Spotify, SoundCloud, Apple Music,
+  Deezer, TIDAL, Bandcamp, Qobuz, Amazon Music) and YouTube. A short video on YouTube is
+  looked up even when it isn't music: the two can't be told apart.
+- Chromium-based browsers don't say which page plays. There, only what names an album is.
+- An answer is kept in `~/.cache/digit/lyrics`, so a song isn't asked for each time it
+  plays. One without a time for each word is asked for again after
+  three days.
+- Answers are read as text and never run. Requests use HTTPS only, with a limit on time and size.
+
 ## Files
 
 - **Thumbnails** from other apps' thumbnailers run inside `bwrap`, with no network, a
