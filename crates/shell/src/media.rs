@@ -781,18 +781,21 @@ fn site_name(url: &str) -> Option<String> {
 /// Longer than this it's a film, a talk or a mix rather than a song, in seconds.
 const LONGEST_SONG: f64 = 600.0;
 
-/// Whether what plays may be asked for by name on the internet, as a song. A music player's is one.
-/// What a browser plays can be anything: it's to name an album, be on a site for music, or say that
-/// it's music. Chromium and its kin don't tell the site.
+/// Whether what plays may be asked for by name on the internet: only what is a song for sure, in any
+/// player. It's a sound file, names an album, is on a site for music, or says that it's music. Any
+/// other file never is: its name can be anything of the user's own.
 pub fn may_look_up(m: &crate::app::Media) -> bool {
     const MUSIC: [&str; 9] = ["music.youtube.com", "open.spotify.com", "soundcloud.com", "music.apple.com", "deezer.com", "tidal.com", "bandcamp.com", "qobuz.com", "music.amazon.com"];
+    const SOUND: [&str; 14] = ["mp3", "flac", "m4a", "aac", "ogg", "oga", "opus", "wav", "wma", "aiff", "alac", "ape", "wv", "mka"];
     if m.length > LONGEST_SONG || m.url.contains("youtube.com/shorts/") {
         return false;
     }
-    let browser = m.bus.as_deref().is_some_and(|b| is_browser(b, &m.player));
+    if m.url.starts_with("file:") || m.url.starts_with('/') {
+        return m.length > 0.0 && m.url.rsplit_once('.').is_some_and(|(_, kind)| SOUND.iter().any(|s| kind.eq_ignore_ascii_case(s)));
+    }
+    let site = host(&m.url).is_some_and(|h| MUSIC.iter().any(|s| h == *s || h.strip_suffix(s).is_some_and(|r| r.ends_with('.'))));
     // Some browsers don't tell how long it is, which only a site for music makes up for.
-    let site = || host(&m.url).is_some_and(|h| MUSIC.iter().any(|s| h == *s || h.strip_suffix(s).is_some_and(|r| r.ends_with('.'))));
-    if m.length > 0.0 { !browser || !m.album.is_empty() || site() || says_music(&m.title, &m.artist) } else { browser && site() }
+    site || m.length > 0.0 && (!m.album.is_empty() || says_music(&m.title, &m.artist))
 }
 
 /// Whether a video's own title says that it's a song, or its channel is one that YouTube makes for
@@ -966,9 +969,15 @@ mod tests {
         let may = |bus: &str, url: &str, (title, artist, album): (&str, &str, &str), length: f64| {
             may_look_up(&crate::app::Media { bus: Some(format!("org.mpris.MediaPlayer2.{bus}")), url: url.into(), title: title.into(), artist: artist.into(), album: album.into(), length, ..Default::default() })
         };
-        let plain = ("Mockingbird", "Eminem", "");
-        assert!(may("spotify", "", plain, 200.0) && may("mpv", "file:///a.flac", plain, 600.0));
-        assert!(!may("mpv", "file:///film.mkv", plain, 601.0) && !may("mpv", "", plain, 0.0));
+        let (plain, album) = (("Mockingbird", "Eminem", ""), ("Mockingbird", "Eminem", "Encore"));
+        assert!(may("spotify", "https://open.spotify.com/track/x", plain, 200.0) && may("sonora", "https://music.youtube.com/watch?v=x", plain, 200.0));
+        assert!(may("player", "", album, 200.0) && !may("player", "", plain, 200.0), "nothing tells that it's a song");
+        assert!(may("mpv", "file:///a.flac", plain, 600.0) && may("vlc", "file:///My%20Songs/a.MP3", plain, 200.0));
+        assert!(!may("mpv", "file:///a.flac", plain, 601.0) && !may("mpv", "file:///a.flac", plain, 0.0));
+        for (bus, url) in [("vlc", "file:///home/me/Tatil%20-%20Bodrum.mp4"), ("mpv", "file:///home/me/film.vob"), ("mpv", "/home/me/noname"), ("firefox.instance_1", "file:///home/me/clip.mp4")] {
+            assert!(!may(bus, url, album, 200.0) && !may(bus, url, ("Song (Official Video)", "Band", ""), 200.0), "{url}");
+        }
+        assert!(!may("mpv", "https://www.youtube.com/watch?v=x", plain, 200.0) && !may("mpv", "https://example.org/clip.mp4", plain, 200.0));
         let page = |url: &str, length: f64| may("firefox.instance_1", url, plain, length);
         assert!(page("https://music.youtube.com/watch?v=x", 0.0) && page("https://band.bandcamp.com/track/x", 200.0));
         assert!(!page("https://music.youtube.com/watch?v=x", 3600.0));

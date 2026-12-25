@@ -98,13 +98,13 @@ fn clean_artist(artist: &str) -> String {
 }
 
 /// The titles and artists to look `song` up by, the likeliest first. A video's title often holds
-/// both. Without an artist a title alone would find some other song.
+/// both; what's on an album has them right. Without an artist a title alone would find some other
+/// song.
 fn names(song: &Song) -> Vec<(String, String)> {
     let (title, artist) = (clean_title(&song.title), clean_artist(&song.artist));
     let mut out = Vec::new();
-    if let Some((left, right)) = title.split_once(" - ").or_else(|| title.split_once(" – ")) {
+    if song.album.is_empty() && let Some((left, right)) = title.split_once(" - ").or_else(|| title.split_once(" – ")) {
         out.push((right.trim().to_string(), clean_artist(left)));
-        out.push((right.trim().to_string(), artist.clone()));
     }
     out.push((title, artist));
     out.retain(|(t, a)| !plain(t).is_empty() && !plain(a).is_empty());
@@ -577,22 +577,34 @@ async fn search(song: Song) {
     if !song.sonora {
         return show(&song, from_red(&song).await);
     }
+    // It's still fetching them as a song starts, often with a time for each word.
+    let mut sonora = from_sonora(&song).await;
     let mut red = None;
-    // Sonora may only now be fetching them, often with a time for each word.
-    for again in 0..6 {
-        let sonora = from_sonora(&song).await;
-        if again == 0 && !sonora.as_ref().is_some_and(|f| f.worded) {
-            red = from_red(&song).await.map(|f| Found { ahead: if song.url.contains("spotify") { DECODES_AHEAD } else { 0.0 }, ..f });
+    if sonora.is_none() {
+        red = from_red(&Song { online: false, ..song.clone() }).await.filter(|f| f.worded);
+        for _ in 0..4 {
+            if sonora.is_some() || red.is_some() {
+                break;
+            }
+            glib::timeout_future(Duration::from_secs(1)).await;
+            sonora = from_sonora(&song).await;
         }
-        let done = sonora.is_some() || red.as_ref().is_some_and(|f| f.worded);
-        // Other lines in the middle of the song are no better, unless each word has its time.
-        if again == 0 || red.is_none() || sonora.as_ref().is_some_and(|f| f.worded) {
-            show(&song, either(sonora, red.clone()));
-        }
-        if done {
+    }
+    if red.is_none() && !sonora.as_ref().is_some_and(|f| f.worded) {
+        red = from_red(&song).await;
+    }
+    let red = red.map(|f| Found { ahead: if song.url.contains("spotify") { DECODES_AHEAD } else { 0.0 }, ..f });
+    show(&song, either(sonora.clone(), red.clone()));
+    for _ in 0..4 {
+        if sonora.is_some() || red.as_ref().is_some_and(|f| f.worded) {
             return;
         }
         glib::timeout_future(Duration::from_secs(8)).await;
+        sonora = from_sonora(&song).await;
+        // Other lines in the middle of the song are no better, unless each word has its time.
+        if red.is_none() || sonora.as_ref().is_some_and(|f| f.worded) {
+            show(&song, either(sonora.clone(), red.clone()));
+        }
     }
 }
 
@@ -655,6 +667,8 @@ mod tests {
         assert_eq!(names(&song("Band - Song [Official Music Video]", "BandVEVO"))[0], ("Song".into(), "Band".into()));
         assert!(names(&song("Instagram", "")).is_empty(), "a title alone finds some other song");
         assert_eq!(names(&song("Band - Song", "")), [("Song".into(), "Band".into())]);
+        assert_eq!(names(&song("Band - Song", "Some Channel")), [("Song".into(), "Band".into()), ("Band - Song".into(), "Some Channel".into())]);
+        assert_eq!(names(&Song { album: "Album".into(), ..song("Song - Live", "Band") }), [("Song - Live".into(), "Band".into())]);
         assert!(same(("Song", "Band", 200.0), ("SONG (feat. X)", "Band & X"), 203.0));
         assert!(!same(("Song", "Band", 200.0), ("Song", "Band"), 260.0));
         assert!(!same(("Song", "Band", 200.0), ("Song", "Other"), 200.0));

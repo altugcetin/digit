@@ -90,9 +90,9 @@ when. Whoever is asked also sees your IP address, as with any web request.
 | Searches and requests for apps and updates | Your distribution's repositories, Flathub, the AUR, and GitHub or the address in an AppImage for its updates | You use Store or look for updates in Settings | |
 | This computer's name, and the files you chose | Devices on your network, over LocalSend or KDE Connect | You open the share panel, and send | |
 
-Lyrics are asked for by name, so only what is a song by one of these is asked for:
+Lyrics are asked for by name, so only what is a song by one of these is asked for, in any player:
 
-- A player that isn't a browser plays it.
+- It's a sound file on this computer (mp3, flac, ogg…). No other file ever is.
 - It names an album.
 - It's on a site for music (YouTube Music, Spotify, SoundCloud, Apple Music, Deezer, TIDAL,
   Bandcamp, Qobuz, Amazon Music). Chromium-based browsers don't tell the site.
