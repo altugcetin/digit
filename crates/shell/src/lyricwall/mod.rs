@@ -15,6 +15,7 @@ mod geom;
 mod icons;
 mod lean;
 pub mod lrc;
+pub mod lyricsfile;
 pub mod lyrics;
 mod palette;
 mod player;

@@ -2,17 +2,18 @@
 //! widget (see `lyricwidget`).
 //!
 //! They come from the first of these that has them in time with the song: a `.lrc` file beside
-//! the song's own, what the Sonora player already fetched for it, and lrclib.net, which is asked
-//! only while the widget is out and its "Look up online" is on. What lrclib.net answers is kept,
-//! so a song is asked for once.
+//! the song's own, lrclib.net, which is asked only while the widget is out and its "Look up
+//! online" is on, and what the Sonora player already fetched for it, which goes before lrclib.net's
+//! when only that has a time for each word. What lrclib.net answers is kept, so a song is asked
+//! for once, and again after a while for the times of its words.
 
 use crate::app::{App, Timing};
 use crate::lyricwall::lyrics::{Lyrics, Piece, RawLine, build};
-use crate::lyricwall::{Song as Playing, TrackInfo, lrc};
+use crate::lyricwall::{Song as Playing, TrackInfo, lrc, lyricsfile};
 use gtk::{gio, glib, prelude::*};
 use serde_json::Value;
 use std::cell::RefCell;
-use std::collections::VecDeque;
+use std::collections::{HashMap, VecDeque};
 use std::path::{Path, PathBuf};
 use std::rc::{Rc, Weak};
 use std::sync::Arc;
@@ -26,13 +27,20 @@ const HOLD: f64 = 2.5;
 struct Found {
     words: Lyrics,
     ahead: f64,
+    /// Each word has its own time.
+    worded: bool,
+    /// They're Apple Music's.
+    apple: bool,
 }
 
 /// Reads an LRC file, for a song `length` long (0 when that isn't known).
 fn lrc(src: &str, length: f64) -> Option<Found> {
     let words = lrc::parse(src.trim_start_matches('\u{feff}'), (length > 0.0).then_some(length), HOLD)?;
-    Some(Found { words, ahead: 0.0 })
+    Some(Found { words, ahead: 0.0, worded: src.contains("]<"), apple: false })
 }
+
+/// Playing from Spotify, Sonora says where its decoder is, which runs this far ahead of the sound.
+const DECODES_AHEAD: f64 = 0.62;
 
 /// What a song is looked up by.
 #[derive(Clone, Debug, PartialEq)]
@@ -114,6 +122,72 @@ fn same((title, artist, wanted): (&str, &str, f64), found: (&str, &str), length:
     titles && !fa.is_empty() && (fa.contains(&a) || a.contains(&fa)) && (wanted <= 0.0 || length <= 0.0 || (wanted - length).abs() <= 5.0)
 }
 
+/// How far off a song's length may be, in seconds, for its times to be this one's.
+const CLOSE: f64 = 2.0;
+
+/// How far apart, in seconds, the lines of two answers may start and still be taken as one's.
+const AGREE: f64 = 0.4;
+
+/// Lyrics that may be the song's.
+struct Hit {
+    found: Found,
+    /// It has the very title that's looked for.
+    named: bool,
+    /// 0 when it isn't told.
+    long: f64,
+}
+
+/// When each line of `words` starts, the first time for one that comes back.
+fn starts(words: &Lyrics) -> HashMap<String, f64> {
+    let mut out = HashMap::new();
+    for l in &words.lines {
+        out.entry(l.words.iter().map(|w| plain(&w.text)).collect()).or_insert(l.start);
+    }
+    out
+}
+
+/// How much later the lines of `a` start than those of `b`, and whether one is a copy of the
+/// other. Nothing when they have too few in common to tell.
+fn apart(a: &HashMap<String, f64>, b: &HashMap<String, f64>) -> Option<(f64, bool)> {
+    let mut by: Vec<f64> = a.iter().filter_map(|(line, at)| Some(at - b.get(line)?)).collect();
+    by.sort_by(f64::total_cmp);
+    (by.len() >= 4).then(|| (by[by.len() / 2], by[by.len() - 1] - by[0] < 0.03 && by[0].abs() < 0.03))
+}
+
+/// Which of `hits` is the best for a song `length` long: the times in it that others have too, for a song
+/// as long, come before a time for each word. Many answers are copies of one, which count once.
+/// Those after the first `of` only have a say in it.
+fn best(hits: &[Hit], of: usize, length: f64) -> Option<usize> {
+    let all: Vec<_> = hits.iter().map(|h| starts(&h.found.words)).collect();
+    let mut own: Vec<usize> = Vec::new();
+    // Apple Music's go first, so that a copy of them is taken for theirs.
+    for apple in [true, false] {
+        for i in (0..hits.len()).filter(|i| hits[*i].found.apple == apple) {
+            if !own.iter().any(|o| apart(&all[i], &all[*o]).is_some_and(|(_, copy)| copy)) {
+                own.push(i);
+            }
+        }
+    }
+    let alone = |i: usize| {
+        let mut by = vec![0.0; if hits[i].found.apple { 2 } else { 1 }];
+        for &o in own.iter().filter(|o| **o != i) {
+            if let Some((off, copy)) = apart(&all[i], &all[o]) && (!copy || hits[o].found.apple) {
+                // They're timed by hand, by people whose work it is.
+                by.extend(std::iter::repeat_n(off, if hits[o].found.apple { 2 } else { 1 }));
+            }
+        }
+        by.sort_by(f64::total_cmp);
+        // Two in the middle speak for lines and against words, whose times are often a machine's.
+        let (a, b) = (by[by.len() / 2].abs(), by[(by.len() - 1) / 2].abs());
+        (if hits[i].found.worded { a.max(b) } else { a.min(b) }) > AGREE
+    };
+    let rank = |(i, h): (usize, &Hit)| {
+        let off = if h.long > 0.0 && length > 0.0 { (h.long - length).abs() } else { 5.0 };
+        (!h.named, alone(i), off > CLOSE, !h.found.worded, !h.found.apple, (off * 10.0) as i64)
+    };
+    hits.iter().enumerate().take(of).min_by_key(|h| rank(*h)).map(|h| h.0)
+}
+
 fn text<'a>(v: &'a Value, key: &str) -> &'a str {
     v.get(key).and_then(Value::as_str).unwrap_or_default()
 }
@@ -151,24 +225,14 @@ fn sonora_query(title: &str, artist: &str) -> String {
 
 /// The best of Sonora's answers `out` for the song.
 fn sonora_pick(out: &str, title: &str, artist: &str, length: f64) -> Option<Found> {
-    let mut hits: Vec<((bool, bool, bool, i64), Value)> = out
-        .lines()
-        .filter_map(|l| serde_json::from_str::<Value>(l).ok())
-        .filter_map(|v| {
-            let hit = v.get("hit")?;
-            let long = secs(hit.get("duration")).unwrap_or(0.0);
-            same((title, artist, length), (text(hit, "title"), text(hit, "artist")), long).then_some(())?;
-            let lines = hit.pointer("/lyrics/Synced/lines")?.as_array()?;
-            let worded = lines.iter().any(|l| l.get("words").and_then(Value::as_array).is_some_and(|w| !w.is_empty()));
-            let off = if long > 0.0 && length > 0.0 { ((long - length).abs() * 10.0) as i64 } else { 50 };
-            Some(((plain(text(hit, "title")) != plain(title), !worded, text(hit, "source") != "Apple Music", off), v))
-        })
-        .collect();
-    hits.sort_by_key(|(rank, _)| *rank);
-    hits.into_iter().find_map(|(_, v)| {
-        let raw = v
-            .pointer("/hit/lyrics/Synced/lines")?
-            .as_array()?
+    let hits = out.lines().filter_map(|l| {
+        let v = serde_json::from_str::<Value>(l).ok()?;
+        let hit = v.get("hit")?;
+        let long = secs(hit.get("duration")).unwrap_or(0.0);
+        same((title, artist, length), (text(hit, "title"), text(hit, "artist")), long).then_some(())?;
+        let lines = hit.pointer("/lyrics/Synced/lines")?.as_array()?;
+        let worded = lines.iter().any(|l| l.get("words").and_then(Value::as_array).is_some_and(|w| !w.is_empty()));
+        let raw = lines
             .iter()
             .filter_map(|l| {
                 let words = l.get("words").and_then(Value::as_array).map(Vec::as_slice).unwrap_or_default();
@@ -184,10 +248,11 @@ fn sonora_pick(out: &str, title: &str, artist: &str, length: f64) -> Option<Foun
             })
             .collect();
         let words = build(raw, (length > 0.0).then_some(length), HOLD);
-        // Playing from Spotify, Sonora says where its decoder is, which runs ahead of the sound.
-        let ahead = if text(&v, "from").starts_with("spotify") { 0.62 } else { 0.0 };
-        (!words.lines.is_empty()).then_some(Found { words, ahead })
-    })
+        let ahead = if text(&v, "from").starts_with("spotify") { DECODES_AHEAD } else { 0.0 };
+        (!words.lines.is_empty()).then(|| Hit { found: Found { words, ahead, worded, apple: text(hit, "source") == "Apple Music" }, named: plain(text(hit, "title")) == plain(title), long })
+    });
+    let mut hits: Vec<Hit> = hits.collect();
+    best(&hits, hits.len(), length).map(|at| hits.swap_remove(at).found)
 }
 
 async fn from_sonora(song: &Song) -> Option<Found> {
@@ -216,7 +281,7 @@ fn beside(url: &str, length: f64) -> Option<Found> {
     small.and_then(|_| lrc(&String::from_utf8_lossy(&std::fs::read(&path).ok()?), length))
 }
 
-/// How long an answer that there are no lyrics is kept.
+/// How long an answer that there are no lyrics, or none with a time for each word, is kept.
 const NONE_FOR: u64 = 3 * 24 * 3600;
 /// How many answers are kept.
 const KEPT: usize = 400;
@@ -230,12 +295,13 @@ fn kept_path(dir: &Path, title: &str, artist: &str) -> Option<PathBuf> {
     Some(dir.join(format!("{name}.lrc")))
 }
 
-/// lrclib.net's answer as kept: the lyrics, empty when it had none. Nothing when it's to be
-/// asked.
-fn kept(path: &Path) -> Option<String> {
+/// lrclib.net's answer as kept: the lyrics, empty when it had none, and whether it's to be asked
+/// again. Only a time for each word is as good as it gets.
+fn kept(path: &Path) -> Option<(String, bool)> {
     let text = std::fs::read_to_string(path).ok()?;
     let old = || std::fs::metadata(path).and_then(|m| m.modified()).ok().and_then(|t| t.elapsed().ok()).is_none_or(|d| d.as_secs() > NONE_FOR);
-    (!text.is_empty() || !old()).then_some(text)
+    let again = !text.contains("]<") && old();
+    Some((text, again))
 }
 
 fn keep(dir: &Path, path: &Path, text: &str) {
@@ -252,43 +318,47 @@ fn keep(dir: &Path, path: &Path, text: &str) {
     }
 }
 
-/// The best of lrclib.net's answers `found` for the song, "" when none is it.
-fn lrclib_pick(found: &Value, title: &str, artist: &str, length: f64) -> Option<String> {
-    let mut hits: Vec<(i64, &str)> = found
+/// The best of lrclib.net's answers `found` for the song, "" when none is it. `known` are its
+/// lyrics from elsewhere.
+fn lrclib_pick(found: &Value, title: &str, artist: &str, length: f64, known: Option<Found>) -> Option<String> {
+    let (mut hits, mut texts): (Vec<Hit>, Vec<String>) = found
         .as_array()?
         .iter()
-        .filter_map(|v| {
+        .flat_map(|v| {
             let long = v.get("duration").and_then(Value::as_f64).unwrap_or(0.0);
-            let words = text(v, "syncedLyrics");
-            (!words.trim().is_empty() && same((title, artist, length), (text(v, "trackName"), text(v, "artistName")), long)).then_some(())?;
-            Some(((plain(text(v, "trackName")) != plain(title)) as i64 * 1000 + ((long - length).abs() * 10.0) as i64, words))
+            let it = same((title, artist, length), (text(v, "trackName"), text(v, "artistName")), long);
+            let named = plain(text(v, "trackName")) == plain(title);
+            // One answer's words don't always go by the times of its own lines.
+            let both = if it { [lyricsfile::to_lrc(text(v, "lyricsfile")), Some(text(v, "syncedLyrics").to_string())] } else { [None, None] };
+            both.into_iter().flatten().filter_map(move |words| Some((Hit { found: lrc(&words, length)?, named, long }, words)))
         })
-        .collect();
-    hits.sort_by_key(|h| h.0);
-    Some(hits.first().map(|h| h.1.to_string()).unwrap_or_default())
+        .unzip();
+    hits.extend(known.map(|found| Hit { found, named: false, long: length }));
+    Some(best(&hits, texts.len(), length).map(|at| texts.swap_remove(at)).unwrap_or_default())
 }
 
-async fn from_lrclib(song: &Song) -> Option<Found> {
+async fn from_lrclib(song: &Song, known: Option<&Found>) -> Option<Found> {
     for (title, artist) in names(song) {
         let dir = kept_dir();
         let path = kept_path(&dir, &title, &artist)?;
         let words = match kept(&path) {
-            Some(words) => words,
+            Some((words, again)) if !again || !song.online => words,
             None if !song.online => continue,
-            None => {
+            had => {
+                let had = had.map(|(words, _)| words).unwrap_or_default();
                 use crate::weather::encode;
                 let url = format!("https://lrclib.net/api/search?track_name={}&artist_name={}", encode(&title), encode(&artist));
                 let argv = ["curl", "-fsS", "--max-time", "15", "--proto", "=https", "--max-filesize", "4000000", "-A", "digit", &url].map(std::ffi::OsStr::new);
                 let p = gio::Subprocess::newv(&argv, gio::SubprocessFlags::STDOUT_PIPE | gio::SubprocessFlags::STDERR_SILENCE).ok()?;
-                let Ok((Some(out), _)) = p.communicate_utf8_future(None).await else { continue };
-                let (t, a, length) = (title.clone(), artist.clone(), song.length);
-                // No answer isn't one that there are none: it isn't kept.
-                let Ok(Some(words)) = gio::spawn_blocking(move || {
-                    let words = lrclib_pick(&serde_json::from_str(&out).ok()?, &t, &a, length)?;
+                let out = p.communicate_utf8_future(None).await.ok().and_then(|(out, _)| out).unwrap_or_default();
+                let (t, a, length, known) = (title.clone(), artist.clone(), song.length, known.cloned());
+                gio::spawn_blocking(move || {
+                    // No answer isn't one that there are none: it isn't kept.
+                    let Some(words) = serde_json::from_str(&out).ok().and_then(|v| lrclib_pick(&v, &t, &a, length, known)) else { return had };
+                    let words = if words.is_empty() { had } else { words };
                     keep(&dir, &path, &words);
-                    Some(words)
-                }).await else { continue };
-                words
+                    words
+                }).await.unwrap_or_default()
             }
         };
         if let Some(found) = lrc(&words, song.length) {
@@ -530,20 +600,39 @@ async fn search(song: Song) {
     if url.starts_with("file://") && let Ok(Some(found)) = gio::spawn_blocking(move || beside(&url, length)).await {
         return show(&song, Some(found));
     }
-    if let Some(found) = from_sonora(&song).await {
-        return show(&song, Some(found));
-    }
-    let found = from_lrclib(&song).await;
-    show(&song, found);
-    if !song.sonora {
+    let mut sonora = from_sonora(&song).await;
+    // It's waited for, as other words in the middle of a song start it over; if it takes too long
+    // they're kept for the next time.
+    let lrclib = glib::spawn_future_local({
+        let (song, known) = (song.clone(), sonora.clone());
+        async move { from_lrclib(&song, known.as_ref()).await }
+    });
+    let lrclib = glib::future_with_timeout(if sonora.is_some() { WAIT } else { WAIT * 4 }, lrclib).await.ok().and_then(Result::ok).flatten();
+    let lrclib = lrclib.map(|f| Found { ahead: if song.sonora && song.url.contains("spotify") { DECODES_AHEAD } else { 0.0 }, ..f });
+    show(&song, either(sonora.clone(), lrclib.clone()));
+    if !song.sonora || lrclib.as_ref().is_some_and(|f| f.worded) {
         return;
     }
     // Sonora may only now be fetching them, often with a time for each word.
     for _ in 0..5 {
-        glib::timeout_future(Duration::from_secs(8)).await;
-        if let Some(found) = from_sonora(&song).await {
-            return show(&song, Some(found));
+        if sonora.is_some() {
+            return;
         }
+        glib::timeout_future(Duration::from_secs(8)).await;
+        sonora = from_sonora(&song).await;
+        show(&song, either(sonora.clone(), lrclib.clone()));
+    }
+}
+
+/// How long lrclib.net is waited for when Sonora has lyrics too.
+const WAIT: Duration = Duration::from_secs(4);
+
+/// lrclib.net's lyrics, or Sonora's when only those have a time for each word.
+fn either(sonora: Option<Found>, lrclib: Option<Found>) -> Option<Found> {
+    match (sonora, lrclib) {
+        (Some(s), Some(l)) if l.worded || !s.worded => Some(Found { ahead: s.ahead, ..l }),
+        (Some(s), _) => Some(s),
+        (None, l) => l,
     }
 }
 
@@ -629,18 +718,66 @@ mod tests {
     #[test]
     fn lrclib_answers_are_checked_and_kept() {
         let found: Value = serde_json::from_str(r#"[{"trackName":"Song","artistName":"Cover","duration":200,"syncedLyrics":"[00:01]no"},{"trackName":"Song","artistName":"Band","duration":201,"syncedLyrics":"[00:01]yes"},{"trackName":"Song","artistName":"Band","duration":200,"syncedLyrics":null}]"#).unwrap();
-        assert_eq!(lrclib_pick(&found, "Song", "Band", 200.0).as_deref(), Some("[00:01]yes"));
-        assert_eq!(lrclib_pick(&Value::Array(vec![]), "Song", "Band", 200.0).as_deref(), Some(""));
-        assert_eq!(lrclib_pick(&Value::Null, "Song", "Band", 200.0), None, "not an answer");
+        assert_eq!(lrclib_pick(&found, "Song", "Band", 200.0, None).as_deref(), Some("[00:01]yes"));
+        assert_eq!(lrclib_pick(&Value::Array(vec![]), "Song", "Band", 200.0, None).as_deref(), Some(""));
+        assert_eq!(lrclib_pick(&Value::Null, "Song", "Band", 200.0, None), None, "not an answer");
         let dir = std::env::temp_dir().join(format!("digit-lyrics-{}", std::process::id()));
         // A name longer than a file's may be, in letters of more than a byte.
         let path = kept_path(&dir, &"ş".repeat(400), "Band").unwrap();
         assert_eq!(kept(&path), None);
         keep(&dir, &path, "");
-        assert_eq!(kept(&path).as_deref(), Some(""), "none is an answer too, for a while");
+        assert_eq!(kept(&path), Some((String::new(), false)), "none is an answer too, for a while");
         keep(&dir, &path, "[00:01]yes");
-        assert_eq!(kept(&path).as_deref(), Some("[00:01]yes"));
+        assert_eq!(kept(&path), Some(("[00:01]yes".into(), false)));
+        let age = |path: &Path| std::fs::File::options().write(true).open(path).unwrap().set_modified(std::time::SystemTime::now() - Duration::from_secs(NONE_FOR + 60)).unwrap();
+        age(&path);
+        assert_eq!(kept(&path), Some(("[00:01]yes".into(), true)), "there may be a time for each word by now");
+        keep(&dir, &path, "[00:01]<00:01>yes");
+        age(&path);
+        assert!(!kept(&path).unwrap().1);
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn lrclib_answers_with_a_time_for_each_word_go_first() {
+        let hit = |long: f64, name: &str, worded: bool| {
+            let file = if worded { format!("version: '1.0'\nlines:\n- text: {name}\n  start_ms: 1000\n  words:\n  - text: {name}\n    start_ms: 1000\n") } else { String::new() };
+            serde_json::json!({ "trackName": "Song", "artistName": "Band", "duration": long, "syncedLyrics": format!("[00:01]{name}"), "lyricsfile": file })
+        };
+        let pick = |hits: Vec<Value>| lrclib_pick(&Value::Array(hits), "Song", "Band", 200.0, None).unwrap();
+        assert!(pick(vec![hit(200.0, "line", false), hit(201.0, "word", true)]).contains(">word"));
+        assert!(pick(vec![hit(200.0, "line", false), hit(204.0, "word", true)]).contains("]line"), "another cut's times are off");
+    }
+
+    /// Lyrics whose lines all start `late`.
+    fn hit(late: f64, long: f64, worded: bool, apple: bool) -> Hit {
+        let src: String = ["one", "two", "three", "four", "five"].iter().enumerate().map(|(i, w)| format!("[00:{:05.2}]{w}\n", 10.0 + late + 4.0 * i as f64)).collect();
+        Hit { found: Found { worded, apple, ..lrc(&src, 200.0).unwrap() }, named: true, long }
+    }
+
+    #[test]
+    fn times_that_others_have_too_come_before_a_time_for_each_word() {
+        let pick = |hits: &[Hit]| best(hits, hits.len(), 200.0).unwrap();
+        // Three copies of one are one, and Apple Music's word is worth more.
+        assert_eq!(pick(&[hit(1.3, 200.0, true, false), hit(1.3, 200.0, true, false), hit(1.3, 199.0, true, false), hit(0.0, 200.0, false, true)]), 3);
+        assert_eq!(pick(&[hit(9.0, 200.0, true, false), hit(0.0, 200.0, false, false), hit(0.1, 200.0, false, false)]), 1);
+        assert_eq!(pick(&[hit(0.0, 200.0, false, true), hit(0.2, 200.0, true, false)]), 1, "as good as the same, with words");
+        assert_eq!(pick(&[hit(-0.3, 196.0, true, true), hit(0.0, 200.0, true, false)]), 1, "another cut");
+        let two = [hit(1.3, 200.0, true, false), hit(0.0, 199.0, true, false), hit(0.0, 200.0, false, true)];
+        assert_eq!(best(&two, 2, 200.0), Some(1), "what's known of the song tells two apart");
+        assert_eq!(pick(&[hit(1.3, 200.0, true, false), hit(0.0, 200.0, false, false)]), 1, "lines are safer when there's no telling");
+        assert_eq!(best(&[], 0, 200.0), None);
+    }
+
+    #[test]
+    fn lrclib_goes_before_sonora_unless_only_that_has_words() {
+        let found = |late, worded, ahead| Some(Found { ahead, ..hit(late, 200.0, worded, false).found });
+        let first = |f: Option<Found>| f.unwrap().words.lines[0].start;
+        assert_eq!(first(either(found(0.0, true, 0.0), found(1.0, true, 0.0))), 11.0);
+        assert_eq!(first(either(found(0.0, false, 0.0), found(1.0, false, 0.0))), 11.0);
+        assert_eq!(first(either(found(0.0, true, 0.0), found(1.0, false, 0.0))), 10.0);
+        assert_eq!(either(found(0.0, false, 0.62), found(1.0, true, 0.0)).unwrap().ahead, 0.62, "what the player says is as far ahead as before");
+        assert!(either(None, found(1.0, false, 0.0)).is_some() && either(found(0.0, false, 0.0), None).is_some() && either(None, None).is_none());
     }
 
     #[test]

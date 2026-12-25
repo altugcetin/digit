@@ -1483,7 +1483,7 @@ fn option_glyph(key: &str) -> &'static str {
 /// What a widget option's row says under its name, for one whose name doesn't say it all.
 fn option_note(key: &str) -> &'static str {
     match key {
-        "desktop_lyrics_online" => "Sends the song's title and artist to lrclib.net when Sonora has no lyrics for it",
+        "desktop_lyrics_online" => "Sends the song's title and artist to lrclib.net, which has times for the words of many",
         "desktop_lyrics_beat" => "Words sway, turn and ripple with the beat, and get a little heavier when it's loud",
         "desktop_lyrics_alone" => "The others on that screen fade away while a song with lyrics plays",
         "desktop_lyrics_tiled" => "The words show only on workspaces without a tiled window",
