@@ -104,9 +104,7 @@ impl Notch {
             if v.tab == tab {
                 return;
             }
-            v.tab = tab;
-            v.tab_fade.set(0.0);
-            v.tab_fade.go(1.0, App::now(), 240, motion::STANDARD);
+            v.turn(tab, App::now());
             v.scrolls = Default::default();
             // The other tab's buttons start as they are.
             v.feel.retain(|h| matches!(h, Hot::Tab(_) | Hot::Gear | Hot::Edit | Hot::Volume));
@@ -422,7 +420,7 @@ impl Notch {
     }
 
     pub(super) fn seek_fraction(v: &View, x: f64) -> Option<f64> {
-        let p = v.player(App::now())?;
+        let p = v.player(App::now()).filter(|_| v.tab == Tab::Nook)?;
         Some(((x - p.seek.x) / p.seek.w).clamp(0.0, 1.0))
     }
 
@@ -432,7 +430,7 @@ impl Notch {
             let m = v.app.media.borrow();
             m.timing == Timing::Timed && m.can_seek
         };
-        let Some(p) = v.player(App::now()) else { return false };
+        let Some(p) = v.player(App::now()).filter(|_| v.tab == Tab::Nook) else { return false };
         if !v.open || v.edit.on || !seekable || !p.seek.contains(x, y) {
             return false;
         }

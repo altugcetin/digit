@@ -660,16 +660,12 @@ impl Notch {
                 return;
             }
             let now = App::now();
+            v.turn(Tab::Nook, now);
             v.edit.on = on;
             v.edit.drag = None;
             v.edit.show.go(if on { 1.0 } else { 0.0 }, now, 240, motion::STANDARD);
             v.tuning = false;
             v.tune.set(0.0);
-            if v.tab != Tab::Nook {
-                v.tab = Tab::Nook;
-                v.tab_fade.set(0.0);
-                v.tab_fade.go(1.0, now, 240, motion::STANDARD);
-            }
             v.feel.retain(|h| matches!(h, Hot::Tab(_) | Hot::Gear | Hot::Edit | Hot::Volume));
             v.hot = None;
             v.arrange(now, true);

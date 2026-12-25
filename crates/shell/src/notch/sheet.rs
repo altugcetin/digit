@@ -134,7 +134,7 @@ impl View {
     }
 
     pub(super) fn player(&self, now: i64) -> Option<Player> {
-        if self.tab != Tab::Nook || self.showing_call(now) || !self.app.media.borrow().present(now) {
+        if self.showing_call(now) || !self.app.media.borrow().present(now) {
             return None;
         }
         let (left, width) = self.span(Section::Media)?;
@@ -155,18 +155,24 @@ impl View {
     }
 
     pub(super) fn draw_sheet(&self, s: &gtk::Snapshot, now: i64) {
-        let fade = self.tab_fade.value(now).clamp(0.0, 1.0);
-        if fade < 0.01 {
-            return;
+        let at = self.page.value(now);
+        for (i, tab) in self.pages.iter().enumerate() {
+            let away = i as f64 - at;
+            if away.abs() > 0.99 {
+                continue;
+            }
+            s.save();
+            s.translate(&graphene::Point::new((away * SHEET_W).round() as f32, 0.0));
+            s.push_opacity(1.0 - away.abs());
+            match tab {
+                Tab::Nook if self.edit.shown(now) > 0.01 => self.draw_edit(s, now),
+                Tab::Nook => self.draw_nook(s, now),
+                Tab::Tray => self.draw_tray(s, now),
+                Tab::Phone => self.draw_phone(s, now),
+            }
+            s.pop();
+            s.restore();
         }
-        s.push_opacity(fade);
-        match self.tab {
-            Tab::Nook if self.edit.shown(now) > 0.01 => self.draw_edit(s, now),
-            Tab::Nook => self.draw_nook(s, now),
-            Tab::Tray => self.draw_tray(s, now),
-            Tab::Phone => self.draw_phone(s, now),
-        }
-        s.pop();
     }
 
     pub(super) fn divider(&self, s: &gtk::Snapshot, x: f64) {

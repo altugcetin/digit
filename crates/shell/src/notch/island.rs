@@ -268,6 +268,14 @@ impl View {
                 let _ = (l0, left, r0, right);
                 let tabs = self.tabs();
                 let editing = self.edit.shown(now);
+                if let Some((r, shown)) = self.tab_pill(now) {
+                    let key = Hot::Tab(tabs.iter().position(|t| t.0 == self.tab).unwrap_or(0));
+                    feel::scaled(s, self.feel.scale(key, feel::PILL, now), r.x + r.w / 2.0, mid, || {
+                        s.push_rounded_clip(&gsk::RoundedRect::from_rect(r.graphene(), 13.0));
+                        s.append_color(&pal.ink_main.alpha(0.14 * shown).rgba(), &r.graphene());
+                        s.pop();
+                    });
+                }
                 for (i, (r, icon, label)) in self.tab_rects().iter().enumerate() {
                     if self.edit.on && i > 0 {
                         self.draw_edit_tab(s, tabs[i].0, now);
@@ -276,7 +284,7 @@ impl View {
                     let on = tabs[i].0 == self.tab;
                     let glow = self.glow[Hot::Tab(i).index()].value(now).clamp(0.0, 1.0);
                     let chosen = self.feel.on(Hot::Tab(i), on, now);
-                    let fill = 0.14 * chosen + 0.07 * glow;
+                    let fill = 0.07 * glow;
                     let ink = pal.ink_main.mix(pal.ink_meta, glow.max(chosen));
                     feel::scaled(s, self.feel.scale(Hot::Tab(i), feel::PILL, now), r.x + r.w / 2.0, mid, || {
                         if fill > 0.005 {

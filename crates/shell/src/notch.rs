@@ -273,7 +273,9 @@ struct View {
     scrim: Option<gtk::Window>,
     tab: Tab,
     day: i32,
-    tab_fade: Tween,
+    /// The tabs side by side, and which of them is in view, on its way from one to another.
+    pages: Vec<Tab>,
+    page: Tween,
     /// What it shows, as arranged in the edit mode.
     layout: kit::notch::Layout,
     edit: edit::Edit,
@@ -415,7 +417,8 @@ impl Notch {
             scrim: None,
             tab: Tab::Nook,
             day: 0,
-            tab_fade: Tween::still(1.0),
+            pages: vec![Tab::Nook],
+            page: Tween::still(0.0),
             layout: kit::notch::read(&crate::config::table()),
             edit: edit::Edit::default(),
             scrolls: Default::default(),
@@ -1054,6 +1057,11 @@ impl Notch {
             }
             if open {
                 v.layout = kit::notch::read(&crate::config::table());
+                // It opens on its tab, with nothing to slide from.
+                let tab = v.tab;
+                v.turn(tab, App::now());
+                let at = v.page.target();
+                v.page.set(at);
             }
             if open && v.app.prefs.borrow().notch_close == "click" && v.scrim.is_none() {
                 let weak = Rc::downgrade(&self.0);
@@ -1285,6 +1293,34 @@ impl View {
             x += w + 6.0;
         }
         out
+    }
+
+    /// Slides to `tab` from wherever the sheet is.
+    fn turn(&mut self, tab: Tab, now: i64) {
+        let mut pages: Vec<Tab> = self.tabs().iter().map(|t| t.0).collect();
+        // A hidden one can be open as well (`digit msg`, a dragged file).
+        for t in [self.tab, tab] {
+            if !pages.contains(&t) {
+                pages.push(t);
+            }
+        }
+        self.page.go(pages.iter().position(|t| *t == tab).unwrap_or(0) as f64, now, 360, motion::STANDARD);
+        self.pages = pages;
+        self.tab = tab;
+    }
+
+    /// The highlight behind the open tab, which slides along with the sheet, and how much of it shows.
+    fn tab_pill(&self, now: i64) -> Option<(Rect, f64)> {
+        let (tabs, rects) = (self.tabs(), self.tab_rects());
+        let rect = |i: usize| self.pages.get(i).and_then(|p| tabs.iter().position(|t| t.0 == *p)).map(|i| rects[i].0);
+        let at = self.page.value(now).max(0.0);
+        let (i, t) = (at as usize, at.fract());
+        match (rect(i), rect(i + 1)) {
+            (Some(a), Some(b)) => Some((Rect { x: a.x + (b.x - a.x) * t, w: a.w + (b.w - a.w) * t, ..a }, 1.0)),
+            (Some(a), None) => Some((a, 1.0 - t)),
+            (None, Some(b)) => Some((b, t)),
+            _ => None,
+        }
     }
 
     fn gear_rect(&self, now: i64) -> Rect {
@@ -1553,7 +1589,7 @@ impl View {
         if self.shadow.target() != shadow {
             self.shadow.go(shadow, now, 360, motion::STANDARD);
         }
-        let tweens = [&self.w, &self.depth, &self.r, &self.fade, &self.sheet, &self.back, &self.meter, &self.art_scale, &self.fill, &self.tune, &self.hush, &self.tab_fade, &self.flip, &self.float, &self.widen, &self.menu, &self.glass, &self.shadow, &self.over_in, &self.bar_away, &self.notch_away];
+        let tweens = [&self.w, &self.depth, &self.r, &self.fade, &self.sheet, &self.back, &self.meter, &self.art_scale, &self.fill, &self.tune, &self.hush, &self.page, &self.flip, &self.float, &self.widen, &self.menu, &self.glass, &self.shadow, &self.over_in, &self.bar_away, &self.notch_away];
         let moving = self.feel.busy(now) || tweens.into_iter().chain(self.glow.iter()).chain(self.dots.iter()).any(|t| !t.settled(now));
         let rolling = !motion::reduced() && self.roll.iter().flatten().any(|t| now < t + ROLL);
         let showing = self.pill.showing();
