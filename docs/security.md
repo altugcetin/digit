@@ -104,7 +104,8 @@ And what's asked for is kept narrow:
   music in browsers that don't tell it. No Shorts on YouTube, where the browser tells the page.
 - An answer is kept in `~/.cache/digit/lyrics`, so a song isn't asked for each time it
   plays. One without a time for each word is asked for again after
-  three days.
+  14 days.
+- Skipping through songs asks for 10 at most, and then for one every two seconds.
 - Only addresses on `https://lrc.red/` are followed from its answers.
 - Answers are read as text and never run. Requests use HTTPS only, with a limit on time and size.
 

@@ -1,7 +1,7 @@
 //! The words of the song that's playing, each with the time it's sung at, for the Lyrics desktop
 //! widget (see `lyricwidget`).
 //!
-//! They come from a `.lrc` file beside the song's own, or else from what the Sonora player already
+//! They come from a `.ttml` or `.lrc` file beside the song's own, or else from what the Sonora player already
 //! fetched, when that's what plays the song, or else from lrc.red. That is asked only while the
 //! widget is out and its "Look up online" is on, and also when Sonora has no time for each word.
 //! What it answers is kept, so a song is asked for once, and again after a while for the times of
@@ -199,7 +199,8 @@ fn sonora_pick(out: &str, title: &str, artist: &str, length: f64) -> Option<Foun
             .collect();
         let words = build(raw, (length > 0.0).then_some(length), HOLD);
         let ahead = if text(&v, "from").starts_with("spotify") { DECODES_AHEAD } else { 0.0 };
-        (!words.lines.is_empty()).then(|| (rank((title, artist, length), (text(hit, "title"), text(hit, "artist")), long, worded), Found { words, ahead, worded }))
+        let found = Found { words, ahead, worded };
+        (!found.words.lines.is_empty() && !overruns(&found, length)).then(|| (rank((title, artist, length), (text(hit, "title"), text(hit, "artist")), long, worded), found))
     });
     hits.min_by_key(|h| h.0).map(|h| h.1)
 }
@@ -223,15 +224,59 @@ async fn from_sonora(song: &Song) -> Option<Found> {
     None
 }
 
-/// A `.lrc` file beside the song's own.
+/// A `.ttml` or `.lrc` file beside the song's own.
 fn beside(url: &str, length: f64) -> Option<Found> {
-    let path = gio::File::for_uri(url).path()?.with_extension("lrc");
-    let small = std::fs::metadata(&path).ok().filter(|m| m.is_file() && m.len() < 1024 * 1024);
-    small.and_then(|_| lrc(&String::from_utf8_lossy(&std::fs::read(&path).ok()?), length))
+    let song = gio::File::for_uri(url).path()?;
+    ["ttml", "lrc"].iter().find_map(|kind| {
+        let path = song.with_extension(kind);
+        std::fs::metadata(&path).ok().filter(|m| m.is_file() && m.len() < 1024 * 1024)?;
+        let text = String::from_utf8_lossy(&std::fs::read(&path).ok()?).into_owned();
+        lrc(&if *kind == "ttml" { ttml::to_lrc(&text)? } else { text }, length)
+    })
+}
+
+/// Whether `found` goes on after a song `length` long is over: it's for another cut.
+fn overruns(found: &Found, length: f64) -> bool {
+    length > 0.0 && found.words.lines.last().is_some_and(|l| l.start > length + 3.0)
+}
+
+/// How many songs lrc.red may still be asked for: `MOST` at once, and then one every `EVERY` seconds.
+struct Allowance {
+    left: f64,
+    at: f64,
+}
+
+const MOST: f64 = 10.0;
+const EVERY: f64 = 2.0;
+
+impl Allowance {
+    /// Takes one at `now`, in seconds, or tells how long to wait for it.
+    fn take(&mut self, now: f64) -> Result<(), f64> {
+        self.left = (self.left + (now - self.at) / EVERY).min(MOST);
+        self.at = now;
+        // A little less than one is one: it was waited for.
+        if self.left < 0.999 {
+            return Err((1.0 - self.left) * EVERY);
+        }
+        self.left -= 1.0;
+        Ok(())
+    }
+}
+
+thread_local! {
+    static ALLOWANCE: RefCell<Allowance> = const { RefCell::new(Allowance { left: MOST, at: 0.0 }) };
+}
+
+/// Waits until lrc.red may be asked again. Another song starts the search over, so what's skipped
+/// in the meantime is never asked for.
+async fn allowed() {
+    while let Err(wait) = ALLOWANCE.with_borrow_mut(|a| a.take(glib::monotonic_time() as f64 / 1e6)) {
+        glib::timeout_future(Duration::from_secs_f64(wait)).await;
+    }
 }
 
 /// How long an answer that there are no lyrics, or none with a time for each word, is kept.
-const NONE_FOR: u64 = 3 * 24 * 3600;
+const NONE_FOR: u64 = 14 * 24 * 3600;
 /// How many answers are kept.
 const KEPT: usize = 400;
 
@@ -314,7 +359,7 @@ async fn ask_red(title: &str, artist: &str, length: f64) -> Option<String> {
         return Some(url);
     }
     let page = fetch(&url).await?;
-    gio::spawn_blocking(move || ttml::to_lrc(&page).unwrap_or_default()).await.ok()
+    gio::spawn_blocking(move || ttml::to_lrc(&page).filter(|words| lrc(words, length).is_some_and(|f| !overruns(&f, length))).unwrap_or_default()).await.ok()
 }
 
 async fn from_red(song: &Song) -> Option<Found> {
@@ -327,6 +372,9 @@ async fn from_red(song: &Song) -> Option<Found> {
         // Browsers often tell the length a moment later, which starts this over.
         if asks && song.length <= 0.0 {
             glib::timeout_future(Duration::from_secs(2)).await;
+        }
+        if asks {
+            allowed().await;
         }
         // No answer isn't one that there are none: it isn't kept.
         if asks && let Some(new) = ask_red(&title, &artist, song.length).await {
@@ -716,6 +764,37 @@ mod tests {
             assert_eq!(pick(vec![hit("Song", 200.0, "word", url)]), "", "{url}");
         }
         assert_eq!(red_pick(&Value::Null, "Song", "Band", 200.0), None, "not an answer");
+    }
+
+    #[test]
+    fn words_that_go_on_after_the_song_are_another_cuts() {
+        let to = |at: &str| lrc(&format!("[00:10]one\n[{at}]last"), 200.0).unwrap();
+        assert!(!overruns(&to("03:22"), 200.0) && overruns(&to("03:25"), 200.0) && !overruns(&to("03:25"), 0.0));
+    }
+
+    #[test]
+    fn skipping_through_songs_asks_for_a_few_at_most() {
+        let mut a = Allowance { left: MOST, at: 0.0 };
+        assert_eq!((0..30).filter(|_| a.take(100.0).is_ok()).count(), 10);
+        let wait = a.take(100.0).unwrap_err();
+        assert!((wait - 2.0).abs() < 1e-9);
+        assert!(a.take(100.0 + wait).is_ok() && a.take(100.0 + wait).is_err());
+        assert_eq!((0..30).filter(|_| a.take(10_000.0).is_ok()).count(), 10, "a long rest doesn't save up more");
+    }
+
+    #[test]
+    fn a_file_beside_the_song_has_its_words() {
+        let dir = std::env::temp_dir().join(format!("digit-beside-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let url = gio::File::for_path(dir.join("My song.flac")).uri();
+        assert!(beside(&url, 200.0).is_none());
+        std::fs::write(dir.join("My song.lrc"), "[00:01]line").unwrap();
+        assert_eq!(texts(&beside(&url, 200.0).unwrap()), ["line"]);
+        std::fs::write(dir.join("My song.ttml"), "not one").unwrap();
+        assert_eq!(texts(&beside(&url, 200.0).unwrap()), ["line"]);
+        std::fs::write(dir.join("My song.ttml"), r#"<tt><body><p begin="1"><span begin="1">word</span></p></body></tt>"#).unwrap();
+        assert!(beside(&url, 200.0).is_some_and(|f| f.worded && texts(&f) == ["word"]));
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]
