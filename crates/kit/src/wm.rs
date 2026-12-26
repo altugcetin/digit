@@ -45,6 +45,8 @@ pub struct Win {
     pub floating: bool,
     /// Fullscreen, not just maximized. Only known on Hyprland.
     pub fullscreen: bool,
+    /// Left out of screen sharing (see [`set_private`]). Only known on Hyprland.
+    pub private: bool,
     pub stamp: u64,
     pub output: String,
     pub rect: Option<(f64, f64, f64, f64)>,
@@ -189,6 +191,7 @@ pub fn windows() -> Vec<Win> {
                     space: w.get("workspace_id").and_then(Value::as_u64).unwrap_or(0),
                     floating: w.get("is_floating").and_then(Value::as_bool).unwrap_or(false),
                     fullscreen: false,
+                    private: false,
                     stamp: w.get("focus_timestamp").and_then(|t| Some(t.get("secs")?.as_u64()? * 1_000_000_000 + t.get("nanos")?.as_u64()?)).unwrap_or(0),
                     output: String::new(),
                     rect: None,
@@ -219,6 +222,7 @@ pub fn windows() -> Vec<Win> {
                         space: if space > 0 { space as u64 } else { 0 },
                         floating: c.get("floating").and_then(Value::as_bool).unwrap_or(false),
                         fullscreen: hypr_fullscreen(c),
+                        private: hypr_private(c),
                         stamp: (1_000_000 - history.clamp(0, 1_000_000)) as u64,
                         output: name_of(c.get("monitor").and_then(Value::as_i64).unwrap_or(-1)),
                         rect: at.zip(size).map(|(a, s)| (a.0, a.1, s.0, s.1)),
@@ -663,6 +667,51 @@ pub fn version() -> Option<String> {
         Wm::Niri => run(&["niri", "--version"]),
         Wm::Hyprland => hypr_json("version").and_then(|v| v.get("tag").and_then(Value::as_str).map(|t| format!("Hyprland {t}"))),
         Wm::Other => None,
+    }
+}
+
+/// The Hyprland tag of windows left out of screen sharing: `digit-rules.lua` hides them by it.
+pub const HIDDEN: &str = "digit-hidden";
+/// The tag of a window shown again by hand, which the rules in Settings then leave alone.
+pub const SHOWN: &str = "digit-shown";
+
+/// A tag a window rule gave ends in a star.
+fn hypr_private(c: &Value) -> bool {
+    c.get("tags").and_then(Value::as_array).is_some_and(|t| t.iter().filter_map(Value::as_str).any(|t| t.trim_end_matches('*') == HIDDEN))
+}
+
+/// Whether single windows can be left out of screen sharing: niri only does it by rule.
+pub fn can_hide() -> bool {
+    which() == Wm::Hyprland
+}
+
+/// Leaves a window out of screen sharing, or shows it there again. False when it isn't so after.
+pub fn set_private(id: u64, on: bool) -> bool {
+    if !can_hide() { return false; }
+    let is = |want: &str| hypr(&format!("getprop address:0x{id:x} no_screen_share")).is_some_and(|r| r.trim() == want);
+    if on {
+        // A rule may hide it already. The tag alone hides nothing where digit's rules aren't loaded.
+        let done = hypr_tag(id, '-', SHOWN) && (is("true") || hypr_tag(id, '+', HIDDEN) && is("true"));
+        if !done {
+            hypr_tag(id, '-', HIDDEN);
+        }
+        return done;
+    }
+    // Only a window a rule still hides is marked as shown.
+    if !hypr_tag(id, '-', HIDDEN) { return false; }
+    is("false") || hypr_tag(id, '+', SHOWN) && is("false")
+}
+
+fn hypr_tag(id: u64, sign: char, tag: &str) -> bool {
+    hypr_dispatch(&format!("tagwindow {sign}{tag} address:0x{id:x}"), &format!("hl.dsp.window.tag({{ tag = \"{sign}{tag}\", window = \"address:0x{id:x}\" }})"))
+}
+
+/// Forgets which of `app`'s windows were shown again by hand (every app's when empty), so a rule
+/// that was just made to hide them does.
+pub fn forget_shown(app: &str) {
+    if !can_hide() { return; }
+    for w in windows().iter().filter(|w| app.is_empty() || w.app_id == app) {
+        hypr_tag(w.id, '-', SHOWN);
     }
 }
 

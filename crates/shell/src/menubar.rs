@@ -127,6 +127,43 @@ pub fn focused(app: &Rc<App>) -> Option<(kit::wm::Win, String, Option<usize>)> {
     Some((win, name, entry))
 }
 
+/// Leaves a window out of screen sharing or shows it again; `said` flashes it in the notch.
+fn set_private(app: &Rc<App>, id: u64, on: bool, said: bool) {
+    let app = app.clone();
+    glib::spawn_future_local(async move {
+        let done = gio::spawn_blocking(move || kit::wm::set_private(id, on)).await.unwrap_or(false);
+        if done {
+            // Hyprland doesn't tell of a changed tag.
+            let mut list = app.running.borrow().clone();
+            list.iter_mut().filter(|r| r.id == id).for_each(|r| r.private = on);
+            app.set_running(list);
+        }
+        if said || !done {
+            let (icon, text) = match (done, on) {
+                (true, true) => ("visibility_off", "Hidden from sharing"),
+                (true, false) => ("visibility", "Shown when sharing"),
+                (false, true) => ("error", "Couldn't hide the window"),
+                (false, false) => ("error", "Couldn't show the window"),
+            };
+            app.request(crate::app::Peek::Osd { icon, text: text.into(), level: None });
+        }
+    });
+}
+
+/// The shortcut: the focused window leaves screen sharing, or comes back to it.
+pub fn hide_share(app: &Rc<App>) {
+    let app = app.clone();
+    glib::spawn_future_local(async move {
+        let win = gio::spawn_blocking(|| {
+            let id = kit::wm::active_window_id()?;
+            kit::wm::windows().into_iter().find(|w| w.id == id)
+        });
+        if let Ok(Some(win)) = win.await && kit::wm::can_hide() {
+            set_private(&app, win.id, !win.private, true);
+        }
+    });
+}
+
 pub fn app_menu(app: &Rc<App>, monitor: Option<gdk::Monitor>, x: f64, y: f64) -> bool {
     let Some((win, name, entry)) = focused(app) else { return false };
     let app = app.clone();
@@ -199,6 +236,11 @@ fn app_rows(app: &Rc<App>, monitor: Option<gdk::Monitor>, x: f64, y: f64, win: k
             }
         }
         rows.push(Row::Sep);
+    }
+    if kit::wm::can_hide() {
+        let (a, id, on) = (app.clone(), win.id, !win.private);
+        let label = if on { "Hide from Screen Sharing" } else { "Show in Screen Sharing" };
+        rows.push(Row::item(label, move || set_private(&a, id, on, false)).hint(&kit::keybinds::shown("hide-share").unwrap_or_default()));
     }
     let id = win.app_id.clone();
     rows.push(Row::item(format!("Hide {name}"), move || {

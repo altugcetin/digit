@@ -198,6 +198,7 @@ pub fn defaults() -> Vec<Bind> {
         bind("dnd", "Shell", "Do not disturb", "", ctl("dnd toggle"), n, false),
         bind("awake", "Shell", "Keep awake", "", ctl("awake toggle"), n, false),
         bind("pick", "Shell", "Color picker", "", ctl("pick"), n, false),
+        bind("hide-share", "Shell", "Hide the window from screen sharing", "", ctl("key hide-share"), n, false),
         bind("lock", "Session", "Lock the screen", "SUPER + L", ctl("key lock"), n, false),
         bind("session", "Session", "Lock, sleep, restart or shut down", "SUPER + SHIFT + E", ctl("key session"), n, false),
         bind("snap", "Screenshots", "Screenshot of an area", "PRINT, SUPER + SHIFT + S", run("digit-snap"), n, false),

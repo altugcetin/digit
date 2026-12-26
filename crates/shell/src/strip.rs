@@ -632,9 +632,9 @@ impl Strip {
         }
         let focused = {
             let list = app.running.borrow();
-            list.iter().find(|r| r.focused).or_else(|| list.iter().max_by_key(|r| r.stamp)).map(|r| r.app_id.clone())
+            crate::compositor::front(&list).map(|r| (r.app_id.clone(), r.private))
         };
-        if let Some(id) = focused.filter(|i| !i.is_empty() && app.app_menus()) {
+        if let Some((id, private)) = focused.filter(|(i, _)| !i.is_empty() && app.app_menus()) {
             let icon = if app.prefs.borrow().menubar_app_icon {
                 if imp.icon.borrow().as_ref().is_none_or(|(k, _)| *k != id) {
                     *imp.icon.borrow_mut() = Some((id.clone(), draw::app_icon(&app.apps, &id, 18, scale)));
@@ -644,15 +644,20 @@ impl Strip {
                 None
             };
             let icon_space = if icon.is_some() { 20.0 + 8.0 } else { 0.0 };
+            // A window left out of screen sharing says so after the name.
+            let eye_space = if private { 6.0 + ICON } else { 0.0 };
             let name = app.apps.display_name(&id);
-            let text_w = draw::width(self, cfg, &name, TEXT, Face::Text(650)).ceil().min(edge - x - 112.0 - icon_space).max(0.0);
+            let text_w = draw::width(self, cfg, &name, TEXT, Face::Text(650)).ceil().min(edge - x - 112.0 - icon_space - eye_space).max(0.0);
             if text_w > 8.0 {
-                let width = 2.0 * PAD + icon_space + text_w;
+                let width = 2.0 * PAD + icon_space + text_w + eye_space;
                 pill(s, Zone::App, x, width, &|| {
                     if let Some(p) = &icon {
                         draw::paintable(s, p, x + PAD, mid - 10.0, 20.0);
                     }
                     draw::text(s, self, cfg, &name, TEXT, Face::Text(650), ink_main, x + PAD + icon_space, mid, text_w + 1.0, pango::Alignment::Left);
+                    if private {
+                        draw::icon(s, self, cfg, "visibility_off", ICON, true, ink_main, x + width - PAD - ICON / 2.0, mid);
+                    }
                 });
                 zones.push((Zone::App, (x, 0.0, width, reach)));
                 x += width;

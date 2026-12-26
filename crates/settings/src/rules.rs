@@ -64,6 +64,12 @@ fn open_apps() -> Vec<String> {
 }
 
 fn store(rules: &Rules) {
+    // A rule that starts to hide windows takes the ones open now too, even those shown by hand.
+    let before = winrules::read(&prefs::read());
+    let hides = |r: &Rule, o: &Rule| o.no_share && o.app.trim() == r.app.trim() && o.title.trim() == r.title.trim();
+    for r in rules.borrow().iter().filter(|r| r.no_share && r.active() && !before.iter().any(|o| hides(r, o))) {
+        kit::wm::forget_shown(r.app.trim());
+    }
     save("window_rules", winrules::value(&rules.borrow()));
 }
 
@@ -259,7 +265,7 @@ fn card(list: &gtk::Box, rules: &Rules, open: &Open, i: usize) -> gtk::Box {
     switch("picture_in_picture", "Float", "Opens floating, above the tiled windows", rule.float, |r, on| r.float = on);
     switch("fullscreen", "Open maximized", "", rule.maximize, |r, on| r.maximize = on);
     switch("fit_screen", "Open fullscreen", "", rule.fullscreen, |r, on| r.fullscreen = on);
-    switch("visibility_off", "Hide from screen sharing", "Shows blank in screen shares and recordings", rule.no_share, |r, on| r.no_share = on);
+    switch("visibility_off", "Hide from screen sharing", "Shows blank in screen shares. digit's own recordings still show it", rule.no_share, |r, on| r.no_share = on);
     switch("do_not_touch", "Open without focus", "Keeps typing in the window you're using", rule.no_focus, |r, on| r.no_focus = on);
     // niri's workspaces have no numbers to open on, and niri doesn't tear.
     if kit::setup::kind() != Some(kit::setup::Kind::Niri) {

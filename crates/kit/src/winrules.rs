@@ -13,7 +13,7 @@ pub struct Rule {
     pub fullscreen: bool,
     /// 1.0 leaves the window opaque.
     pub opacity: f64,
-    /// Left out of screen sharing and recordings (it shows as blank there).
+    /// Left out of screen sharing (it shows as blank there).
     pub no_share: bool,
     /// Opens without taking the keyboard focus from the window in use.
     pub no_focus: bool,
@@ -120,9 +120,6 @@ pub fn lua(rules: &[Rule]) -> String {
         if r.opacity < 0.995 {
             effects.push(format!("opacity = {:.2}", r.opacity));
         }
-        if r.no_share {
-            effects.push("no_screen_share = true".to_string());
-        }
         if r.no_focus {
             effects.push("no_initial_focus = true".to_string());
         }
@@ -132,7 +129,15 @@ pub fn lua(rules: &[Rule]) -> String {
         if r.tearing {
             effects.push("immediate = true".to_string());
         }
-        out.push_str(&format!("hl.window_rule({{ name = \"digit-user-{}\", match = {{ {} }}, {} }})\n", i + 1, matches.join(", "), effects.join(", ")));
+        if !effects.is_empty() {
+            out.push_str(&format!("hl.window_rule({{ name = \"digit-user-{}\", match = {{ {} }}, {} }})\n", i + 1, matches.join(", "), effects.join(", ")));
+        }
+        // By tag, so a window can be shown again on its own (`wm::set_private`). The effect is
+        // here too: a tag that comes with a changed title doesn't bring its own rule's effect.
+        if r.no_share {
+            matches.push(format!("tag = \"negative:{}\"", crate::wm::SHOWN));
+            out.push_str(&format!("hl.window_rule({{ name = \"digit-user-{}-share\", match = {{ {} }}, tag = \"+{}\", no_screen_share = true }})\n", i + 1, matches.join(", "), crate::wm::HIDDEN));
+        }
     }
     if !out.is_empty() {
         out.insert_str(0, "\n-- Settings > Window rules\n");
@@ -224,8 +229,17 @@ mod tests {
         assert!(lua.contains("no_screen_share = true") && lua.contains("no_initial_focus = true") && lua.contains(r#"workspace = "4 silent""#), "{lua}");
         let kdl = kdl(&[rule]);
         assert!(kdl.contains(r#"block-out-from "screencast""#) && kdl.contains("open-focused false"), "{kdl}");
+        assert!(lua.contains(r#"tag = "negative:digit-shown" }, tag = "+digit-hidden""#), "{lua}");
+        assert_eq!(lua.matches("hl.window_rule").count(), 2, "showing one window again leaves the rest of its rule: {lua}");
         // niri has no numbered workspaces to open on.
         assert!(!kdl.contains("workspace"), "{kdl}");
+    }
+
+    #[test]
+    fn a_rule_that_only_hides_from_sharing_writes_just_that() {
+        let lua = lua(&[Rule { app: "Termius".into(), no_share: true, ..Rule::default() }]);
+        assert_eq!(lua.matches("hl.window_rule").count(), 1, "{lua}");
+        assert!(lua.contains("digit-user-1-share"), "{lua}");
     }
 
     #[test]

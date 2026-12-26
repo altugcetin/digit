@@ -35,7 +35,14 @@ pub struct Running {
     pub id: u64,
     pub app_id: String,
     pub focused: bool,
+    /// Left out of screen sharing.
+    pub private: bool,
     pub stamp: u64,
+}
+
+/// The window the menu bar speaks of: the focused one, or the last that was.
+pub fn front(list: &[Running]) -> Option<&Running> {
+    list.iter().find(|r| r.focused).or_else(|| list.iter().max_by_key(|r| r.stamp))
 }
 
 enum Feed {
@@ -61,6 +68,7 @@ fn running_of(w: &Value) -> Option<Running> {
         id: w.get("id")?.as_u64()?,
         app_id: kit::gamescope::real_id(w.get("app_id").and_then(Value::as_str).unwrap_or_default(), w.get("pid").and_then(Value::as_u64).map(|p| p as u32)),
         focused: w.get("is_focused").and_then(Value::as_bool).unwrap_or(false),
+        private: false,
         stamp: w.get("focus_timestamp").and_then(|t| Some(t.get("secs")?.as_u64()? * 1_000_000_000 + t.get("nanos")?.as_u64()?)).unwrap_or(0),
     })
 }
@@ -375,7 +383,7 @@ fn events(tx: async_channel::Sender<Feed>) {
 }
 
 fn running_list(windows: &[kit::wm::Win]) -> Vec<Running> {
-    let mut list: Vec<Running> = windows.iter().map(|w| Running { minimized: w.minimized, id: w.id, app_id: w.app_id.clone(), focused: w.focused, stamp: w.stamp }).collect();
+    let mut list: Vec<Running> = windows.iter().map(|w| Running { minimized: w.minimized, id: w.id, app_id: w.app_id.clone(), focused: w.focused, private: w.private, stamp: w.stamp }).collect();
     list.sort_by_key(|r| r.id);
     list
 }
@@ -448,12 +456,18 @@ fn niri_desktop_focus(event: &Value, windows: &[Running]) -> bool {
     })
 }
 
+/// Whether a rule hides windows from sharing by their title, which can change at any time.
+fn hides_by_title() -> bool {
+    kit::winrules::read(&kit::prefs::read()).iter().any(|r| r.no_share && !r.title.trim().is_empty())
+}
+
 fn hypr_events(tx: async_channel::Sender<Feed>) {
     let mut wait = 1;
     loop {
         if let Some(stream) = kit::wm::hypr_dir().and_then(|d| UnixStream::connect(d.join(".socket2.sock")).ok()) {
             wait = 1;
             let mut last = (Vec::new(), Vec::new());
+            let mut titles = hides_by_title();
             if !snapshot(&tx, &mut last) {
                 return;
             }
@@ -469,7 +483,11 @@ fn hypr_events(tx: async_channel::Sender<Feed>) {
                     && tx.send_blocking(Feed::DesktopFocus { opened, focused }).is_err() {
                     return;
                 }
+                if event == "configreloaded" {
+                    titles = hides_by_title();
+                }
                 match event {
+                    "windowtitlev2" if !titles => {}
                     "activelayout" => {
                         if let Some(name) = hypr_layout(data)
                             && tx.send_blocking(Feed::Keyboard(name)).is_err() {
@@ -488,7 +506,7 @@ fn hypr_events(tx: async_channel::Sender<Feed>) {
                             }
                         }
                     }
-                    "workspace" | "workspacev2" | "focusedmon" | "focusedmonv2" | "activewindowv2" | "openwindow" | "closewindow" | "movewindow" | "movewindowv2" | "createworkspacev2" | "destroyworkspacev2" | "moveworkspacev2" | "monitoradded" | "monitorremoved" | "changefloatingmode" | "fullscreen" | "activespecial" => {
+                    "workspace" | "workspacev2" | "focusedmon" | "focusedmonv2" | "activewindowv2" | "openwindow" | "closewindow" | "movewindow" | "movewindowv2" | "createworkspacev2" | "destroyworkspacev2" | "moveworkspacev2" | "monitoradded" | "monitorremoved" | "changefloatingmode" | "fullscreen" | "activespecial" | "configreloaded" | "windowtitlev2" => {
                         if !snapshot(&tx, &mut last) {
                             return;
                         }
@@ -618,7 +636,7 @@ mod compositor_tests {
     fn niri_first_window_open_and_repeated_focus_release_but_title_changes_do_not() {
         let opened = json!({"WindowOpenedOrChanged": {"window": {"id": 9, "is_focused": false}}});
         assert!(niri_desktop_focus(&opened, &[]));
-        let running = vec![Running { minimized: false, id: 9, app_id: "app".into(), focused: false, stamp: 0 }];
+        let running = vec![Running { minimized: false, id: 9, app_id: "app".into(), focused: false, private: false, stamp: 0 }];
         assert!(!niri_desktop_focus(&opened, &running));
         assert!(niri_desktop_focus(&json!({"WindowFocusChanged": {"id": 9}}), &running));
         assert!(!niri_desktop_focus(&json!({"WindowFocusChanged": {"id": null}}), &running));

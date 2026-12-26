@@ -825,6 +825,8 @@ impl App {
         let focus = |l: &[crate::compositor::Running]| l.iter().find(|r| r.focused).map(|r| r.app_id.clone());
         let moved = focus(&self.running.borrow()) != focus(&list);
         let now_focused = focus(&list);
+        let private = |l: &[crate::compositor::Running]| crate::compositor::front(l).is_some_and(|r| r.private);
+        let veiled = private(&self.running.borrow()) != private(&list);
         *self.running.borrow_mut() = list;
         crate::modes::changed();
         if moved {
@@ -844,7 +846,7 @@ impl App {
             }
         }
         crate::dock::changed();
-        if moved && (self.wide() || self.menubar()) {
+        if (moved || veiled) && (self.wide() || self.menubar()) {
             for n in self.notches.borrow().iter() {
                 n.redraw_strip();
             }
