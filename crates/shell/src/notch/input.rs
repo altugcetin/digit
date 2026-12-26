@@ -199,7 +199,7 @@ impl Notch {
         self.0.borrow().canvas.queue_draw();
     }
 
-    pub(super) fn drag_enter(&self) {
+    fn drag_enter(&self) {
         self.0.borrow_mut().dropping = true;
         if !self.is_open() {
             self.0.borrow_mut().tab = Tab::Tray;
@@ -212,7 +212,20 @@ impl Notch {
         self.kick();
     }
 
-    pub(super) fn drag_motion(&self, x: f64, y: f64) {
+    /// Files are dragged to a point of the surface, most of which isn't the notch; whether they're
+    /// over it.
+    pub(super) fn drag_motion(&self, x: f64, y: f64) -> bool {
+        let (over, was) = {
+            let v = self.0.borrow();
+            (v.over_body(x, y, App::now()), v.dropping)
+        };
+        if !over {
+            self.drag_leave();
+            return false;
+        }
+        if !was {
+            self.drag_enter();
+        }
         let changed = {
             let mut v = self.0.borrow_mut();
             let at = v.landing_at(x, y);
@@ -225,11 +238,15 @@ impl Notch {
         if changed {
             self.kick();
         }
+        true
     }
 
     pub(super) fn drag_leave(&self) {
         {
             let mut v = self.0.borrow_mut();
+            if !v.dropping {
+                return;
+            }
             v.dropping = false;
             v.aim_drop(None, App::now());
         }

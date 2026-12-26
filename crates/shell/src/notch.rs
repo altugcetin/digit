@@ -519,22 +519,18 @@ impl Notch {
             let (host, canvas) = (host.downgrade(), canvas.downgrade());
             move |x: f64, y: f64| host.upgrade().zip(canvas.upgrade()).and_then(|(host, canvas)| host.compute_point(&canvas, &graphene::Point::new(x as f32, y as f32))).map(|p| (p.x() as f64, p.y() as f64)).unwrap_or((x, y))
         };
-        let weak = Rc::downgrade(&self.0);
-        target.connect_drag_enter(move |_, _, _, _| {
-            if let Some(v) = weak.upgrade() {
-                Notch(v).drag_enter();
-            }
-            gdk::DragAction::COPY
-        });
+        // Hyprland says a drag comes in at the middle of the surface, wherever it is. Where it moves
+        // from there is right, so that's what opens the notch.
+        target.connect_drag_enter(|_, _, _, _| gdk::DragAction::COPY);
         let weak = Rc::downgrade(&self.0);
         let map = to_canvas.clone();
         target.connect_drag_motion(move |_, _, x, y| {
-            if let Some(v) = weak.upgrade() {
+            let over = weak.upgrade().is_some_and(|v| {
                 let (x, y) = map(x, y);
                 let y = lifted(&v, y);
-                Notch(v).drag_motion(x, y);
-            }
-            gdk::DragAction::COPY
+                Notch(v).drag_motion(x, y)
+            });
+            if over { gdk::DragAction::COPY } else { gdk::DragAction::empty() }
         });
         let weak = Rc::downgrade(&self.0);
         target.connect_drag_leave(move |_, _| {
@@ -546,6 +542,11 @@ impl Notch {
         let map = to_canvas.clone();
         target.connect_drop(move |_, drop, x, y| {
             let Some(v) = weak.upgrade() else { return false };
+            // On the menu bar beside the notch, which takes nothing.
+            if !v.borrow().dropping {
+                drop.finish(gdk::DragAction::empty());
+                return true;
+            }
             let (x, y) = map(x, y);
             let landing = {
                 let y = lifted(&v, y);
@@ -1792,10 +1793,7 @@ impl View {
         let band = self.band(now).max(self.header() + 2.0 * lift * self.menu.target() * (1.0 - self.widen.target())).ceil() as i32;
         let body = lift;
         let h = self.header() + lift.max(body) + self.depth.value(now).max(self.depth.target());
-        let mut rect = ((CX - w / 2.0).floor() as i32 + self.off(), 0, w.ceil() as i32, h.ceil() as i32);
-        if self.dropping {
-            rect = (0, 0, self.span.max(WIDTH as i32), (self.header() + ROOM) as i32);
-        }
+        let rect = ((CX - w / 2.0).floor() as i32 + self.off(), 0, w.ceil() as i32, h.ceil() as i32);
         if rect == self.region {
             return;
         }
