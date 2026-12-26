@@ -380,7 +380,7 @@ impl View {
                         let track = Rect { x: r0, y: mid - 1.5, w: (right - label - 8.0).max(0.0), h: 3.0 };
                         self.bar(s, &track, value, pal.ink_main.alpha(0.15), pal.ink_main);
                     }
-                    None => self.text(s, text, 15.0, POINT, pal.ink_main, r0 - 60.0, mid, right + 60.0, end),
+                    None => self.text(s, text, 15.0, POINT, pal.ink_main, r0, mid, right, end),
                 }
             }
             Head::Peek(Peek::Mode { icon, label, on }) => {

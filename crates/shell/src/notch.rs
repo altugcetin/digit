@@ -1432,6 +1432,11 @@ impl View {
                 let wing = (self.text_width(name, 14.0, POINT) + 28.0).clamp(Peek::Output { name: String::new(), icon: "" }.wing(), 260.0);
                 (self.centre() + room + 2.0 * wing, 0.0, self.idle_r())
             }
+            Head::Peek(p @ Peek::Osd { text, level: None, .. }) => {
+                // As wide as its text, which stays clear of the clock.
+                let wing = (self.text_width(text, 15.0, POINT) + 28.0).clamp(p.wing(), 260.0);
+                (self.centre() + room + 2.0 * wing, 0.0, self.idle_r())
+            }
             Head::Peek(p) => (self.centre() + room + 2.0 * p.wing(), 0.0, self.idle_r()),
             Head::Call => {
                 // Size for the widest digits of the current length, so the island holds still
