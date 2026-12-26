@@ -900,6 +900,13 @@ impl App {
         }
     }
 
+    /// A send went on: the open notch follows it.
+    pub fn sharing(&self) {
+        for n in self.notches.borrow().iter() {
+            n.sharing();
+        }
+    }
+
     pub fn redraw(&self) {
         for n in self.notches.borrow().iter() {
             n.redraw();

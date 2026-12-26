@@ -12,6 +12,8 @@ pub struct Item {
     pub path: PathBuf,
     pub name: String,
     pub icon: Option<gdk::Paintable>,
+    /// The icon is a picture of what's in it, not of its kind.
+    pub picture: bool,
 }
 
 thread_local! {
@@ -31,12 +33,13 @@ fn item(path: PathBuf) -> Option<Item> {
     let theme = gtk::IconTheme::for_display(&display);
     let thumb = info.attribute_byte_string("thumbnail::path").map(PathBuf::from).filter(|p| p.exists());
     let image = info.content_type().is_some_and(|t| t.starts_with("image/"));
+    let picture = image || thumb.is_some();
     let icon: Option<gdk::Paintable> = match thumb {
         Some(t) => gdk::Texture::from_filename(t).ok().map(|t| t.upcast()),
         None if image => crate::wallpaper::thumbnail(&path.to_string_lossy()).map(|t| t.upcast()),
         None => info.icon().map(|i| kit::svgicon::steady(theme.lookup_by_gicon(&i, 48, 2, gtk::TextDirection::Ltr, gtk::IconLookupFlags::empty()).upcast_ref())),
     };
-    Some(Item { name: info.display_name().to_string(), path, icon })
+    Some(Item { name: info.display_name().to_string(), path, icon, picture })
 }
 
 fn with<R>(f: impl FnOnce(&mut Vec<Item>) -> R) -> R {
@@ -67,6 +70,10 @@ pub fn len() -> usize {
 pub fn each(mut f: impl FnMut(usize, &Item)) {
     let items = with(|items| items.clone());
     items.iter().enumerate().for_each(|(i, it)| f(i, it));
+}
+
+pub fn paths() -> Vec<PathBuf> {
+    with(|items| items.iter().map(|it| it.path.clone()).collect())
 }
 
 pub fn path(i: usize) -> Option<PathBuf> {

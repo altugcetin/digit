@@ -251,7 +251,8 @@ fn pin(base: &str, fingerprint: &str) -> Result<String, String> {
     pin_for(&cert, fingerprint)
 }
 
-pub fn localsend(ip: &str, port: u16, https: bool, fingerprint: &str, files: &[PathBuf], progress: &dyn Fn(String)) -> Result<(), String> {
+/// Sends `files`, telling `progress` which one is on its way and how much of them all is through.
+pub fn localsend(ip: &str, port: u16, https: bool, fingerprint: &str, files: &[PathBuf], progress: &dyn Fn(&str, f64)) -> Result<(), String> {
     let base = format!("{}://{ip}:{port}/api/localsend/v2", if https { "https" } else { "http" });
     let pin = if https { Some(pin(&base, fingerprint)?) } else { None };
     let curl = || {
@@ -262,9 +263,11 @@ pub fn localsend(ip: &str, port: u16, https: bool, fingerprint: &str, files: &[P
         c
     };
     let mut list = serde_json::Map::new();
+    let mut sizes = Vec::new();
     for (i, f) in files.iter().enumerate() {
         let size = std::fs::metadata(f).map(|m| m.len()).map_err(|e| e.to_string())?;
         let name = f.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+        sizes.push(size as f64);
         list.insert(format!("f{i}"), json!({ "id": format!("f{i}"), "fileName": name, "size": size, "fileType": mime(f) }));
     }
     let body = json!({ "info": info(&identity()), "files": list }).to_string();
@@ -302,9 +305,16 @@ pub fn localsend(ip: &str, port: u16, https: bool, fingerprint: &str, files: &[P
     for (i, f) in files.iter().enumerate() {
         let id = format!("f{i}");
         let Some(token) = reply.get("files").and_then(|m| m.get(&id)).and_then(Value::as_str) else { continue };
-        progress(f.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default());
+        let name = f.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+        let total = sizes.iter().sum::<f64>().max(1.0);
+        let (before, size) = (sizes[..i].iter().sum::<f64>(), sizes[i]);
+        progress(&name, before / total);
         let url = format!("{base}/upload?sessionId={session}&fileId={id}&token={token}");
-        let status = upload(curl(), f, &url).output().map_err(|e| e.to_string())?;
+        let mut child = upload(curl(), f, &url).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().map_err(|e| e.to_string())?;
+        if let Some(said) = child.stderr.take() {
+            follow(said, |part| progress(&name, (before + size * part) / total));
+        }
+        let status = child.wait_with_output().map_err(|e| e.to_string())?;
         if !status.status.success() || String::from_utf8_lossy(&status.stdout).trim() != "200" {
             return Err("Transfer failed".into());
         }
@@ -316,10 +326,32 @@ pub fn localsend(ip: &str, port: u16, https: bool, fingerprint: &str, files: &[P
 // --data-binary buffers the whole file. Stream it with -T, keeping LocalSend's
 // POST method and treating brackets and braces in the path literally.
 fn upload(mut cmd: Command, file: &Path, url: &str) -> Command {
-    cmd.args(["--globoff", "-o", "/dev/null", "-w", "%{http_code}", "-X", "POST", "-H", "Content-Type: application/octet-stream", "-T"])
+    cmd.args(["--no-silent", "--progress-bar", "--globoff", "-o", "/dev/null", "-w", "%{http_code}", "-X", "POST", "-H", "Content-Type: application/octet-stream", "-T"])
         .arg(file)
         .arg(url);
     cmd
+}
+
+/// Reads curl's progress bar to its end, telling `at` each time it moves.
+fn follow(mut said: impl Read, mut at: impl FnMut(f64)) {
+    let (mut line, mut buf, mut last) = (Vec::new(), [0u8; 1024], 0.0);
+    while let Ok(n @ 1..) = said.read(&mut buf) {
+        line.extend_from_slice(&buf[..n]);
+        // The bar is drawn over itself; the newest one may still be coming in.
+        if let Some(part) = line.rsplit(|b| *b == b'\r').find_map(percent).filter(|p| p - last >= 0.01) {
+            last = part;
+            at(part);
+        }
+        let start = line.iter().rposition(|b| *b == b'\r').unwrap_or(line.len().saturating_sub(1024));
+        line.drain(..start);
+    }
+}
+
+/// The part done in "#####   42.0%".
+fn percent(bar: &[u8]) -> Option<f64> {
+    let bar = std::str::from_utf8(bar).ok()?.trim_end().strip_suffix('%')?;
+    let number = bar.rsplit(|c: char| !c.is_ascii_digit() && c != '.').next()?;
+    number.parse::<f64>().ok().map(|p| (p / 100.0).clamp(0.0, 1.0))
 }
 
 fn send_result(sent: usize, total: usize) -> Result<(), String> {
@@ -412,6 +444,24 @@ n5ULIAH2sEGrfA==
         assert!(args.windows(2).any(|a| a[0] == "-T" && a[1] == file.as_os_str()));
         assert!(args.windows(2).any(|a| a[0] == "-X" && a[1] == "POST"));
         assert!(!args.iter().any(|arg| *arg == "--data-binary"));
+    }
+
+    #[test]
+    fn follows_the_bar_curl_draws_over_itself() {
+        /// Hands out a few bytes at a time, as a pipe does.
+        struct Slow<'a>(&'a [u8]);
+        impl std::io::Read for Slow<'_> {
+            fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+                let n = self.0.len().min(7).min(buf.len());
+                buf[..n].copy_from_slice(&self.0[..n]);
+                self.0 = &self.0[n..];
+                Ok(n)
+            }
+        }
+        let mut seen = Vec::new();
+        super::follow(Slow(b"\r#=#=#    \r##      12.5%\r##      12.6%\r######  69.9%\r######## 100.0%\n"), |p| seen.push((p * 1000.0).round() as i32));
+        assert_eq!(seen, [125, 699, 1000]);
+        assert_eq!(super::percent(b"curl: (7) Failed"), None);
     }
 
     #[test]

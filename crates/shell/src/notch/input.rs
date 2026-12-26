@@ -217,11 +217,13 @@ impl Notch {
             let mut v = self.0.borrow_mut();
             let at = v.landing_at(x, y);
             let changed = at != v.landing;
-            v.landing = at;
+            if changed {
+                v.aim_drop(at, App::now());
+            }
             changed
         };
         if changed {
-            self.0.borrow().canvas.queue_draw();
+            self.kick();
         }
     }
 
@@ -229,8 +231,7 @@ impl Notch {
         {
             let mut v = self.0.borrow_mut();
             v.dropping = false;
-            v.landing = None;
-            v.canvas.queue_draw();
+            v.aim_drop(None, App::now());
         }
         self.kick();
         let weak = Rc::downgrade(&self.0);
@@ -250,19 +251,23 @@ impl Notch {
     pub(super) fn dropped(&self, paths: Vec<std::path::PathBuf>, landing: DropLanding) -> bool {
         let app = self.0.borrow().app.clone();
         if paths.is_empty() {
-            crate::share::failed(&app, "Couldn't add image");
+            crate::share::failed(&app, crate::share::To::Tray, "Couldn't add image");
             if !self.is_open() {
                 app.request(crate::app::Peek::Note { text: "Couldn't add image".into() });
             }
             return false;
         }
         match landing {
-            DropLanding::Device(device) => crate::share::send(&app, &device, paths),
+            // One that's still at it leaves these in the tray.
+            DropLanding::Device(device) if !crate::share::busy(&device.via) => crate::share::send(&app, &device, paths),
             DropLanding::Sender(sender) => crate::share::send_with(&app, &sender, paths),
-            DropLanding::Files => {
-                crate::tray::add(paths);
-                // They go first.
-                self.0.borrow_mut().scrolls = Default::default();
+            DropLanding::Files | DropLanding::Device(_) => {
+                self.0.borrow_mut().rearrange(App::now(), |v| {
+                    crate::tray::add(paths);
+                    // They go first.
+                    v.scrolls = Default::default();
+                });
+                self.kick();
             }
         }
         self.0.borrow().canvas.queue_draw();
@@ -590,7 +595,8 @@ impl Notch {
                 return;
             }
             Some(Hot::Remove(i)) => {
-                crate::tray::remove(i);
+                self.0.borrow_mut().rearrange(App::now(), |_| crate::tray::remove(i));
+                self.kick();
                 let at = self.0.borrow().pointer;
                 self.0.borrow_mut().hot = None;
                 self.point(at);
@@ -601,6 +607,7 @@ impl Notch {
                 crate::tray::clear();
                 let at = self.0.borrow().pointer;
                 self.point(at);
+                self.kick();
                 self.0.borrow().canvas.queue_draw();
                 return;
             }
@@ -616,7 +623,7 @@ impl Notch {
             }
             Some(Hot::Device(i)) => {
                 let files: Vec<std::path::PathBuf> = (0..crate::tray::len()).filter_map(crate::tray::path).collect();
-                if let Some(d) = crate::share::devices().get(i) {
+                if let Some(d) = crate::share::devices().get(i).filter(|d| !self.0.borrow().sweeps.filling(&d.via)) {
                     crate::share::send(&app, d, files);
                 }
                 return;

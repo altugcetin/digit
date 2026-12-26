@@ -1,16 +1,96 @@
-//! The open sheet's Tray tab: dropped files, sharing and devices.
+//! The open sheet's Tray tab: the dropped files, beside what they can be sent to.
 
 use super::*;
 use super::scroll::List;
 use crate::feel;
+use std::path::{Path, PathBuf};
 
-impl View {
-    pub(super) fn files_rect(&self) -> Rect {
-        Rect { x: LEFT, y: self.body_top(), w: FILES_W, h: 120.0 }
+/// The size of a file's picture.
+const PREVIEW: f64 = 64.0;
+/// How far below its place a new file comes in, and how long after the one before it.
+const RISE: f64 = 18.0;
+const STAGGER_MS: i64 = 40;
+/// How long the other files have to make room first.
+const ROOM_MS: i64 = 60;
+
+struct Tile {
+    path: PathBuf,
+    /// How far beside its place it is.
+    shift: Tween,
+    show: Tween,
+}
+
+/// The files that aren't at rest: the new ones come up into place, and the others move aside.
+#[derive(Default)]
+pub(super) struct Tiles(Vec<Tile>);
+
+impl Tiles {
+    /// Takes the files from where they were in `before` to their places in `after`, with the list
+    /// scrolled `slid` further back.
+    fn follow(&mut self, before: &[PathBuf], after: &[PathBuf], slid: f64, now: i64) {
+        let old = std::mem::take(&mut self.0);
+        let mut fresh = 0;
+        let wait = if before.is_empty() { 0 } else { ROOM_MS };
+        for (i, path) in after.iter().enumerate() {
+            let (mut shift, mut show) = old.iter().find(|t| t.path == *path).map_or((Tween::still(0.0), Tween::still(1.0)), |t| (t.shift, t.show));
+            if let Some(was) = before.iter().position(|p| p == path) {
+                let by = (was as f64 - i as f64) * TILE - slid;
+                if by != 0.0 {
+                    shift = Tween::still(shift.value(now) + by);
+                    shift.go(0.0, now, motion::PANEL_OPEN_MS, motion::SETTLE);
+                }
+            } else {
+                show = Tween::still(0.0);
+                show.after(1.0, now, wait + STAGGER_MS * fresh.min(5), motion::PANEL_OPEN_MS, motion::SETTLE);
+                fresh += 1;
+            }
+            self.0.push(Tile { path: path.clone(), shift, show });
+        }
+        self.step(now);
     }
 
-    pub(super) fn share_rect(&self) -> Rect {
-        Rect { x: LEFT + FILES_W + 14.0, y: self.body_top(), w: RIGHT - LEFT - FILES_W - 14.0, h: 120.0 }
+    /// Forgets the files that have come to rest; whether any still moves.
+    pub(super) fn step(&mut self, now: i64) -> bool {
+        self.0.retain(|t| !t.shift.settled(now) || !t.show.settled(now));
+        !self.0.is_empty()
+    }
+
+    /// How far beside its place a file is, and how much of it shows.
+    fn at(&self, path: &Path, now: i64) -> (f64, f64) {
+        self.0.iter().find(|t| t.path == path).map_or((0.0, 1.0), |t| (t.shift.value(now), t.show.value(now).clamp(0.0, 1.0)))
+    }
+}
+
+impl View {
+    /// Outlines what the dragged files would land on; None once they've left or been dropped.
+    pub(super) fn aim_drop(&mut self, at: Option<Landing>, now: i64) {
+        self.landing = at;
+        self.land.hover(&at.into_iter().collect::<Vec<_>>(), now);
+    }
+
+    /// The dashed line around where the dragged files would land, as far as `show`.
+    pub(super) fn draw_target(&self, s: &gtk::Snapshot, r: &Rect, radius: f32, show: f64) {
+        if show < 0.01 {
+            return;
+        }
+        let line = graphene::Rect::new((r.x + 1.0) as f32, (r.y + 1.0) as f32, (r.w - 2.0) as f32, (r.h - 2.0) as f32);
+        let outline = gsk::PathBuilder::new();
+        outline.add_rounded_rect(&gsk::RoundedRect::from_rect(line, crate::metrics::nested(radius as f64, 1.0) as f32));
+        let stroke = gsk::Stroke::new(1.5);
+        stroke.set_dash(&[7.0, 6.0]);
+        s.append_stroke(&outline.to_path(), &stroke, &self.pal.get().accent.alpha(show).rgba());
+    }
+
+    /// Changes the tray's files with `change`, and has them move to their new places.
+    pub(super) fn rearrange(&mut self, now: i64, change: impl FnOnce(&mut Self)) {
+        let (before, from) = (crate::tray::paths(), self.scrolled(List::Files));
+        change(self);
+        let to = self.scrolled(List::Files);
+        self.tiles.follow(&before, &crate::tray::paths(), from - to, now);
+    }
+
+    pub(super) fn files_rect(&self) -> Rect {
+        Rect { x: LEFT, y: self.body_top(), w: FILES_W, h: 120.0 }
     }
 
     /// The part of the files' card where they scroll.
@@ -34,46 +114,15 @@ impl View {
         Rect { x: t.x + t.w - 22.0, y: t.y + 2.0, w: 20.0, h: 20.0 }
     }
 
-    pub(super) fn device_rect(&self, i: usize) -> Rect {
-        let z = self.share_rect();
-        Rect { x: z.x + 8.0, y: z.y + 34.0 + i as f64 * DEVICE - self.scrolled(List::Devices), w: z.w - 16.0, h: DEVICE - 2.0 }
-    }
-
-    /// Where the devices scroll: down to the apps that send too, if any.
-    pub(super) fn devices_rect(&self) -> Rect {
-        let z = self.share_rect();
-        let rows = if crate::share::senders().is_empty() { 3.0 } else { 2.0 };
-        Rect { x: z.x, y: z.y + 34.0, w: z.w, h: rows * DEVICE - 2.0 }
-    }
-
-    pub(super) fn device_at(&self, x: f64, y: f64) -> Option<usize> {
-        if !self.devices_rect().contains(x, y) {
-            return None;
-        }
-        (0..crate::share::devices().len()).find(|&i| self.device_rect(i).contains(x, y))
-    }
-
-    pub(super) fn chip_rect(&self, i: usize) -> Rect {
-        let z = self.share_rect();
-        Rect { x: z.x + 12.0 + i as f64 * (CHIP + 6.0), y: z.y + z.h - CHIP - 8.0, w: CHIP, h: CHIP }
-    }
-
     pub(super) fn draw_tray(&self, s: &gtk::Snapshot, now: i64) {
         let pal = self.pal.get();
         let start = pango::Alignment::Left;
         let center = pango::Alignment::Center;
         let f = self.files_rect();
-        let over_files = self.landing == Some(Landing::Files);
         s.push_rounded_clip(&gsk::RoundedRect::from_rect(f.graphene(), self.corner(CARD_RADIUS, f.h)));
-        s.append_color(&pal.ink_main.alpha(if over_files { 0.1 } else { 0.04 }).rgba(), &f.graphene());
+        s.append_color(&pal.ink_main.alpha(0.04).rgba(), &f.graphene());
         s.pop();
-        if self.dropping {
-            let outline = gsk::PathBuilder::new();
-            outline.add_rounded_rect(&gsk::RoundedRect::from_rect(graphene::Rect::new((f.x + 1.0) as f32, (f.y + 1.0) as f32, (f.w - 2.0) as f32, (f.h - 2.0) as f32), crate::metrics::nested(self.corner(CARD_RADIUS, f.h) as f64, 1.0) as f32));
-            let stroke = gsk::Stroke::new(1.5);
-            stroke.set_dash(&[7.0, 6.0]);
-            s.append_stroke(&outline.to_path(), &stroke, &(if over_files { pal.accent } else { pal.ink_meta.alpha(0.45) }).rgba());
-        }
+        self.draw_target(s, &f, self.corner(CARD_RADIUS, f.h), self.land.glow(Landing::Files, now));
         let count = crate::tray::len();
         if count == 0 {
             self.icon(s, "inbox", 28.0, true, pal.accent, f.x + 38.0, f.y + 44.0);
@@ -84,20 +133,32 @@ impl View {
             s.push_clip(&room.graphene());
             crate::tray::each(|i, item| {
                 let t = self.tile_rect(i);
-                if t.x + t.w < room.x || t.x > room.x + room.w {
+                let (shift, show) = self.tiles.at(&item.path, now);
+                if t.x + shift + t.w < room.x || t.x + shift > room.x + room.w || show < 0.01 {
                     return;
                 }
+                s.save();
+                s.translate(&graphene::Point::new(shift.round() as f32, (RISE * (1.0 - show)).round() as f32));
+                s.push_opacity(show);
                 let glow = self.feel.glow(Hot::Tile(i), now);
                 if glow > 0.01 {
                     s.push_rounded_clip(&gsk::RoundedRect::from_rect(t.graphene(), self.corner(14.0, t.h)));
                     s.append_color(&pal.ink_main.alpha(0.08 * glow).rgba(), &t.graphene());
                     s.pop();
                 }
+                let (px, py) = (t.x + (t.w - PREVIEW) / 2.0, t.y + 6.0);
+                let radius = self.corner(14.0, PREVIEW) as f64;
                 match &item.icon {
-                    Some(p) => self.draw_paintable(s, p, t.x + (t.w - 48.0) / 2.0, t.y + 10.0, 48.0, 10.0),
-                    None => self.icon(s, "draft", 40.0, false, pal.ink_meta, t.x + t.w / 2.0, t.y + 34.0),
+                    Some(p) if item.picture => self.draw_paintable(s, p, px, py, PREVIEW, radius),
+                    icon => {
+                        draw::fill(s, &draw::round(px, py, PREVIEW, PREVIEW, radius), pal.ink_main.alpha(0.08));
+                        match icon {
+                            Some(p) => self.draw_paintable(s, p, px + 10.0, py + 10.0, PREVIEW - 20.0, 0.0),
+                            None => self.icon(s, "draft", 30.0, true, pal.ink_sec, px + PREVIEW / 2.0, py + PREVIEW / 2.0),
+                        }
+                    }
                 }
-                self.text(s, &item.name, 11.0, REST, pal.ink_main, t.x + 4.0, t.y + 76.0, t.w - 8.0, center);
+                self.text(s, &item.name, 11.0, REST, pal.ink_main, t.x + 4.0, t.y + 82.0, t.w - 8.0, center);
                 if glow > 0.01 {
                     let x = self.remove_rect(i);
                     let (cx, cy) = (x.x + x.w / 2.0, x.y + x.h / 2.0);
@@ -110,6 +171,8 @@ impl View {
                     });
                     s.pop();
                 }
+                s.pop();
+                s.restore();
             });
             s.pop();
             let r = self.clear_rect();
@@ -122,73 +185,72 @@ impl View {
                 self.icon(s, "delete_sweep", 17.0, false, pal.ink_main.mix(pal.ink_meta, self.feel.glow(Hot::Clear, now)), cx, cy);
             });
         }
-        let z = self.share_rect();
-        let over_share = matches!(self.landing, Some(Landing::Share | Landing::Device(_) | Landing::Sender(_)));
-        s.push_rounded_clip(&gsk::RoundedRect::from_rect(z.graphene(), self.corner(CARD_RADIUS, z.h)));
-        s.append_color(&pal.accent.alpha(if over_share { 0.26 } else { 0.15 }).rgba(), &z.graphene());
-        self.icon(s, "share", 18.0, true, pal.accent, z.x + 24.0, z.y + 21.0);
-        self.text(s, "Share", 15.0, POINT, pal.ink_main, z.x + 40.0, z.y + 21.0, 80.0, start);
-        let senders = crate::share::senders();
-        let named = match (self.hot, self.landing) {
-            (_, Some(Landing::Sender(i))) => senders.get(i).map(|s| format!("Send with {}", s.name)),
-            (Some(Hot::Sender(i)), _) => senders.get(i).map(|s| format!("{} {}", if count == 0 { "Open" } else { "Send with" }, s.name)),
-            // What a click on it did shows instead.
-            (Some(Hot::Device(_)), None) if crate::share::status().is_none() => Some(match count {
-                0 => "The tray is empty".into(),
-                1 => "Send 1 file".into(),
-                n => format!("Send {n} files"),
-            }),
-            _ => None,
-        };
-        let status = crate::share::status().map(|status| match status {
-            crate::share::Status::Asking(n) => (format!("Waiting for {n}…"), pal.ink_meta),
-            crate::share::Status::Sending(f) => (format!("Sending {f}…"), pal.ink_meta),
-            crate::share::Status::Sent(n) => (format!("Sent to {n}"), GREEN),
-            crate::share::Status::Failed(e) => (e, pal.risk),
-        });
-        let (label, ink) = match (named, status) {
-            (Some(n), _) => (n, pal.ink_main),
-            (None, Some(st)) => st,
-            (None, None) => ("LocalSend · KDE Connect".to_string(), pal.ink_faint),
-        };
-        self.text(s, &label, 11.0, REST, ink, z.x + 100.0, z.y + 21.0, z.w - 116.0, pango::Alignment::Right);
-        let devices = crate::share::devices();
-        if devices.is_empty() {
-            let msg = if crate::share::scanning() { "Looking for devices…" } else { "No devices nearby" };
-            self.text(s, msg, 13.0, REST, pal.ink_meta, z.x, z.y + 54.0, z.w, center);
+        if let Some(crate::share::Status::Failed(e)) = crate::share::status(&crate::share::To::Tray) {
+            let w = self.text_width(&e, 12.0, REST).ceil() + 24.0;
+            let r = Rect { x: f.x + (f.w - w) / 2.0, y: f.y + f.h - 34.0, w, h: 26.0 };
+            draw::fill(s, &gsk::RoundedRect::from_rect(r.graphene(), 13.0), pal.raised.alpha(1.0));
+            self.text(s, &e, 12.0, REST, pal.risk, r.x, r.y + r.h / 2.0, r.w, center);
         }
-        for (i, sender) in senders.iter().take(CHIPS).enumerate() {
-            let r = self.chip_rect(i);
-            let on = if self.landing == Some(Landing::Sender(i)) { 1.0 } else { self.feel.glow(Hot::Sender(i), now) };
-            feel::scaled(s, self.feel.scale(Hot::Sender(i), feel::SMALL, now), r.x + r.w / 2.0, r.y + r.h / 2.0, || {
-                s.push_rounded_clip(&gsk::RoundedRect::from_rect(r.graphene(), 9.0));
-                s.append_color(&pal.ink_main.alpha(0.08 + 0.12 * on).rgba(), &r.graphene());
-                s.pop();
-                match &sender.icon {
-                    Some(p) => self.draw_paintable(s, p, r.x + 4.0, r.y + 4.0, r.w - 8.0, 4.0),
-                    None => self.icon(s, "language", 17.0, false, pal.ink_main, r.x + r.w / 2.0, r.y + r.h / 2.0),
-                }
-            });
+        self.draw_cards(s, now);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn paths(names: &[&str]) -> Vec<PathBuf> {
+        names.iter().map(PathBuf::from).collect()
+    }
+
+    #[test]
+    fn a_new_file_comes_in_while_the_others_move_aside() {
+        let mut tiles = Tiles::default();
+        tiles.follow(&paths(&["a", "b"]), &paths(&["new", "a", "b"]), 0.0, 0);
+        if motion::reduced() {
+            return;
         }
-        let room = self.devices_rect();
-        s.push_clip(&room.graphene());
-        for (i, d) in devices.iter().enumerate() {
-            let r = self.device_rect(i);
-            let fill = if self.landing == Some(Landing::Device(i)) { 0.3 } else if count > 0 { 0.12 * self.feel.glow(Hot::Device(i), now) } else { 0.0 };
-            let mid = r.y + r.h / 2.0;
-            feel::scaled(s, self.feel.scale(Hot::Device(i), feel::ROW, now), r.x + r.w / 2.0, mid, || {
-                if fill > 0.005 {
-                    s.push_rounded_clip(&gsk::RoundedRect::from_rect(r.graphene(), 10.0));
-                    s.append_color(&pal.accent.alpha(fill).rgba(), &r.graphene());
-                    s.pop();
-                }
-                self.icon(s, d.icon(), 16.0, false, pal.ink_main, r.x + 16.0, mid);
-                self.text(s, &d.name, 13.0, REST, pal.ink_main, r.x + 30.0, mid, r.w - 120.0, start);
-                self.text(s, d.service(), 11.0, REST, pal.ink_faint, r.x + r.w - 92.0, mid, 84.0, pango::Alignment::Right);
-            });
+        assert_eq!(tiles.at(Path::new("new"), 0), (0.0, 0.0));
+        // They start from where they were.
+        assert_eq!(tiles.at(Path::new("a"), 0), (-TILE, 1.0));
+        assert_eq!(tiles.at(Path::new("b"), 0), (-TILE, 1.0));
+        assert!(tiles.step(100_000));
+        assert!(!tiles.step(10_000_000));
+        assert_eq!(tiles.at(Path::new("new"), 10_000_000), (0.0, 1.0));
+    }
+
+    #[test]
+    fn files_carry_on_from_where_they_are_when_more_come() {
+        let mut tiles = Tiles::default();
+        tiles.follow(&paths(&["a"]), &paths(&["b", "a"]), 0.0, 0);
+        let half = tiles.at(Path::new("a"), 150_000).0;
+        let showing = tiles.at(Path::new("b"), 150_000).1;
+        tiles.follow(&paths(&["b", "a"]), &paths(&["c", "b", "a"]), 0.0, 150_000);
+        if motion::reduced() {
+            return;
         }
-        s.pop();
-        self.draw_scrollbar(s, List::Devices, &room);
-        s.pop();
+        assert!((tiles.at(Path::new("a"), 150_000).0 - (half - TILE)).abs() < 1e-9);
+        assert_eq!(tiles.at(Path::new("b"), 150_000).1, showing);
+    }
+
+    #[test]
+    fn only_the_files_after_a_removed_one_move() {
+        let mut tiles = Tiles::default();
+        tiles.follow(&paths(&["a", "b", "c"]), &paths(&["a", "c"]), 0.0, 0);
+        if motion::reduced() {
+            return;
+        }
+        assert_eq!(tiles.at(Path::new("a"), 0), (0.0, 1.0));
+        assert_eq!(tiles.at(Path::new("c"), 0), (TILE, 1.0));
+    }
+
+    #[test]
+    fn a_list_scrolled_back_leaves_the_files_where_they_were() {
+        let mut tiles = Tiles::default();
+        tiles.follow(&paths(&["a", "b"]), &paths(&["new", "a", "b"]), 50.0, 0);
+        if motion::reduced() {
+            return;
+        }
+        assert_eq!(tiles.at(Path::new("a"), 0).0, -TILE - 50.0);
     }
 }

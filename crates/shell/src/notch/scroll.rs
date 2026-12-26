@@ -27,7 +27,7 @@ impl View {
     fn reach(&self, list: List) -> f64 {
         match list {
             List::Files => reach(crate::tray::len(), TILE, 6.0, 14.0, self.tiles_rect().w),
-            List::Devices => reach(crate::share::devices().len(), DEVICE, 2.0, 0.0, self.devices_rect().h),
+            List::Devices => reach(self.card_count(), DEVICE, 8.0, 0.0, self.share_rect().h),
             List::Notes => reach(self.note_count(), NOTE, 2.0, 4.0, self.phone_section_rect().h),
         }
     }
@@ -42,7 +42,7 @@ impl View {
         let (x, y) = self.pointer.filter(|_| self.open)?;
         let list = match self.tab {
             Tab::Tray if self.tiles_rect().contains(x, y) => List::Files,
-            Tab::Tray if self.devices_rect().contains(x, y) => List::Devices,
+            Tab::Tray if self.share_rect().contains(x, y) => List::Devices,
             Tab::Phone if self.phone_section_rect().contains(x, y) => List::Notes,
             _ => return None,
         };

@@ -7,11 +7,21 @@ use std::time::{Duration, Instant};
 
 pub use kit::send::{Peer as Device, Via};
 
+/// What a send goes to, or the tray itself for a file it couldn't take.
+#[derive(Clone, Debug, PartialEq)]
+pub enum To {
+    Device(Via),
+    App(String),
+    Tray,
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub enum Status {
-    Asking(String),
-    Sending(String),
-    Sent(String),
+    /// For the other side to accept.
+    Waiting,
+    /// How much of it is through.
+    Sending(f64),
+    Sent,
     Failed(String),
 }
 
@@ -20,7 +30,9 @@ struct Shared {
     devices: Vec<Device>,
     scanning: bool,
     scanned: Option<Instant>,
-    status: Option<Status>,
+    /// How each send goes, with a number of its own.
+    sends: Vec<(To, Status, u64)>,
+    count: u64,
 }
 
 thread_local! {
@@ -35,8 +47,17 @@ pub fn scanning() -> bool {
     STATE.with(|s| s.borrow().scanning)
 }
 
-pub fn status() -> Option<Status> {
-    STATE.with(|s| s.borrow().status.clone())
+pub fn status(to: &To) -> Option<Status> {
+    STATE.with(|s| s.borrow().sends.iter().find(|(t, ..)| t == to).map(|(_, status, _)| status.clone()))
+}
+
+/// How the sends to devices go.
+pub fn sends() -> Vec<(Via, Status)> {
+    STATE.with(|s| s.borrow().sends.iter().filter_map(|(to, status, _)| if let To::Device(via) = to { Some((via.clone(), status.clone())) } else { None }).collect())
+}
+
+pub fn busy(via: &Via) -> bool {
+    matches!(status(&To::Device(via.clone())), Some(Status::Waiting | Status::Sending(_)))
 }
 
 pub fn scan(app: &Rc<App>) {
@@ -63,58 +84,72 @@ pub fn scan(app: &Rc<App>) {
     });
 }
 
-fn set_status(app: &std::rc::Weak<App>, status: Option<Status>) {
-    STATE.with(|s| s.borrow_mut().status = status);
+/// The number of this change, by which `finish` knows whether another came after it.
+fn set_status(app: &std::rc::Weak<App>, to: &To, status: Option<Status>) -> u64 {
+    let n = STATE.with(|s| {
+        let mut s = s.borrow_mut();
+        s.count += 1;
+        let n = s.count;
+        s.sends.retain(|(t, ..)| t != to);
+        s.sends.extend(status.map(|status| (to.clone(), status, n)));
+        n
+    });
     if let Some(app) = app.upgrade() {
-        app.redraw();
+        app.sharing();
     }
+    n
 }
 
-pub fn failed(app: &Rc<App>, message: &str) {
-    finish(Rc::downgrade(app), Status::Failed(message.into()));
+pub fn failed(app: &Rc<App>, to: To, message: &str) {
+    finish(Rc::downgrade(app), to, Status::Failed(message.into()));
 }
 
 /// Shows how it ended for a few seconds.
-fn finish(weak: std::rc::Weak<App>, status: Status) {
-    set_status(&weak, Some(status.clone()));
-    glib::timeout_add_local_once(Duration::from_secs(8), move || {
-        if STATE.with(|s| s.borrow().status.as_ref() == Some(&status)) {
-            set_status(&weak, None);
+fn finish(weak: std::rc::Weak<App>, to: To, status: Status) {
+    let shown = if status == Status::Sent { 3900 } else { 8000 };
+    let n = set_status(&weak, &to, Some(status));
+    glib::timeout_add_local_once(Duration::from_millis(shown), move || {
+        if STATE.with(|s| s.borrow().sends.iter().any(|(.., last)| *last == n)) {
+            set_status(&weak, &to, None);
         }
     });
 }
 
 pub fn send(app: &Rc<App>, device: &Device, files: Vec<PathBuf>) {
-    if files.is_empty() {
+    if files.is_empty() || busy(&device.via) {
         return;
     }
     let weak = Rc::downgrade(app);
-    let name = device.name.clone();
-    set_status(&weak, Some(Status::Asking(name.clone())));
+    let to = To::Device(device.via.clone());
     match device.via.clone() {
         Via::KdeConnect { id } => {
+            // It takes the files over and tells nothing of how far they are.
+            set_status(&weak, &to, Some(Status::Sending(0.0)));
             glib::spawn_future_local(async move {
                 let ok = kit::send::kde_send(&id, &files).await;
-                finish(weak, if ok { Status::Sent(name) } else { Status::Failed("KDE Connect couldn't send".into()) });
+                finish(weak, to, if ok { Status::Sent } else { Status::Failed("KDE Connect couldn't send".into()) });
             });
         }
         Via::LocalSend { ip, port, https, fingerprint } => {
+            set_status(&weak, &to, Some(Status::Waiting));
             let (tx, rx) = async_channel::unbounded::<Status>();
             let _ = std::thread::Builder::new().name("digit-share".into()).spawn(move || {
-                let progress = |f: String| {
-                    let _ = tx.send_blocking(Status::Sending(f));
+                let progress = |_: &str, part: f64| {
+                    let _ = tx.send_blocking(Status::Sending(part));
                 };
                 let result = kit::send::localsend(&ip, port, https, &fingerprint, &files, &progress);
                 let _ = tx.send_blocking(match result {
-                    Ok(()) => Status::Sent(name),
+                    Ok(()) => Status::Sent,
                     Err(e) => Status::Failed(e),
                 });
             });
             glib::spawn_future_local(async move {
                 while let Ok(status) = rx.recv().await {
                     match status {
-                        Status::Sent(_) | Status::Failed(_) => finish(weak.clone(), status),
-                        _ => set_status(&weak, Some(status)),
+                        Status::Sent | Status::Failed(_) => finish(weak.clone(), to.clone(), status),
+                        _ => {
+                            set_status(&weak, &to, Some(status));
+                        }
                     }
                 }
             });
@@ -190,6 +225,6 @@ pub fn send_with(app: &Rc<App>, sender: &Sender, files: Vec<PathBuf>) {
         info.launch(&[], ctx)
     };
     if let Err(e) = result {
-        failed(app, &e.to_string());
+        failed(app, To::App(sender.name.clone()), &e.to_string());
     }
 }

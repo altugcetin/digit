@@ -24,6 +24,7 @@ mod phone;
 mod scroll;
 mod sheet;
 mod tray;
+mod devices;
 
 const WIDTH: f64 = 860.0;
 const ROOM: f64 = 420.0;
@@ -49,9 +50,8 @@ const FILES_END: f64 = 44.0;
 const PHONE_W: f64 = 300.0;
 const NOTE: f64 = 38.0;
 
-const DEVICE: f64 = 26.0;
-const CHIP: f64 = 28.0;
-const CHIPS: usize = 7;
+/// From one device's card to the next.
+const DEVICE: f64 = 64.0;
 const ROLL: i64 = 260_000;
 /// Space between the workspace pill and the island's sides when the pill widens it.
 const PILL_MARGIN: f64 = 14.0;
@@ -133,7 +133,6 @@ const TABS: [(Tab, &str, &str); 3] = [(Tab::Nook, "lightbulb", "Nook"), (Tab::Tr
 #[derive(Clone, Copy, PartialEq)]
 enum Landing {
     Files,
-    Share,
     Device(usize),
     Sender(usize),
 }
@@ -150,8 +149,7 @@ impl DropLanding {
         match landing {
             Landing::Device(i) => devices.get(i).cloned().map_or(Self::Files, Self::Device),
             Landing::Sender(i) => crate::share::senders().get(i).cloned().map_or(Self::Files, Self::Sender),
-            Landing::Share if devices.len() == 1 => Self::Device(devices[0].clone()),
-            _ => Self::Files,
+            Landing::Files => Self::Files,
         }
     }
 }
@@ -287,6 +285,11 @@ struct View {
     scrolls: [scroll::Scroll; 3],
     landing: Option<Landing>,
     dropping: bool,
+    /// The part the files dragged over it would land on.
+    land: crate::feel::Feel<Landing>,
+    /// The tray's files on their way to their places.
+    tiles: tray::Tiles,
+    sweeps: devices::Sweeps,
     badge: RefCell<Option<(String, Option<gdk::Paintable>)>>,
     strip: Option<crate::strip::Strip>,
     span: i32,
@@ -428,6 +431,9 @@ impl Notch {
             scrolls: Default::default(),
             landing: None,
             dropping: false,
+            land: Default::default(),
+            tiles: Default::default(),
+            sweeps: Default::default(),
             badge: RefCell::new(None),
             strip,
             span: WIDTH as i32,
@@ -546,10 +552,10 @@ impl Notch {
                 let mut view = v.borrow_mut();
                 let at = view.landing_at(x, y).unwrap_or(Landing::Files);
                 view.dropping = false;
-                view.landing = None;
-                view.canvas.queue_draw();
+                view.aim_drop(None, App::now());
                 DropLanding::capture(at)
             };
+            Notch(v.clone()).kick();
             let weak = Rc::downgrade(&v);
             let drop = drop.clone();
             glib::spawn_future_local(async move {
@@ -931,6 +937,18 @@ impl Notch {
         self.0.borrow().window.surface()
     }
 
+    /// Follows a send that went on, in step with it so nothing of it is missed.
+    pub fn sharing(&self) {
+        if let Ok(mut v) = self.0.try_borrow_mut() {
+            if !v.open {
+                return;
+            }
+            v.cards_step(App::now());
+            v.canvas.queue_draw();
+        }
+        self.kick();
+    }
+
     pub fn redraw(&self) {
         let resize = {
             let v = self.0.borrow();
@@ -1269,10 +1287,11 @@ impl View {
                 if crate::tray::len() > 0 && self.clear_rect().contains(x, y) {
                     return Some(Hot::Clear);
                 }
-                if let Some(i) = (0..crate::share::senders().len().min(CHIPS)).find(|&i| self.chip_rect(i).contains(x, y)) {
-                    return Some(Hot::Sender(i));
+                match self.card_at(x, y)? {
+                    Landing::Device(i) => (crate::tray::len() > 0).then_some(Hot::Device(i)),
+                    Landing::Sender(i) => Some(Hot::Sender(i)),
+                    Landing::Files => None,
                 }
-                self.device_at(x, y).map(Hot::Device)
             }
         }
     }
@@ -1349,16 +1368,7 @@ impl View {
         if !self.open || self.tab != Tab::Tray {
             return None;
         }
-        if let Some(i) = (0..crate::share::senders().len().min(CHIPS)).find(|&i| self.chip_rect(i).contains(x, y)) {
-            return Some(Landing::Sender(i));
-        }
-        if let Some(i) = self.device_at(x, y) {
-            return Some(Landing::Device(i));
-        }
-        if self.share_rect().contains(x, y) {
-            return Some(Landing::Share);
-        }
-        Some(Landing::Files)
+        Some(self.card_at(x, y).unwrap_or(Landing::Files))
     }
 
     fn badge_icon(&self) -> Option<gdk::Paintable> {
@@ -1575,6 +1585,7 @@ impl View {
             }
         }
         let scrolling = self.scroll_step(now);
+        let sending = self.open && self.cards_step(now);
         self.update_region(now);
         self.update_frost(now);
         self.place_bars(now);
@@ -1600,7 +1611,7 @@ impl View {
             self.shadow.go(shadow, now, 360, motion::STANDARD);
         }
         let tweens = [&self.w, &self.depth, &self.r, &self.fade, &self.sheet, &self.back, &self.meter, &self.art_scale, &self.fill, &self.tune, &self.hush, &self.page, &self.flip, &self.float, &self.widen, &self.menu, &self.glass, &self.shadow, &self.over_in, &self.bar_away, &self.notch_away];
-        let moving = self.feel.busy(now) || tweens.into_iter().chain(self.glow.iter()).chain(self.lights.iter()).any(|t| !t.settled(now));
+        let moving = self.feel.busy(now) || self.land.busy(now) || self.tiles.step(now) || tweens.into_iter().chain(self.glow.iter()).chain(self.lights.iter()).any(|t| !t.settled(now));
         let rolling = !motion::reduced() && self.roll.iter().flatten().any(|t| now < t + ROLL);
         let showing = self.pill.showing();
         let pill = self.pill.step(now);
@@ -1615,7 +1626,7 @@ impl View {
                 }
             });
         }
-        moving || rolling || pill || scrolling || self.edit.busy(now) || self.app.palette_moving(now)
+        moving || rolling || pill || scrolling || sending || self.edit.busy(now) || self.app.palette_moving(now)
     }
 
     fn call_time(&self, now: i64) -> String {
