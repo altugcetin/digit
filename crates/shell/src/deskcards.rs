@@ -1181,6 +1181,7 @@ mod tests {
 
     #[test]
     fn a_new_track_fades_over_from_the_one_before() {
+        kit::motion::apply(false);
         let track = |t: &str| Shown { art: None, title: t.into(), artist: "Artist".into() };
         let mut swap = Swap::default();
         assert_eq!(swap.step(&track("One"), 0, true).0, None, "the first shows at once");

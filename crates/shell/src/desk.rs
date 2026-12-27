@@ -524,6 +524,7 @@ mod tests {
 
     #[test]
     fn the_time_rolls_only_when_it_changes_and_only_with_animations_on() {
+        kit::motion::apply(false);
         let mut r = Roll::default();
         assert!(r.step("12:30", 0, true).is_none(), "the first time shows at once");
         assert!(r.step("12:30", 1_000, true).is_none());

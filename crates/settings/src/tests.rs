@@ -258,6 +258,16 @@ fn settings_controls_and_dialogs() {
     }
     dots[1].set_active(true);
     assert!(dots[0].is_active() && !dots[1].is_active());
+    // Modes add a Default swatch. Its undo icon must also fit without the glyph font.
+    let modes = ui::card();
+    desktop::accent_swatches(&modes, "", true, |_| true);
+    let height = modes.measure(gtk::Orientation::Vertical, 1038).1;
+    modes.size_allocate(&gtk::Allocation::new(0, 0, 1038, height), -1);
+    let default = widgets(&modes).into_iter().find_map(|w| w.downcast::<gtk::ToggleButton>().ok()).unwrap();
+    let bounds = default.compute_bounds(&modes).unwrap();
+    assert!(default.is_active());
+    assert_eq!(bounds.width(), bounds.height());
+    assert!((22.0..=32.0).contains(&bounds.width()));
     gtk::style_context_remove_provider_for_display(&display, &css);
 
     // Sliders line up under each other, and only give up length once the words have no more to.

@@ -77,6 +77,7 @@ mod tests {
 
     #[test]
     fn a_value_shows_at_once_then_glides_to_each_new_one() {
+        kit::motion::apply(false);
         let mut g = Glides::default();
         g.begin(true);
         assert_eq!(g.at("cpu", 0.4, 0.1, 0), 0.4);
