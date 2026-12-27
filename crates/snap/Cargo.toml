@@ -11,7 +11,7 @@ path = "src/main.rs"
 [dependencies]
 kit = { path = "../kit" }
 gtk = { version = "0.11.5", package = "gtk4", features = ["v4_18"] }
-gtk4-layer-shell = "0.8.1"
+gtk4-layer-shell = "0.9.0"
 libc = "0.2"
 serde_json = "1.0.157"
 toml = "1.1.8"
