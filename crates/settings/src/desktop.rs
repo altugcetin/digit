@@ -60,7 +60,16 @@ pub(crate) fn accent(card: &gtk::Box, t: &toml::Table) {
 }
 
 pub(crate) fn accent_swatches(card: &gtk::Box, current: &str, inherit: bool, pick: impl Fn(&str) -> bool + 'static) {
-    let (row, end) = ui::row(Some("colors"), "Accent", if inherit { "Default keeps your usual accent" } else { "" });
+    // Without Material Symbols the ligature names become full words and stretch the dots.
+    let symbols = card.pango_context().font_map().and_then(|map| map.family(kit::style::glyph_family())).is_some();
+    let (row, end) = ui::row(symbols.then_some("colors"), "Accent", if inherit { "Default keeps your usual accent" } else { "" });
+    if !symbols {
+        let tile = gtk::Image::from_icon_name("color-select-symbolic");
+        tile.add_css_class("tile");
+        tile.set_valign(gtk::Align::Center);
+        tile.set_pixel_size(18);
+        row.prepend(&tile);
+    }
     let mut entries = Vec::new();
     if inherit { entries.push(("", "Default")); }
     entries.extend(kit::style::ACCENTS);
@@ -81,7 +90,13 @@ pub(crate) fn accent_swatches(card: &gtk::Box, current: &str, inherit: bool, pic
         b.update_property(&[gtk::accessible::Property::Label(name)]);
         if matches!(value, "" | "wallpaper") {
             b.add_css_class("sw-wallpaper");
-            b.set_child(Some(&ui::sym(if value.is_empty() { "undo" } else { "wallpaper" })));
+            if symbols {
+                b.set_child(Some(&ui::sym(if value.is_empty() { "undo" } else { "wallpaper" })));
+            } else {
+                let icon = gtk::Image::from_icon_name(if value.is_empty() { "edit-undo-symbolic" } else { "image-x-generic-symbolic" });
+                icon.set_pixel_size(18);
+                b.set_child(Some(&icon));
+            }
         } else {
             b.add_css_class(&format!("sw-{}", value.trim_start_matches('#')));
         }
