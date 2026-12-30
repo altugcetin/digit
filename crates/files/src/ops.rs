@@ -78,6 +78,9 @@ pub enum Plan {
     Delete(Vec<gio::File>),
     Run(Vec<String>, PathBuf, Option<PathBuf>),
     Extract { argv: Vec<String>, dir: PathBuf, stage: PathBuf, name: String },
+    /// A tool that makes `made` in the folder `stage` of its own, which then takes the place of
+    /// `out`, a name from [`claim`].
+    Staged { argv: Vec<String>, cwd: PathBuf, stage: PathBuf, made: PathBuf, out: PathBuf },
     Native(Box<dyn FnOnce() -> Result<(), String> + Send>),
 }
 
@@ -308,6 +311,21 @@ pub fn unique(dir: &gio::File, wanted: impl AsRef<std::ffi::OsStr>) -> gio::File
         }
     }
     first
+}
+
+/// [`unique`], and taken at once with an empty file: of two jobs that want one name, the second
+/// gets the next. The file is the caller's to fill, or to remove when nothing comes of it.
+pub fn claim(dir: &std::path::Path, wanted: &str) -> std::io::Result<PathBuf> {
+    let folder = gio::File::for_path(dir);
+    for _ in 0..100 {
+        let path = unique(&folder, wanted).path().ok_or_else(|| std::io::Error::other("no such folder"))?;
+        match std::fs::OpenOptions::new().write(true).create_new(true).open(&path) {
+            Ok(_) => return Ok(path),
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
+            Err(e) => return Err(e),
+        }
+    }
+    Err(std::io::ErrorKind::AlreadyExists.into())
 }
 
 async fn unique_off_thread(dir: &gio::File, wanted: String) -> gio::File {
@@ -721,8 +739,26 @@ fn work_with(plan: Plan, password: Option<Secret>, st: &State, cancel: &gio::Can
             if tool(&argv, &cwd, made.as_deref(), password, st, cancel, &mut errors)
                 && let Some(path) = made
             {
-                note(st, |s| s.undo = Some(Undo::Created(vec![gio::File::for_path(path)])));
+                if std::fs::metadata(&path).is_ok_and(|m| m.is_file() && m.len() == 0) {
+                    // It says it worked, and left the claimed name as empty as it was.
+                    let _ = std::fs::remove_file(&path);
+                    errors.push(format!("{} made nothing", program(&argv)));
+                } else {
+                    note(st, |s| s.undo = Some(Undo::Created(vec![gio::File::for_path(path)])));
+                }
             }
+        }
+        Plan::Staged { argv, cwd, stage, made, out } => {
+            let placed = tool(&argv, &cwd, Some(&stage), password, st, cancel, &mut errors).then(|| std::fs::rename(&made, &out));
+            if let Some(Ok(())) = placed {
+                note(st, |s| s.undo = Some(Undo::Created(vec![gio::File::for_path(out)])));
+            } else {
+                if placed.is_some() {
+                    errors.push(format!("{} couldn't make “{}”", program(&argv), out.file_name().unwrap_or_default().to_string_lossy()));
+                }
+                let _ = std::fs::remove_file(&out);
+            }
+            let _ = std::fs::remove_dir_all(&stage);
         }
         Plan::Extract { argv, dir, stage, name } => {
             if tool(&argv, &dir, Some(&stage), password, st, cancel, &mut errors) {
@@ -801,11 +837,17 @@ fn tool(argv: &[String], cwd: &std::path::Path, made: Option<&std::path::Path>, 
     let mut cmd = std::process::Command::new(&argv[0]);
     cmd.args(&argv[1..]).current_dir(cwd).stdin(if password.is_some() { Stdio::piped() } else { Stdio::null() }).stdout(Stdio::null()).stderr(Stdio::piped());
     detach(&mut cmd);
+    let unmake = || {
+        if let Some(m) = made {
+            let _ = remove_tree(&gio::File::for_path(m), &gio::Cancellable::new());
+        }
+        false
+    };
     let mut child = match cmd.spawn() {
         Ok(child) => child,
         Err(e) => {
             errors.push(format!("{name}: {e}"));
-            return false;
+            return unmake();
         }
     };
     // Read while it runs: a full pipe would stop the tool for good.
@@ -815,12 +857,6 @@ fn tool(argv: &[String], cwd: &std::path::Path, made: Option<&std::path::Path>, 
         use std::io::Write;
         let _ = stdin.write_all(&password.0);
     }
-    let unmake = || {
-        if let Some(m) = made {
-            let _ = remove_tree(&gio::File::for_path(m), &gio::Cancellable::new());
-        }
-        false
-    };
     loop {
         if cancel.is_cancelled() {
             let _ = child.kill();
@@ -837,7 +873,7 @@ fn tool(argv: &[String], cwd: &std::path::Path, made: Option<&std::path::Path>, 
                     errors.push(last.map_or_else(|| format!("{name} failed"), plainly));
                 }
                 // What a tool that gave up had begun writing (often nothing yet: an empty
-                // file) goes, as on a cancel. It is always a new name this job made, never
+                // file) goes, as on a cancel. It is always a new name this job claimed, never
                 // something that was there.
                 return unmake();
             }
@@ -1286,22 +1322,34 @@ pub fn compress(files: Vec<gio::File>, ext: &str, each: bool) {
     };
     let single = groups.len() == 1;
     for (stem, members) in groups {
-        let out = unique(&dir, &format!("{stem}{ext}"));
-        let Some(outp) = out.path() else { continue };
+        // zip and 7z take an empty file for a broken archive: they write beside it.
+        let Some(stage) = glib::mkdtemp_full(cwd.join(".digit-compress-XXXXXX"), 0o777) else {
+            return crate::toast("Couldn't compress in this folder");
+        };
+        let outp = match claim(&cwd, &format!("{stem}{ext}")) {
+            Ok(path) => path,
+            Err(e) => {
+                let _ = std::fs::remove_dir(stage);
+                return crate::toast(&format!("Couldn't compress: {e}"));
+            }
+        };
+        let (out, made) = (gio::File::for_path(&outp), stage.join(format!("archive{ext}")));
+        let to = made.to_string_lossy().into_owned();
         let mut argv: Vec<String> = match tool {
-            "zip" => vec!["zip".into(), "-r".into(), "-q".into(), "-y".into(), outp.to_string_lossy().into_owned(), "--".into()],
-            "7z" => vec!["7z".into(), "a".into(), "-bd".into(), "-y".into(), outp.to_string_lossy().into_owned(), "--".into()],
-            _ => vec!["tar".into(), "-c".into(), "-a".into(), "-f".into(), outp.to_string_lossy().into_owned(), "--".into()],
+            "zip" => vec!["zip".into(), "-r".into(), "-q".into(), "-y".into(), to, "--".into()],
+            "7z" => vec!["7z".into(), "a".into(), "-bd".into(), "-y".into(), to, "--".into()],
+            _ => vec!["tar".into(), "-c".into(), "-a".into(), "-f".into(), to, "--".into()],
         };
         argv.extend(members);
+        let plan = Plan::Staged { argv, cwd: cwd.clone(), stage, made, out: outp };
         if single {
-            run_then("Compressing", Plan::Run(argv, cwd.clone(), Some(outp)), move || {
+            run_then("Compressing", plan, move || {
                 if out.query_exists(None::<&gio::Cancellable>) {
                     crate::rename_later(&out);
                 }
             });
         } else {
-            run("Compressing", Plan::Run(argv, cwd.clone(), Some(outp)));
+            run("Compressing", plan);
         }
     }
 }
@@ -1739,6 +1787,64 @@ mod tests {
         work(Plan::Run(sh("printf x > 'out (smaller).pdf'"), t.0.clone(), Some(out.clone())), &st, &gio::Cancellable::new(), Vec::new());
         assert!(out.exists());
         assert!(st.0.lock().unwrap().errors.is_empty());
+    }
+
+    #[test]
+    fn jobs_that_want_one_name_each_get_their_own() {
+        let t = Scratch::new("claim");
+        t.write("photo.png", "mine");
+        let start = std::sync::Barrier::new(8);
+        let mut got: Vec<String> = std::thread::scope(|s| {
+            let all: Vec<_> = (0..8).map(|_| s.spawn(|| {
+                start.wait();
+                claim(&t.0, "photo.png").unwrap().file_name().unwrap().to_string_lossy().into_owned()
+            })).collect();
+            all.into_iter().map(|h| h.join().unwrap()).collect()
+        });
+        got.sort();
+        assert_eq!(got, (2..10).map(|n| format!("photo ({n}).png")).collect::<Vec<_>>());
+        assert_eq!(fs::read_to_string(t.0.join("photo.png")).unwrap(), "mine");
+        assert!(claim(&t.0.join("missing"), "a").is_err());
+    }
+
+    #[test]
+    fn a_job_that_comes_to_nothing_takes_only_its_own_file_along() {
+        let sh = |script: &str| vec!["sh".to_string(), "-c".to_string(), script.to_string()];
+        let stopped = gio::Cancellable::new();
+        stopped.cancel();
+        let going = gio::Cancellable::new();
+        for (argv, cancel) in [(sh("exit 1"), &going), (sh("sleep 5"), &stopped), (sh("true"), &going), (vec!["digit-no-such-tool".to_string()], &going)] {
+            for staged in [false, true] {
+                let t = Scratch::new("claim-fail");
+                let first = claim(&t.0, "photo.png").unwrap();
+                fs::write(&first, "done").unwrap();
+                let out = claim(&t.0, "photo.png").unwrap();
+                let plan = if staged {
+                    fs::create_dir(t.0.join("stage")).unwrap();
+                    Plan::Staged { argv: argv.clone(), cwd: t.0.clone(), stage: t.0.join("stage"), made: t.0.join("stage/made"), out }
+                } else {
+                    Plan::Run(argv.clone(), t.0.clone(), Some(out))
+                };
+                let st = state();
+                work(plan, &st, cancel, Vec::new());
+                assert_eq!(t.names(""), ["photo.png"], "{argv:?} {staged}");
+                assert_eq!(fs::read_to_string(first).unwrap(), "done");
+                let s = st.0.lock().unwrap();
+                assert!(s.undo.is_none() && s.errors.len() == usize::from(!cancel.is_cancelled()), "{argv:?} {staged} {:?}", s.errors);
+            }
+        }
+    }
+
+    #[test]
+    fn what_a_tool_made_aside_takes_the_claimed_name_and_can_be_undone() {
+        let t = Scratch::new("staged");
+        fs::create_dir(t.0.join("stage")).unwrap();
+        let out = claim(&t.0, "a.zip").unwrap();
+        let argv = ["sh", "-c", "printf x > stage/made"].map(String::from).to_vec();
+        let st = state();
+        work(Plan::Staged { argv, cwd: t.0.clone(), stage: t.0.join("stage"), made: t.0.join("stage/made"), out: out.clone() }, &st, &gio::Cancellable::new(), Vec::new());
+        assert_eq!((t.names(""), fs::read_to_string(&out).unwrap()), (vec!["a.zip".to_string()], "x".to_string()));
+        assert!(matches!(&st.0.lock().unwrap().undo, Some(Undo::Created(files)) if files[0].equal(&file(&out))));
     }
 
     #[test]

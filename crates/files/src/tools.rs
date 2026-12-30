@@ -71,11 +71,12 @@ fn same_format(name: &str, ext: &str) -> bool {
     canon(&own) == canon(ext)
 }
 
+/// The new file's name, claimed: it's there from now on, empty.
 fn out_path(src: &Path, ext: &str, suffix: &str) -> Option<PathBuf> {
     let dir = src.parent()?;
     let stem = src.file_stem()?.to_string_lossy().into_owned();
     let wanted = format!("{stem}{suffix}.{ext}");
-    ops::unique(&gio::File::for_path(dir), &wanted).path()
+    ops::claim(dir, &wanted).map_err(|e| crate::toast(&format!("Couldn't make “{wanted}”: {e}"))).ok()
 }
 
 fn s(p: &Path) -> String {
@@ -130,6 +131,7 @@ pub fn convert(infos: Vec<gio::FileInfo>, ext: &str) {
                 let Some(out) = out_path(&src, &ext, "") else { continue };
                 let work = dir.join(format!(".digit-convert-{}", glib::random_int()));
                 if std::fs::create_dir(&work).is_err() {
+                    let _ = std::fs::remove_file(&out);
                     continue;
                 }
                 let filter = match ext.as_str() {
@@ -139,13 +141,11 @@ pub fn convert(infos: Vec<gio::FileInfo>, ext: &str) {
                 };
                 let produced = work.join(format!("{}.{ext}", src.file_stem().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()));
                 let argv = vec!["soffice".into(), "--headless".into(), "--norestore".into(), "--convert-to".into(), filter.into(), "--outdir".into(), s(&work), s(&src)];
-                ops::run_then("Converting document", Plan::Run(argv, dir.clone(), None), move || {
-                    if std::fs::rename(&produced, &out).is_ok() {
+                let plan = Plan::Staged { argv, cwd: dir.clone(), stage: work, made: produced, out: out.clone() };
+                ops::run_then("Converting document", plan, move || {
+                    if out.exists() {
                         crate::select_later(&gio::File::for_path(&out));
-                    } else {
-                        crate::toast("LibreOffice couldn't convert this document");
                     }
-                    let _ = std::fs::remove_dir_all(&work);
                 });
                 continue;
             }
@@ -230,13 +230,6 @@ pub fn shrink(infos: Vec<gio::FileInfo>) {
         ops::run_then("Making smaller", Plan::Run(argv, dir, Some(out)), move || {
             let Ok(meta) = std::fs::metadata(&o) else { return };
             let after = meta.len();
-            if after == 0 {
-                // Finished without writing anything: no empty file left behind.
-                let _ = std::fs::remove_file(&o);
-                ops::forget_made(&o);
-                crate::toast("Couldn't make it smaller");
-                return;
-            }
             if after >= before {
                 // No smaller than what it came from: not worth a second copy.
                 let _ = std::fs::remove_file(&o);
@@ -260,7 +253,7 @@ pub fn cutout(infos: Vec<gio::FileInfo>) {
             continue;
         }
         let o = out.clone();
-        ops::run_then("Removing background", Plan::Native(Box::new(move || remove_background(&src, &o))), move || {
+        ops::run_then("Removing background", Plan::Native(Box::new(move || remove_background(&src, &o).inspect_err(|_| drop(std::fs::remove_file(&o))))), move || {
             if out.exists() {
                 crate::select_later(&gio::File::for_path(&out));
             }
@@ -355,8 +348,7 @@ fn remove_background(src: &Path, out: &Path) -> Result<(), String> {
     }
     let result = gtk::gdk_pixbuf::Pixbuf::from_bytes(&glib::Bytes::from_owned(px), gtk::gdk_pixbuf::Colorspace::Rgb, true, 8, w as i32, h as i32, rs as i32);
     let tmp = out.with_extension("png.part");
-    result.savev(&tmp, "png", &[]).map_err(|e| e.to_string())?;
-    std::fs::rename(&tmp, out).map_err(|e| e.to_string())
+    result.savev(&tmp, "png", &[]).map_err(|e| e.to_string()).and_then(|()| std::fs::rename(&tmp, out).map_err(|e| e.to_string())).inspect_err(|_| drop(std::fs::remove_file(&tmp)))
 }
 
 pub fn send(files: Vec<gio::File>) {
@@ -514,5 +506,14 @@ mod tests {
         assert!(same_format("clip.mkv", "mkv"));
         assert!(!same_format("photo.png", "jpg"));
         assert!(!same_format("README", "png"));
+    }
+
+    #[test]
+    fn pictures_with_one_name_are_converted_side_by_side() {
+        let dir = std::env::temp_dir().join(format!("digit-convert-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let names = [("photo.jpg", "png", ""), ("photo.webp", "png", ""), ("photo.jpg", "jpg", " (smaller)")].map(|(from, ext, suffix)| out_path(&dir.join(from), ext, suffix).unwrap().file_name().unwrap().to_string_lossy().into_owned());
+        assert_eq!(names, ["photo.png", "photo (2).png", "photo (smaller).jpg"]);
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 }
