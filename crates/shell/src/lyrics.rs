@@ -145,8 +145,11 @@ fn secs(v: Option<&Value>) -> Option<f64> {
     Some(v.get("secs")?.as_f64()? + v.get("nanos").and_then(Value::as_f64).unwrap_or(0.0) / 1e9)
 }
 
+/// Sonora's databases, the one it wrote to last first.
 fn sonora_dbs() -> Vec<PathBuf> {
-    [glib::user_cache_dir().join("sonora/cache.sqlite"), glib::home_dir().join(".var/app/io.github.nolight132.sonora/cache/sonora/cache.sqlite")].into_iter().filter(|p| p.is_file()).collect()
+    let mut dbs: Vec<PathBuf> = [glib::user_cache_dir().join("sonora/cache.sqlite"), glib::home_dir().join(".var/app/io.github.nolight132.sonora/cache/sonora/cache.sqlite")].into_iter().filter(|p| p.is_file()).collect();
+    dbs.sort_by_key(|p| std::cmp::Reverse(std::fs::metadata(p).and_then(|m| m.modified()).ok()));
+    dbs
 }
 
 /// A LIKE pattern for the longest words of `name`. It holds nothing but ASCII letters, figures
@@ -206,8 +209,7 @@ fn sonora_pick(out: &str, title: &str, artist: &str, length: f64) -> Option<Foun
 }
 
 async fn from_sonora(song: &Song) -> Option<Found> {
-    let mut dbs = sonora_dbs();
-    dbs.sort_by_key(|p| std::cmp::Reverse(std::fs::metadata(p).and_then(|m| m.modified()).ok()));
+    let dbs = gio::spawn_blocking(sonora_dbs).await.ok()?;
     for (title, artist) in names(song) {
         for db in &dbs {
             let query = sonora_query(&title, &artist);
@@ -366,7 +368,8 @@ async fn from_red(song: &Song) -> Option<Found> {
     for (title, artist) in names(song) {
         let dir = kept_dir();
         let path = kept_path(&dir, &title, &artist)?;
-        let had = kept(&path, song.length);
+        let (at, length) = (path.clone(), song.length);
+        let had = gio::spawn_blocking(move || kept(&at, length)).await.ok().flatten();
         let asks = song.online && had.as_ref().is_none_or(|h| h.1);
         let mut words = had.map(|h| h.0).unwrap_or_default();
         // Browsers often tell the length a moment later, which starts this over.
@@ -381,7 +384,10 @@ async fn from_red(song: &Song) -> Option<Found> {
             if !new.is_empty() {
                 words = new;
             }
-            keep(&dir, &path, &(asked(song.length) + &words));
+            // On its own from here: the words don't wait for the disk, and another song doesn't
+            // stop it, so this one isn't asked for again.
+            let text = asked(song.length) + &words;
+            drop(gio::spawn_blocking(move || keep(&dir, &path, &text)));
         }
         if let Some(found) = lrc(&words, song.length) {
             return Some(found);
