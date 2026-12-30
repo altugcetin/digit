@@ -550,6 +550,16 @@ fn settings_controls_and_dialogs() {
     assert!(logo_row.is_sensitive());
 
     // Solid sides takes the backdrop's place, and the full-width bar has no sides to be solid.
+    // Without a GPU effects are reduced on their own, which turns the backdrop off too.
+    let effects = |chosen: Option<bool>| {
+        kit::prefs::edit(|t| match chosen {
+            Some(on) => t.insert("reduced_effects".into(), toml::Value::Boolean(on)).is_none(),
+            None => t.remove("reduced_effects").is_some(),
+        }).unwrap();
+        kit::effects::invalidate();
+        desktop::refresh_controlled();
+    };
+    effects(Some(false));
     let row_of = |title: &str| widgets(&notch_page).into_iter().filter_map(|w| w.downcast::<gtk::Label>().ok()).find(|l| l.text() == title && l.has_css_class("name")).unwrap().parent().unwrap().parent().unwrap();
     let style = |name: &str| widgets(&notch_page).into_iter().filter_map(|w| w.downcast::<gtk::Label>().ok()).filter(|l| l.text() == name).find_map(|l| l.ancestor(gtk::ToggleButton::static_type()).and_downcast::<gtk::ToggleButton>()).unwrap();
     let (solid_row, backdrop) = (row_of("Solid sides"), row_of("Menu bar backdrop"));
@@ -565,6 +575,7 @@ fn settings_controls_and_dialogs() {
     assert!(solid_row.is_sensitive() && !backdrop.is_sensitive());
     solid.set_active(false);
     assert!(backdrop.is_sensitive());
+    effects(None);
 
     // The hot corners are four buttons on a picture of a screen, top left first; each opens a menu.
     let desktop_page = desktop::build("desktop", "Desktop", "");
