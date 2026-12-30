@@ -374,6 +374,14 @@ pub async fn ensure(app: &Rc<App>, timeout: Duration) -> bool {
     confirmed()
 }
 
+/// The first start of the shell in a session: locks at once when chosen, before anything is
+/// drawn, and waits for the compositor to confirm it. `None` when there was nothing to lock.
+pub fn at_login(app: &Rc<App>) -> Option<bool> {
+    let first = process::first_start();
+    if !first || !app.prefs.borrow().lock_at_login { return None; }
+    Some(glib::MainContext::default().block_on(ensure(app, Duration::from_secs(5))))
+}
+
 fn cancel_preview() {
     let preview = STATE.with_borrow(|s| s.as_ref().filter(|st| matches!(st.mode, Mode::Preview)).map(|st| st.generation));
     if let Some(generation) = preview { finish(generation); }
@@ -638,9 +646,14 @@ fn unlock(generation: u64) {
 }
 
 
-async fn verify(bytes: Vec<u8>) -> Option<bool> {
-    let argv = [std::ffi::OsStr::new("/proc/self/exe"), std::ffi::OsStr::new("auth")];
-    let Ok(p) = gio::Subprocess::newv(&argv, gio::SubprocessFlags::STDIN_PIPE | gio::SubprocessFlags::STDOUT_SILENCE | gio::SubprocessFlags::STDERR_SILENCE) else {
+/// Whether unlocking opens the login keyring too: chosen, and not just a preview.
+fn opens_keyring() -> bool {
+    STATE.with_borrow(|s| s.as_ref().is_some_and(|st| matches!(st.mode, Mode::Real(_)) && st.app.upgrade().is_some_and(|a| a.prefs.borrow().lock_keyring)))
+}
+
+async fn verify(bytes: Vec<u8>, keyring: bool) -> Option<bool> {
+    let argv = ["/proc/self/exe", "auth", crate::auth::KEYRING].map(std::ffi::OsStr::new);
+    let Ok(p) = gio::Subprocess::newv(&argv[..if keyring { 3 } else { 2 }], gio::SubprocessFlags::STDIN_PIPE | gio::SubprocessFlags::STDOUT_SILENCE | gio::SubprocessFlags::STDERR_SILENCE) else {
         let mut b = bytes;
         wipe(&mut b);
         return Some(false);
@@ -741,7 +754,7 @@ fn submit(entry: &gtk::PasswordEntry, generation: u64) {
         f.status.set_text("Checking…");
     });
     glib::spawn_future_local(async move {
-        let ok = verify(bytes).await;
+        let ok = verify(bytes, opens_keyring()).await;
         if !current(generation) { return; }
         let interrupted = epoch != SLEEP_EPOCH.get();
         if !interrupted && ok == Some(true) {

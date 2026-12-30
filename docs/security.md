@@ -62,6 +62,18 @@ in those sessions too. Reconnect the receiver after disabling.
   through a pipe. Both wipe their password buffers. The helper disables core
   dumps and has a 30-second deadline. Digit looks for the `digit`, `swaylock`
   and `login` PAM service files in that order. No external locker is launched.
+- With **Unlock keyring** on, which is the default, the same helper then hands a
+  password that was right to your own `gnome-keyring-daemon`, over its control
+  socket and as GNOME's PAM module does, so the login keyring opens too. The
+  socket and the process behind it must be yours. The password is in no argument,
+  environment variable or log, and a preview never sends it. A keyring that
+  refuses it or doesn't answer in 2 seconds stays closed, and the screen unlocks
+  all the same.
+- **Lock at login**, off by default, locks as the shell first starts in a session,
+  before it draws anything. It doesn't replace a login manager: the session is
+  already running behind the lock, with anything your compositor starts itself.
+  If the lock isn't confirmed within 5 seconds, Digit says so and the desktop opens
+  unlocked.
 - With lock on sleep enabled, Digit cancels its own suspend request if the
   compositor hasn't confirmed the lock. For sleep requested elsewhere, the
   shell uses a [logind delay inhibitor](https://systemd.io/INHIBITOR_LOCKS/).

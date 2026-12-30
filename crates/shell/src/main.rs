@@ -133,7 +133,7 @@ fn main() {
         Some("theme") => theme_cli(&args[1..]),
         Some("wallpaper") => wallpaper_cli(&args[1..]),
         Some("key") => key_cli(&args[1..]),
-        Some("auth") => auth::helper(),
+        Some("auth") => auth::helper(args.get(1).is_some_and(|a| a == auth::KEYRING)),
         Some("supervise") if args.len() == 1 => {
             // Compatibility with existing session files. Replace this GTK process.
             use std::os::unix::process::CommandExt;
@@ -366,6 +366,8 @@ fn run(supervised: bool) {
     }
     modes::apply(&app, None, &app.prefs.borrow().modes);
     modes::watch(&app);
+    // Before anything of the desktop is drawn.
+    let login = lock::at_login(&app);
     place(&app);
     let (scheme, image) = (app.cfg.scheme.clone(), app.wallpapers.theme_image());
     glib::spawn_future_local(async move {
@@ -374,7 +376,16 @@ fn run(supervised: bool) {
     load_palette(&app);
     watch_palette(&app);
     rgb::start();
-    intro::play(&app);
+    match login {
+        // The lock screen's unlock animation opens the desktop instead.
+        Some(true) => (),
+        // The notch takes notes only once it's up.
+        Some(false) => {
+            let app = app.clone();
+            glib::timeout_add_local_once(std::time::Duration::from_secs(4), move || app.request(app::Peek::Note { text: "Screen lock failed".into() }));
+        }
+        None => intro::play(&app),
+    }
     let monitors = display.monitors();
     let weak = Rc::downgrade(&app);
     monitors.connect_items_changed(move |_, _, _, _| {

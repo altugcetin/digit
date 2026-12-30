@@ -1697,6 +1697,8 @@ fn power(body: &gtk::Box, t: &toml::Table) {
         }
     }
     toggle(&power, "lock", "Lock before sleep", "Waking needs your password", "lock_on_sleep", prefs::get_bool(&t, "lock_on_sleep", true));
+    toggle(&power, "login", "Lock at login", "Asks for your password when the session starts. For automatic login", "lock_at_login", prefs::get_bool(t, "lock_at_login", false));
+    toggle(&power, "key", "Unlock keyring", "Unlocking the screen also opens apps' saved passwords", "lock_keyring", prefs::get_bool(t, "lock_keyring", true));
     let mut said = Vec::new();
     if let Some(k) = keys("lock") {
         said.push(format!("{k} locks"));

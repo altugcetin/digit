@@ -103,6 +103,10 @@ pub struct Config {
     pub idle_off: f64,
     pub idle_sleep: f64,
     pub lock_on_sleep: bool,
+    /// Locks as the session starts, for one that logs in by itself. Off unless asked for.
+    pub lock_at_login: bool,
+    /// Unlocking the screen opens the login keyring too. On unless turned off.
+    pub lock_keyring: bool,
     pub night_light: String,
     pub night_temp: f64,
     pub night_from: String,
@@ -271,6 +275,8 @@ impl Default for Config {
             idle_off: 10.0,
             idle_sleep: 0.0,
             lock_on_sleep: true,
+            lock_at_login: false,
+            lock_keyring: true,
             night_light: "off".into(),
             night_temp: 4200.0,
             night_from: "20:00".into(),

@@ -2,6 +2,11 @@ use std::ffi::{CStr, CString, c_char, c_int, c_void};
 use std::io::Read;
 use kit::secret::wipe;
 
+mod keyring;
+
+/// Has the helper open the login keyring too once the password is right.
+pub const KEYRING: &str = "--keyring";
+
 const PAM_SUCCESS: c_int = 0;
 const PAM_BUF_ERR: c_int = 5;
 const PAM_CONV_ERR: c_int = 19;
@@ -159,7 +164,7 @@ fn check(password: &CStr) -> c_int {
     }
 }
 
-pub fn helper() -> ! {
+pub fn helper(keyring: bool) -> ! {
     // SAFETY: prctl with these arguments only changes this process's dumpable flag.
     unsafe {
         libc::prctl(libc::PR_SET_DUMPABLE, 0);
@@ -183,7 +188,12 @@ pub fn helper() -> ! {
     } else {
         buf[n] = 0;
         match CStr::from_bytes_with_nul(&buf[..=n]) {
-            Ok(p) => check(p),
+            Ok(p) => {
+                let code = check(p);
+                // Whatever becomes of the keyring, the password was right.
+                if keyring && code == 0 && n > 0 { keyring::unlock(p.to_bytes()); }
+                code
+            }
             Err(_) => 2,
         }
     };

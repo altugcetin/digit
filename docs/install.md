@@ -81,6 +81,15 @@ The first two move with `PREFIX`, given to install and uninstall alike:
 `sudo make install PREFIX=/opt/digit`. Fonts and launchers are only found there when the
 system looks in that folder's `share`.
 
+### Automatic login
+
+A login manager that logs you in by itself opens the desktop without a password, and leaves
+the keyring your apps keep theirs in locked. **Settings → Lock and power → Lock at login**
+makes Digit's lock screen ask for it instead, once per session, and **Unlock keyring** opens
+GNOME Keyring with the same password. It must be the keyring's own password too, as it is
+unless you changed one of them alone. KWallet isn't opened. See the
+[security model](security.md#lock-screen).
+
 ### Optional packages
 
 | For | Arch | Fedora | openSUSE |

@@ -78,6 +78,8 @@ fn row_words(title: &str) -> &'static str {
         "Notch layout" | "Control Center layout" => "buttons sections tabs order edit",
         "Lock after idle" | "Turn off displays" | "Sleep after idle" | "Turn off displays on battery" | "Sleep on battery" => "minutes without input inactive timeout dim suspend",
         "Lock before sleep" => "password suspend",
+        "Lock at login" => "lock screen password startup autologin sign in",
+        "Unlock keyring" => "lock screen password wallet secrets gnome saved",
         "Night Light" => "warm evening eyes blue",
         "Warmth" => "color temperature night",
         "Weather city" => "location forecast widget",
