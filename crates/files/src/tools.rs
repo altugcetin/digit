@@ -2,6 +2,7 @@ use crate::ops::{self, Plan};
 use crate::pane::{file_of, is_dir};
 use gtk::{gdk, gio, glib, pango, prelude::*};
 use std::path::{Path, PathBuf};
+use std::sync::OnceLock;
 
 fn has(bin: &str) -> bool {
     glib::find_program_in_path(bin).is_some()
@@ -42,6 +43,108 @@ pub fn family(info: &gio::FileInfo) -> Family {
     }
 }
 
+/// The formats a picture can be turned into.
+const PICTURES: [(&str, &str); 7] = [("PNG", "png"), ("JPEG", "jpg"), ("WebP", "webp"), ("AVIF", "avif"), ("JPEG XL", "jxl"), ("Icon (ICO)", "ico"), ("PDF", "pdf")];
+
+/// What turns pictures into others, the better one first.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Painter {
+    Magick,
+    Ffmpeg,
+}
+
+impl Painter {
+    const ALL: [Painter; 2] = [Painter::Magick, Painter::Ffmpeg];
+
+    fn bin(self) -> &'static str {
+        match self {
+            Painter::Magick => "magick",
+            Painter::Ffmpeg => "ffmpeg",
+        }
+    }
+
+    /// The formats of [`PICTURES`] it writes, from its own `list`. Both leave some out, by how
+    /// they were built and which libraries are here.
+    fn listed(self, list: &str) -> Vec<&'static str> {
+        let lines: Vec<Vec<&str>> = list.lines().map(|l| l.split_whitespace().collect()).collect();
+        let writes = |ext: &str| match self {
+            // "JXL* JXL rw+ JPEG XL": its name, its module, and whether it reads and writes.
+            Painter::Magick => lines.iter().any(|l| l.len() > 2 && l[0].trim_end_matches('*').eq_ignore_ascii_case(ext) && l[2].len() == 3 && l[2].as_bytes()[1] == b'w'),
+            Painter::Ffmpeg => {
+                let by: &[&str] = match ext {
+                    "png" | "ico" => &["png"],
+                    "jpg" => &["mjpeg"],
+                    "webp" => &["libwebp", "libwebp_anim"],
+                    "avif" => &["libaom-av1", "librav1e", "libsvtav1"],
+                    "jxl" => &["libjxl"],
+                    _ => &[],
+                };
+                lines.iter().any(|l| l.len() > 1 && by.contains(&l[1]))
+            }
+        };
+        PICTURES.iter().map(|p| p.1).filter(|ext| writes(ext)).collect()
+    }
+
+    fn ask(self) -> Option<Vec<&'static str>> {
+        let args: &[&str] = match self {
+            Painter::Magick => &["-list", "format"],
+            Painter::Ffmpeg => &["-hide_banner", "-encoders"],
+        };
+        let out = std::process::Command::new(self.bin()).args(args).stdin(std::process::Stdio::null()).stderr(std::process::Stdio::null()).output().ok()?;
+        Some(self.listed(&String::from_utf8_lossy(&out.stdout))).filter(|l| !l.is_empty())
+    }
+
+    /// Whether it writes `ext`. Until it has said so itself, what it does nearly everywhere.
+    fn writes(self, ext: &str, said: Option<&[&str]>) -> bool {
+        said.map_or(self == Painter::Magick || ext != "pdf", |s| s.contains(&ext))
+    }
+}
+
+static SAID: OnceLock<[Option<Vec<&'static str>>; 2]> = OnceLock::new();
+
+/// Asks the tools which pictures they write, once and away from the window: the menu that offers
+/// them can't wait for it.
+pub fn learn() {
+    std::thread::spawn(|| SAID.get_or_init(|| Painter::ALL.map(Painter::ask)));
+}
+
+/// What makes a picture of format `ext` here.
+fn painter(ext: &str) -> Option<Painter> {
+    let said = |p: Painter| SAID.get().and_then(|s| s[p as usize].as_deref());
+    Painter::ALL.into_iter().find(|p| p.writes(ext, said(*p)) && has(p.bin()))
+}
+
+/// The command that turns the picture `src` into `out`, of format `ext`.
+fn paint(with: Painter, src: &str, out: &str, ext: &str) -> Vec<String> {
+    // A moving GIF to a still format: its first frame, not a numbered file per frame.
+    let still = !matches!(ext, "gif" | "webp" | "avif" | "pdf");
+    let mut a: Vec<String> = vec![with.bin().into()];
+    let mut add = |args: &[&str]| a.extend(args.iter().map(|x| x.to_string()));
+    match with {
+        Painter::Magick => {
+            add(&[&if still { format!("{src}[0]") } else { src.into() }, "-auto-orient"]);
+            match ext {
+                "jpg" => add(&["-background", "white", "-flatten", "-quality", "90"]),
+                "webp" | "avif" | "jxl" => add(&["-quality", "85"]),
+                "ico" => add(&["-resize", "256x256>", "-define", "icon:auto-resize=256,128,64,48,32,16"]),
+                _ => {}
+            }
+        }
+        Painter::Ffmpeg => {
+            add(&["-nostdin", "-hide_banner", "-loglevel", "error", "-y", "-i", src]);
+            if still {
+                add(&["-frames:v", "1"]);
+            }
+            if ext == "ico" {
+                // An icon is 256 px at most, and only as PNG does every size come out right.
+                add(&["-vf", "scale=w='max(1,iw*min(1,256/max(iw,ih)))':h='max(1,ih*min(1,256/max(iw,ih)))'", "-c:v", "png", "-pix_fmt", "rgba"]);
+            }
+        }
+    }
+    add(&[out]);
+    a
+}
+
 pub fn targets(infos: &[gio::FileInfo]) -> Vec<(&'static str, &'static str)> {
     let fams: Vec<Family> = infos.iter().map(family).collect();
     let Some(first) = fams.first().copied() else { return Vec::new() };
@@ -51,7 +154,7 @@ pub fn targets(infos: &[gio::FileInfo]) -> Vec<(&'static str, &'static str)> {
     // The format they are all in already isn't offered: that would only make a copy.
     let same = |ext: &str| infos.iter().all(|i| same_format(&i.name().to_string_lossy(), ext));
     let all = match first {
-        Family::Image if has("magick") || has("ffmpeg") => vec![("PNG", "png"), ("JPEG", "jpg"), ("WebP", "webp"), ("AVIF", "avif"), ("JPEG XL", "jxl"), ("Icon (ICO)", "ico"), ("PDF", "pdf")],
+        Family::Image => PICTURES.into_iter().filter(|(_, ext)| painter(ext).is_some()).collect(),
         Family::Video if has("ffmpeg") => vec![("MP4 (H.264)", "mp4"), ("WebM (VP9)", "webm"), ("MKV (AV1)", "mkv"), ("GIF", "gif"), ("MP3 (audio only)", "mp3")],
         Family::Audio if has("ffmpeg") => vec![("MP3", "mp3"), ("Opus", "opus"), ("FLAC", "flac"), ("WAV", "wav"), ("M4A (AAC)", "m4a")],
         Family::Document if has("soffice") => vec![("PDF", "pdf"), ("Word (DOCX)", "docx"), ("OpenDocument (ODT)", "odt")],
@@ -91,20 +194,9 @@ pub fn convert(infos: Vec<gio::FileInfo>, ext: &str) {
         let ext = ext.to_string();
         let argv: Vec<String> = match fam {
             Family::Image => {
+                let Some(with) = painter(&ext) else { continue };
                 let Some(out) = out_path(&src, &ext, "") else { continue };
-                // A moving GIF to a still format: its first frame, not a numbered file per frame.
-                let still = !matches!(ext.as_str(), "gif" | "webp" | "avif" | "pdf");
-                let input = if still && has("magick") { format!("{}[0]", s(&src)) } else { s(&src) };
-                let mut a: Vec<String> = if has("magick") { vec!["magick".into(), input, "-auto-orient".into()] } else { vec!["ffmpeg".into(), "-nostdin".into(), "-y".into(), "-i".into(), s(&src)] };
-                if a[0] == "magick" {
-                    match ext.as_str() {
-                        "jpg" => a.extend(["-background".into(), "white".into(), "-flatten".into(), "-quality".into(), "90".into()]),
-                        "webp" | "avif" | "jxl" => a.extend(["-quality".into(), "85".into()]),
-                        "ico" => a.extend(["-resize".into(), "256x256>".into(), "-define".into(), "icon:auto-resize=256,128,64,48,32,16".into()]),
-                        _ => {}
-                    }
-                }
-                a.push(s(&out));
+                let a = paint(with, &s(&src), &s(&out), &ext);
                 run(&format!("Converting to {}", ext.to_uppercase()), a, dir, out);
                 continue;
             }
@@ -506,6 +598,55 @@ mod tests {
         assert!(same_format("clip.mkv", "mkv"));
         assert!(!same_format("photo.png", "jpg"));
         assert!(!same_format("README", "png"));
+    }
+
+    #[test]
+    fn only_formats_a_tool_writes_are_offered() {
+        let magick = "   Format  Module    Mode  Description\n----\n     AVIF  HEIC      r--   AV1 Image File Format\n      ICO* ICON      rw+   Microsoft icon\n      JPG* JPEG      rw-   Joint Photographic\n      PDF  PDF       rw+   Portable Document Format\n      PNG* PNG       rw-   Portable Network Graphics\n";
+        assert_eq!(Painter::Magick.listed(magick), ["png", "jpg", "ico", "pdf"]);
+        let ffmpeg = "Encoders:\n V..... = Video\n ------\n VFS..D mjpeg                MJPEG (Motion JPEG)\n VF...D png                  PNG (Portable Network Graphics) image\n V....D libwebp              libwebp WebP image (codec webp)\n V....D av1_nvenc            NVIDIA NVENC av1 encoder (codec av1)\n";
+        assert_eq!(Painter::Ffmpeg.listed(ffmpeg), ["png", "jpg", "webp", "ico"]);
+        // Before they've been asked, and once they have.
+        assert!(Painter::Magick.writes("pdf", None) && Painter::Ffmpeg.writes("jxl", None) && !Painter::Ffmpeg.writes("pdf", None));
+        assert!(!Painter::Magick.writes("jxl", Some(&["png"])));
+    }
+
+    /// With the tools that are here: each alone turns pictures into all it says it can.
+    #[test]
+    fn each_tool_alone_turns_pictures_into_what_is_offered() {
+        let dir = std::env::temp_dir().join(format!("digit-paint-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let ran = |argv: &[String]| std::process::Command::new(&argv[0]).args(&argv[1..]).output().unwrap();
+        for with in Painter::ALL.into_iter().filter(|p| has(p.bin())) {
+            // ffmpeg draws what they start from, or magick without it.
+            for (name, draw) in [("moving.gif", "testsrc=d=1:r=4:s=64x64"), ("tall.png", "testsrc=d=1:r=1:s=300x901")] {
+                let src = s(&dir.join(name));
+                let made = if has("ffmpeg") {
+                    ran(&["ffmpeg", "-nostdin", "-v", "error", "-y", "-f", "lavfi", "-i", draw, &src].map(String::from))
+                } else {
+                    ran(&["magick", "-size", "300x901", "xc:red", "xc:blue", &src].map(String::from))
+                };
+                if !made.status.success() {
+                    continue;
+                }
+                for ext in with.ask().unwrap_or_default() {
+                    let into = dir.join("out");
+                    std::fs::create_dir(&into).unwrap();
+                    let out = into.join(format!("out.{ext}"));
+                    std::fs::write(&out, "").unwrap();
+                    let r = ran(&paint(with, &src, &s(&out), ext));
+                    assert!(r.status.success(), "{with:?} {name} {ext}: {}", String::from_utf8_lossy(&r.stderr));
+                    assert_eq!(std::fs::read_dir(&into).unwrap().count(), 1, "{with:?} {name} {ext}: a file per frame");
+                    assert!(out.metadata().unwrap().len() > 0, "{with:?} {name} {ext}");
+                    if with == Painter::Ffmpeg && ext == "ico" {
+                        let b = std::fs::read(&out).unwrap();
+                        assert_eq!((b[6], b[7]), if name == "tall.png" { (85, 0) } else { (64, 64) }, "0 is 256");
+                    }
+                    std::fs::remove_dir_all(&into).unwrap();
+                }
+            }
+        }
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]

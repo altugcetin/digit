@@ -2019,6 +2019,7 @@ fn main() -> glib::ExitCode {
         }
         accels(app);
         serve(app);
+        tools::learn();
     });
     app.connect_command_line(|app, cmd| {
         let args: Vec<OsString> = cmd.arguments().into_iter().skip(1).collect();
