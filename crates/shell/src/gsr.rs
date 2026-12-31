@@ -287,6 +287,7 @@ fn monitors() -> Vec<String> {
 async fn target(pick: Option<&str>) -> Result<(String, Option<String>), String> {
     let want = pick.map_or_else(|| kit::prefs::text(&crate::config::table(), "rec_target", "monitor"), str::to_string);
     match want.as_str() {
+        "region" if glib::find_program_in_path("slurp").is_none() => Err("slurp isn't installed, and regions are drawn with it".into()),
         "region" => Ok(("region".into(), Some(region().await.ok_or_else(String::new)?))),
         "portal" => Ok(("portal".into(), None)),
         _ => {

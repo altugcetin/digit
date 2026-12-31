@@ -196,6 +196,8 @@ pub struct Line {
 
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Lines {
+    /// NetworkManager, which has them, is running.
+    pub running: bool,
     pub list: Vec<Line>,
     /// DNS lookups can be encrypted here.
     pub encrypts: bool,
@@ -451,6 +453,7 @@ pub async fn read(conn: &zbus::Connection) -> Lines {
         let Some(kind) = Kind::of(&string(base.and_then(|c| c.get("type")))) else { continue };
         out.list.push(Line { path: path.to_string(), name: string(base.and_then(|c| c.get("id"))), kind, setup: setup_of(&raw, kind), ..Line::default() });
     }
+    out.running = root.get_property::<u32>("State").await.is_ok();
     let primary = root.get_property::<OwnedObjectPath>("PrimaryConnection").await.map(|p| p.to_string()).unwrap_or_default();
     for path in root.get_property::<Vec<OwnedObjectPath>>("ActiveConnections").await.unwrap_or_default() {
         let Ok(active) = proxy(conn, path.as_str(), ACTIVE).await else { continue };

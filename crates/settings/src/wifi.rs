@@ -120,15 +120,15 @@ fn watch(weak: Weak<Page>) {
 }
 
 /// What the page shows, without signal noise, so a changing strength only redraws when a bar changes.
-fn shape(w: &Wifi, joining: &Option<String>, on_wifi: bool) -> String {
+fn shape(w: &Wifi, joining: &Option<String>, on_wifi: bool, running: bool) -> String {
     let nets: Vec<_> = w.networks.iter().map(|n| (&n.ssid, nm::bars(n.strength), n.saved.is_some(), n.active, n.security)).collect();
     let saved: Vec<_> = w.saved.iter().map(|s| &s.path).collect();
     let cur = w.current.as_ref().map(|c| (&c.ssid, &c.address, &c.gateway, &c.dns, &c.ipv6, c.bitrate, nm::bars(c.strength)));
-    format!("{} {} {:?} {} {:?} {:?} {:?} {:?} {}", w.enabled, w.hardware, w.device, w.state, nets, saved, cur, joining, on_wifi)
+    format!("{} {} {:?} {} {:?} {:?} {:?} {:?} {} {running}", w.enabled, w.hardware, w.device, w.state, nets, saved, cur, joining, on_wifi)
 }
 
 fn render(page: &Rc<Page>, w: Wifi) {
-    let key = shape(&w, &page.joining.borrow(), page.net.on_wifi());
+    let key = shape(&w, &page.joining.borrow(), page.net.on_wifi(), page.net.running());
     *page.wifi.borrow_mut() = Some(w.clone());
     if *page.shape.borrow() == key {
         return;
@@ -136,6 +136,7 @@ fn render(page: &Rc<Page>, w: Wifi) {
     *page.shape.borrow_mut() = key;
     ui::clear(&page.power);
     let sub = match (&w.device, w.hardware) {
+        _ if !page.net.running() => "Needs NetworkManager".to_string(),
         (None, _) => "No Wi-Fi hardware found".to_string(),
         (_, false) => "Turned off by a hardware switch".to_string(),
         (Some(_), true) if w.enabled => format!("On · {}", w.interface),

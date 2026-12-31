@@ -4,7 +4,7 @@
 
 use crate::desktop::{choice, save, section, slider, sub_label, toggle};
 use crate::ui;
-use gtk::{gio, glib, prelude::*};
+use gtk::{glib, prelude::*};
 use kit::power;
 use std::cell::Cell;
 use std::rc::Rc;
@@ -141,17 +141,7 @@ fn said(at: usize, battery: bool, has_battery: bool) -> String {
 
 /// Power modes need a service that switches them; Digit Store has one.
 fn missing(notice: &gtk::Box) {
-    let (row, end) = ui::row(Some("download"), "Power modes need power-profiles-daemon", "It tunes the processor and the firmware for each mode. Get it from Digit Store");
-    let open = ui::button("Open Store", "accent");
-    open.set_valign(gtk::Align::Center);
-    open.connect_clicked(|_| {
-        let argv: [&std::ffi::OsStr; 2] = ["digit-store".as_ref(), "search:power-profiles-daemon".as_ref()];
-        if let Err(e) = gio::Subprocess::newv(&argv, gio::SubprocessFlags::NONE) {
-            ui::fail(&format!("Could not open Digit Store: {e}"));
-        }
-    });
-    end.append(&open);
-    notice.append(&row);
+    notice.append(&ui::get("Power modes need power-profiles-daemon", "It tunes the processor and the firmware for each mode. Get it from Digit Store", "power-profiles-daemon"));
 }
 
 /// A switch for the battery's charge limit, which UPower keeps (and asks polkit about).

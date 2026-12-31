@@ -33,6 +33,8 @@ pub struct Device {
 
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Snapshot {
+    /// BlueZ, which knows them, isn't installed.
+    pub missing: bool,
     pub adapters: Vec<Adapter>,
     pub devices: Vec<Device>,
 }
@@ -88,7 +90,13 @@ pub async fn read(conn: &zbus::Connection) -> Snapshot {
     let mut snap = Snapshot::default();
     let om = zbus::fdo::ObjectManagerProxy::builder(conn).destination("org.bluez").path("/");
     let Ok(om) = om.build().await else { return snap };
-    let Ok(objects) = om.get_managed_objects().await else { return snap };
+    let objects = match om.get_managed_objects().await {
+        Ok(objects) => objects,
+        Err(e) => {
+            snap.missing = crate::optional::unknown(&e.into());
+            return snap;
+        }
+    };
     for (path, ifaces) in &objects {
         if let Some(props) = ifaces.get("org.bluez.Adapter1") {
             let id = path.as_str().rsplit('/').next().unwrap_or_default().to_string();

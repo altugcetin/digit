@@ -2605,17 +2605,8 @@ fn screenshots(body: &gtk::Box, t: &toml::Table) {
 pub(crate) fn needs(body: &gtk::Box, need: &kit::optional::Need, what_for: &str) -> bool {
     if kit::optional::present(need) { return true; }
     let card = ui::card();
-    let (row, end) = ui::row(Some("download"), &format!("{} isn't installed", need.name), &format!("{what_for} needs it. Get it from Digit Store."));
-    let open = ui::button("Open Store", "accent");
-    let query = format!("search:{}", need.store_query);
-    open.connect_clicked(move |_| {
-        let argv: [&std::ffi::OsStr; 2] = ["digit-store".as_ref(), query.as_ref()];
-        if let Err(e) = gio::Subprocess::newv(&argv, gio::SubprocessFlags::NONE) {
-            ui::fail(&format!("Could not open Digit Store: {e}"));
-        }
-    });
-    end.append(&open);
-    card.append(&row);
+    let sub = format!("{what_for} needs it. Get it from Digit Store.");
+    card.append(&ui::get(&kit::optional::absent(need.name), &sub, need.store_query));
     body.append(&card);
     false
 }

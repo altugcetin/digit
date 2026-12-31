@@ -110,6 +110,10 @@ ending it: log in on a console and set `lock_at_login = false` in
 | Audio visualizer | `cava` | `cava` | `cava` |
 | Apps from Flathub | `flatpak` | `flatpak` | `flatpak` |
 | System apps in Store | `archlinux-appstream-data` | `PackageKit` | `PackageKit PackageKit-backend-zypp` |
+| Wi-Fi and connections | `networkmanager` | `NetworkManager` | `NetworkManager` |
+| Bluetooth | `bluez` | `bluez` | `bluez` |
+| System updates and drivers in Settings | `packagekit` | `PackageKit` | `PackageKit PackageKit-backend-zypp` |
+| Firmware in Settings | `fwupd` | `fwupd` | `fwupd` |
 | AppImages | `squashfs-tools fuse2` | `squashfs-tools fuse-libs` | `squashfs libfuse2` |
 | Phones over USB in Files | `gvfs-mtp` | `gvfs-mtp` | `gvfs-backends` |
 | GTK 3 apps in the Digit look | `adw-gtk-theme` | `adw-gtk3-theme` | not packaged |

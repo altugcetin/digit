@@ -67,6 +67,11 @@ impl Net {
         self.lines.borrow().main().is_some_and(|l| l.kind == Kind::Wifi)
     }
 
+    /// Whether NetworkManager was there to ask.
+    pub fn running(&self) -> bool {
+        self.lines.borrow().running
+    }
+
     fn again(self: &Rc<Self>) {
         self.shape.borrow_mut().clear();
         let lines = self.lines.borrow().clone();
@@ -83,6 +88,7 @@ impl Net {
         ui::clear(&self.main);
         match lines.main() {
             Some(line) => self.draw_main(line, lines.encrypts),
+            None if !lines.running => self.main.append(&ui::row(Some("signal_wifi_bad"), "NetworkManager isn't running", "Digit shows and changes connections through it").0),
             None => self.main.append(&ui::row(Some("signal_wifi_bad"), "Not connected", "Plug in a cable or join a Wi-Fi network").0),
         }
         let main = lines.main().map(|l| l.path.clone());

@@ -33,7 +33,7 @@ struct Kept {
 
 /// Why a calendar couldn't be read.
 #[derive(Debug, PartialEq, Eq)]
-pub enum Trouble { SignIn, Missing, Unreachable, Untrusted, NotACalendar, Failed }
+pub enum Trouble { SignIn, Missing, Unreachable, Untrusted, NotACalendar, NoCurl, Failed }
 
 impl Trouble {
     pub fn said(&self) -> &'static str {
@@ -43,6 +43,7 @@ impl Trouble {
             Self::Unreachable => "Couldn't reach that server",
             Self::Untrusted => "The server's certificate isn't trusted",
             Self::NotACalendar => "That isn't a calendar",
+            Self::NoCurl => "curl isn't installed, and calendars are read with it",
             Self::Failed => "Couldn't read that calendar",
         }
     }
@@ -140,7 +141,8 @@ impl Calendar {
     }
 
     fn download(&self) -> Result<Vec<u8>, Trouble> {
-        let mut child = Command::new("curl").args(ARGS).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().map_err(|_| Trouble::Failed)?;
+        let mut child = Command::new("curl").args(ARGS).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn()
+            .map_err(|e| if e.kind() == std::io::ErrorKind::NotFound { Trouble::NoCurl } else { Trouble::Failed })?;
         let mut told = self.told();
         // Closed once written, or curl would wait for more.
         if let Some(mut input) = child.stdin.take() { let _ = input.write_all(&told); }

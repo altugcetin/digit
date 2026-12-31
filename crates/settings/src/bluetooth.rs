@@ -125,7 +125,7 @@ fn render(page: &Rc<Page>, snap: Snapshot) {
         return;
     }
     let pick = snap.chosen().cloned();
-    let shape = format!("{:?}", snap.adapters.iter().map(|a| (&a.id, &a.name, a.powered, a.discoverable)).collect::<Vec<_>>()) + &format!("{:?}", pick.as_ref().map(|a| &a.id));
+    let shape = format!("{:?}", snap.adapters.iter().map(|a| (&a.id, &a.name, a.powered, a.discoverable)).collect::<Vec<_>>()) + &format!("{} {:?}", snap.missing, pick.as_ref().map(|a| &a.id));
     *page.snap.borrow_mut() = Some(snap.clone());
     if *page.shape.borrow() != shape {
         *page.shape.borrow_mut() = shape;
@@ -170,6 +170,10 @@ fn render(page: &Rc<Page>, snap: Snapshot) {
 fn adapter_card(page: &Rc<Page>, snap: &Snapshot, pick: Option<&Adapter>) {
     ui::clear(&page.adapter);
     let Some(a) = pick else {
+        if snap.missing {
+            page.adapter.append(&ui::get(&kit::optional::absent("BlueZ"), "Bluetooth needs it. Get it from Digit Store", "bluez"));
+            return;
+        }
         let (row, _) = ui::row(Some("bluetooth_disabled"), "No Bluetooth adapter", "Plug one in, or start bluetooth.service");
         page.adapter.append(&row);
         return;

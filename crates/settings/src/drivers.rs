@@ -46,10 +46,14 @@ fn sound(body: &gtk::Box) {
     body.append(&heading);
     body.append(&card);
     glib::spawn_future_local(async move {
-        if pk::resolve(&SOUND_FIRMWARE, pk::FILTER_INSTALLED).await.is_ok_and(|found| !found.is_empty()) {
-            heading.set_visible(false);
-            card.set_visible(false);
-            return;
+        match pk::resolve(&SOUND_FIRMWARE, pk::FILTER_INSTALLED).await {
+            Ok(found) if !found.is_empty() => {
+                heading.set_visible(false);
+                card.set_visible(false);
+                return;
+            }
+            Ok(_) => {}
+            Err(e) => return card.append(&ui::packages_failed("Could not look for the firmware", &e)),
         }
         let Some(package) = pk::resolve(&SOUND_FIRMWARE, pk::FILTER_NONE).await.ok().and_then(|found| found.into_iter().find(|p| !p.installed())) else { return };
         install.set_sensitive(true);
@@ -109,7 +113,7 @@ fn mesa(card: Rc<gtk::Box>, kind: &str) {
                 }
                 card.append(&ui::row(Some("info"), "Open source driver", "Mesa, Vulkan drivers and firmware are updated together with system updates.").0);
             }
-            Err(e) => card.append(&ui::row(Some("error"), "Could not read driver packages", &e).0),
+            Err(e) => card.append(&ui::packages_failed("Could not read driver packages", &e)),
         }
     });
 }
@@ -128,7 +132,7 @@ fn nvidia(card: Rc<gtk::Box>) {
         let installed = match pk::search_names(&["nvidia"], pk::FILTER_INSTALLED).await {
             Ok(i) => i,
             Err(e) => {
-                card.append(&ui::row(Some("error"), "Could not read driver packages", &e).0);
+                card.append(&ui::packages_failed("Could not read driver packages", &e));
                 status.set_text("Unknown");
                 return;
             }
@@ -162,7 +166,7 @@ fn nvidia(card: Rc<gtk::Box>) {
         let all = match pk::resolve(&refs, pk::FILTER_NONE).await {
             Ok(a) => a,
             Err(e) => {
-                card.append(&ui::row(Some("error"), "Could not list driver versions", &e).0);
+                card.append(&ui::packages_failed("Could not list driver versions", &e));
                 return;
             }
         };

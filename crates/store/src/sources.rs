@@ -1,5 +1,5 @@
 use crate::{Store, aur, flatpak, store};
-use gtk::{gio, glib, pango, prelude::*};
+use gtk::{glib, pango, prelude::*};
 use kit::ui;
 use std::rc::Rc;
 
@@ -38,9 +38,7 @@ pub fn scope_system() -> bool {
 }
 
 pub(crate) fn terminal(argv: &[&str]) -> Result<(), String> {
-    let full = kit::terminal::with_command(argv);
-    let os: Vec<&std::ffi::OsStr> = full.iter().map(std::ffi::OsStr::new).collect();
-    gio::Subprocess::newv(&os, gio::SubprocessFlags::NONE).map(|_| ()).map_err(|e| e.to_string())
+    kit::terminal::run(argv)
 }
 
 fn section(title: &str) -> (gtk::Box, gtk::Box) {

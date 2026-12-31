@@ -386,10 +386,37 @@ pub fn ask(parent: Option<&gtk::Window>, title: &str, detail: &str, cancel: &str
 }
 
 pub fn terminal(argv: &[&str]) -> Result<(), String> {
-    let full = kit::terminal::with_command(argv);
-    let os: Vec<&std::ffi::OsStr> = full.iter().map(std::ffi::OsStr::new).collect();
+    kit::terminal::run(argv)?;
     aside();
-    gtk::gio::Subprocess::newv(&os, gtk::gio::SubprocessFlags::NONE).map(|_| ()).map_err(|e| e.to_string())
+    Ok(())
+}
+
+/// A row for a program or service that isn't installed, with a button that finds it in the Store.
+pub fn get(title: &str, sub: &str, query: &str) -> gtk::Box {
+    let (row, end) = row(Some("download"), title, sub);
+    let open = button("Open Store", "accent");
+    open.set_valign(gtk::Align::Center);
+    let query = format!("search:{query}");
+    open.connect_clicked(move |_| {
+        if gtk::glib::find_program_in_path("digit-store").is_none() { return fail("Digit Store isn't installed"); }
+        let argv: [&std::ffi::OsStr; 2] = ["digit-store".as_ref(), query.as_ref()];
+        if let Err(e) = gtk::gio::Subprocess::newv(&argv, gtk::gio::SubprocessFlags::NONE) {
+            fail(&format!("Could not open Digit Store: {e}"));
+        }
+    });
+    end.append(&open);
+    row
+}
+
+/// A row for something PackageKit couldn't do, or for PackageKit itself when it isn't there.
+pub fn packages_failed(title: &str, error: &str) -> gtk::Box {
+    if error != pk::MISSING { return row(Some("error"), title, error).0; }
+    let what_for = "Settings reads and changes system packages through it";
+    // Off Arch the Store needs PackageKit itself.
+    if gtk::glib::find_program_in_path("pacman").is_none() {
+        return row(Some("download"), error, &format!("{what_for}. Install it with your package manager")).0;
+    }
+    get(error, &format!("{what_for}. Get it from Digit Store"), "packagekit")
 }
 
 /// Moves the Settings overlay out of the way of a window it is about to open.

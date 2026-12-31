@@ -3,6 +3,8 @@ use std::cell::RefCell;
 use zbus::{DynamicType, OwnedObjectPath, Variant as Value};
 
 const NAME: &str = "org.freedesktop.PackageKit";
+/// The error when there is no PackageKit here.
+pub const MISSING: &str = "PackageKit isn't installed";
 
 pub const FILTER_NONE: u64 = 1 << 1;
 pub const FILTER_INSTALLED: u64 = 1 << 2;
@@ -138,7 +140,7 @@ where
         signal.args().ok().filter(|a| a.old_owner().is_some()).map(|_| Event::OwnerLost)
     }).chain(futures_util::stream::once(async { Event::OwnerLost })).boxed_local();
     let pk = zbus::Proxy::new(&conn, NAME, "/org/freedesktop/PackageKit", "org.freedesktop.PackageKit").await.map_err(|e| e.to_string())?;
-    let path: OwnedObjectPath = pk.call("CreateTransaction", &()).await.map_err(|e| e.to_string())?;
+    let path: OwnedObjectPath = pk.call("CreateTransaction", &()).await.map_err(|e| crate::optional::said(e, "PackageKit"))?;
     let tx = zbus::Proxy::new(&conn, NAME, path.clone().into_inner(), "org.freedesktop.PackageKit.Transaction").await.map_err(|e| e.to_string())?;
     let props = zbus::fdo::PropertiesProxy::builder(&conn).destination(NAME).path(path.into_inner()).build().await.map_err(|e| e.to_string())?;
     let locale = std::env::var("LANG").unwrap_or_else(|_| "C.UTF-8".into());
@@ -276,6 +278,11 @@ pub fn compare(a: &str, b: &str) -> std::cmp::Ordering {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_missing_packagekit_is_told_apart() {
+        assert_eq!(crate::optional::absent("PackageKit"), MISSING);
+    }
 
     #[test]
     fn reads_package_ids_and_versions() {

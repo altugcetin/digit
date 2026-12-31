@@ -122,8 +122,7 @@ fn load_system(card: Rc<gtk::Box>, refresh: bool) {
         let list = match result {
             Ok(l) => l,
             Err(e) => {
-                let (row, _) = ui::row(Some("error"), "Could not check for updates", &e);
-                card.append(&row);
+                card.append(&ui::packages_failed("Could not check for updates", &e));
                 return;
             }
         };
@@ -219,7 +218,7 @@ fn update_system(button: &gtk::Button, ids: Vec<String>) {
 fn load_flatpak(card: Rc<gtk::Box>) {
     ui::clear(&card);
     if !flatpak::available() {
-        card.append(&ui::row(Some("package_2"), "Flatpak is not installed", "").0);
+        card.append(&ui::get("Flatpak isn't installed", "Apps from Flathub need it. Get it from Digit Store", "flatpak"));
         return;
     }
     card.append(&ui::row(Some("package_2"), "Checking Flatpak apps…", "").0);
@@ -288,6 +287,7 @@ fn load_firmware(card: Rc<gtk::Box>) {
                     card.append(&r);
                 }
             }
+            Err(e) if e == fw::MISSING => card.append(&ui::get(&e, "Firmware updates need it. Get it from Digit Store", "fwupd")),
             Err(e) => card.append(&ui::row(Some("error"), "Firmware service unavailable", &e).0),
         }
     });

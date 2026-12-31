@@ -805,3 +805,47 @@ fn rgb_lighting_stays_off_until_turned_on_and_then_asks_for_openrgb() {
     assert!(!labels(&page).iter().any(|t| t == "OpenRGB isn't installed"));
     assert!(!prefs::get_bool(&prefs::read(), kit::rgb::ENABLED, true));
 }
+
+#[test]
+fn pages_name_the_service_that_is_missing() {
+    let Some(_) = std::env::var_os("DIGIT_SETTINGS_SERVICES_TEST") else {
+        let root = std::env::temp_dir().join(format!("digit-services-test-{}", std::process::id()));
+        let bin = root.join("bin");
+        std::fs::create_dir_all(&bin).unwrap();
+        // A bus of its own takes the system one's place, with none of its services.
+        let status = std::process::Command::new("dbus-run-session")
+            .args(["--", "/bin/sh", "-c", r#"export PATH="$0" DBUS_SYSTEM_BUS_ADDRESS="$DBUS_SESSION_BUS_ADDRESS" DBUS_SESSION_BUS_ADDRESS="$1"; shift; exec "$@""#])
+            .arg(&bin).arg(std::env::var_os("DBUS_SESSION_BUS_ADDRESS").unwrap_or_default()).arg(std::env::current_exe().unwrap())
+            .args(["--exact", "tests::pages_name_the_service_that_is_missing", "--nocapture"])
+            .env("DIGIT_SETTINGS_SERVICES_TEST", "1")
+            .env("XDG_CONFIG_HOME", root.join("config"))
+            .env("XDG_STATE_HOME", root.join("state"))
+            .env("XDG_CACHE_HOME", root.join("cache"))
+            .env("XDG_DATA_HOME", root.join("data"))
+            .status().unwrap();
+        std::fs::remove_dir_all(root).unwrap();
+        assert!(status.success());
+        return;
+    };
+    if let Err(e) = gtk::init() {
+        eprintln!("Skipping missing service GTK checks without a display: {e}");
+        return;
+    }
+    let context = glib::MainContext::default();
+    for (id, expected) in [
+        ("updates", &["PackageKit isn't installed", "Flatpak isn't installed", "fwupd isn't installed"][..]),
+        ("network", &["NetworkManager isn't running", "Needs NetworkManager"]),
+        ("bluetooth", &["BlueZ isn't installed"]),
+    ] {
+        let page = crate::build_page(id);
+        let shown = || widgets(&page).into_iter().filter_map(|w| w.downcast::<gtk::Label>().ok()).map(|l| l.text().to_string()).collect::<Vec<_>>();
+        let end = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        while !expected.iter().all(|e| shown().iter().any(|t| t == e)) && std::time::Instant::now() < end {
+            context.iteration(false);
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        let shown = shown();
+        for text in expected { assert!(shown.iter().any(|t| t == text), "{id} doesn't say “{text}”: {shown:?}"); }
+        assert!(!shown.iter().any(|t| t.contains("org.freedesktop") || t.contains("activatable")), "{shown:?}");
+    }
+}

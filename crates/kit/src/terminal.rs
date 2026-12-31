@@ -83,6 +83,14 @@ pub fn command() -> String {
     chosen(&crate::prefs::read()).unwrap_or_else(automatic)
 }
 
+/// Starts `argv` in the terminal, as `with_command` has it.
+pub fn run(argv: &[&str]) -> Result<(), String> {
+    let full = with_command(argv);
+    if !full.first().is_some_and(|p| has(p)) { return Err("No terminal is installed, for example kitty".into()); }
+    let os: Vec<&std::ffi::OsStr> = full.iter().map(std::ffi::OsStr::new).collect();
+    gio::Subprocess::newv(&os, gio::SubprocessFlags::NONE).map(|_| ()).map_err(|e| e.to_string())
+}
+
 /// Runs `argv` in the terminal, keeping the window open afterwards where the terminal can.
 pub fn with_command(argv: &[&str]) -> Vec<String> {
     let term = command();
