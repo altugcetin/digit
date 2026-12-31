@@ -311,7 +311,7 @@ impl Prefs {
         kit::deskwidget::font_from(&self.desktop_fonts, widget)
     }
 
-    /// How light `widget`'s card is drawn (see `kit::deskwidget`).
+    /// How light `widget`'s card is drawn (see `kit::deskwidget::CARDS`).
     pub fn tone_of(&self, widget: &str) -> kit::deskwidget::Tone {
         kit::deskwidget::tone_from(&self.desktop_cards, widget)
     }

@@ -444,8 +444,8 @@ impl App {
         glib::monotonic_time()
     }
 
-    fn tick_clock(self: &Rc<Self>) {
-        crate::modes::changed();
+    /// Writes the time and the date anew, and shows them when they read differently.
+    fn read_clock(self: &Rc<Self>) {
         let now = glib::DateTime::now_local().ok();
         let fmt = |f: &str| now.as_ref().and_then(|d| d.format(f).ok()).map(|s| s.to_string()).unwrap_or_default();
         let clock = fmt(&self.prefs.borrow().clock);
@@ -456,7 +456,13 @@ impl App {
         if changed {
             self.changed();
         }
-        let into = now.map(|d| d.seconds() % 60.0).unwrap_or(0.0);
+    }
+
+    /// Reads the clock now and at every minute from here on; to be started once.
+    fn tick_clock(self: &Rc<Self>) {
+        crate::modes::changed();
+        let into = glib::DateTime::now_local().ok().map(|d| d.seconds() % 60.0).unwrap_or(0.0);
+        self.read_clock();
         let wait = ((60.0 - into) * 1000.0).max(50.0) as u64 + 15;
         let weak = Rc::downgrade(self);
         glib::timeout_add_local_once(Duration::from_millis(wait), move || {
@@ -688,9 +694,9 @@ impl App {
         kit::app::trim_later(2500);
         crate::screens::set_chosen(&next.primary_monitor);
         let before = self.prefs.replace(next.clone());
-	if before.clock != next.clock {
-    	self.tick_clock();
-	}
+        if before.clock != next.clock {
+            self.read_clock();
+        }
         if before.ui_accent != next.ui_accent {
             self.wallpapers.set_accent(&next.ui_accent);
             if let Some(picker) = self.picker.borrow().as_ref() { picker.accent_changed(); }

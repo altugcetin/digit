@@ -87,7 +87,7 @@ fn lock_lines(app: &App, h: f64, fade: f64) -> [(String, f64, Face, f64); 2] {
     let dt = glib::DateTime::now_local().ok();
     let text = |format: &str| dt.as_ref().and_then(|d| d.format(format).ok()).map(|s| s.to_string()).unwrap_or_default();
     let top = h * 0.14 + (1.0 - fade) * 10.0;
-    [(text("%A, %-d %B"), 22.0, Face::Text(560), top), (text(&app.cfg.clock), (h * 0.105).clamp(72.0, 150.0), Face::Text(420), top + 22.0 + (h * 0.06).clamp(42.0, 88.0))]
+    [(text("%A, %-d %B"), 22.0, Face::Text(560), top), (text(&app.prefs.borrow().clock), (h * 0.105).clamp(72.0, 150.0), Face::Text(420), top + 22.0 + (h * 0.06).clamp(42.0, 88.0))]
 }
 
 /// Draws them, white; with a soft shadow unless `flat`. In the desktop clock's font, when it has
