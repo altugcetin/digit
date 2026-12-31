@@ -404,9 +404,7 @@ fn described_zone(part: &Part) -> Option<glib::TimeZone> {
     zone_named(&text)
 }
 
-/// None if `text` isn't a calendar at all, such as a login page sent in its place.
-pub fn parse(text: &str) -> Option<Vec<Series>> {
-    if !text.get(..text.floor_char_boundary(4096))?.to_ascii_uppercase().contains("BEGIN:VCALENDAR") { return None; }
+pub fn parse(text: &str) -> Vec<Series> {
     let parts = outline(text);
     let local = glib::TimeZone::local();
     let described: HashMap<&str, &Part> = parts.iter().filter(|p| p.name == "VTIMEZONE").filter_map(|p| Some((p.value("TZID")?, p))).collect();
@@ -448,7 +446,7 @@ pub fn parse(text: &str) -> Option<Vec<Series>> {
     for (id, series) in &mut all {
         if let Some(times) = moved.get(id.as_str()).filter(|_| !id.is_empty()) { series.skip(times); }
     }
-    Some(all.into_iter().map(|(_, s)| s).collect())
+    all.into_iter().map(|(_, s)| s).collect()
 }
 
 impl Series {
@@ -464,7 +462,7 @@ mod tests {
     use super::*;
 
     fn calendar(body: &str) -> Vec<Series> {
-        parse(&format!("BEGIN:VCALENDAR\r\n{}\r\nEND:VCALENDAR\r\n", body.trim().replace('\n', "\r\n"))).unwrap()
+        parse(&format!("BEGIN:VCALENDAR\r\n{}\r\nEND:VCALENDAR\r\n", body.trim().replace('\n', "\r\n")))
     }
 
     fn event(body: &str) -> Vec<Series> { calendar(&format!("BEGIN:VEVENT\n{body}\nEND:VEVENT")) }
@@ -577,9 +575,8 @@ mod tests {
     }
 
     #[test]
-    fn only_a_calendar_is_read_as_one() {
-        assert!(parse("<html>Sign in to the network</html>").is_none() && parse("").is_none());
-        assert!(parse("BEGIN:VCALENDAR\nEND:VCALENDAR").is_some_and(|c| c.is_empty()));
+    fn what_has_no_time_is_no_event() {
+        assert!(parse("").is_empty() && parse("BEGIN:VCALENDAR\nEND:VCALENDAR").is_empty());
         assert!(event("DTSTART:20261399T990000Z").is_empty() && event("SUMMARY:No time").is_empty());
     }
 }

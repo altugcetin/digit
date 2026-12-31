@@ -156,6 +156,7 @@ pub struct Prefs {
     pub spaces_always: i64,
     pub control_close: String,
     pub calendar_close: String,
+    pub calendars: Vec<String>,
 }
 
 impl From<&Config> for Prefs {
@@ -285,6 +286,7 @@ impl From<&Config> for Prefs {
             spaces_always: c.spaces_always.clamp(0, 10),
             control_close: c.control_close.clone(),
             calendar_close: c.calendar_close.clone(),
+            calendars: c.calendars.clone(),
         }
     }
 }

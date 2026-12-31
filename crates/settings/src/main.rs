@@ -2,6 +2,7 @@ mod accessories;
 mod apps;
 mod battery;
 mod bluetooth;
+mod calendars;
 mod cheatsheet;
 mod compositor;
 mod defaults;
@@ -39,7 +40,7 @@ use gtk::{gio, glib, prelude::*};
 use std::cell::RefCell;
 
 /// Sidebar pages: id, name, icon and the group they're listed under.
-pub(crate) const PAGES: [(&str, &str, &str, &str); 23] = [
+pub(crate) const PAGES: [(&str, &str, &str, &str); 24] = [
     ("network", "Network", "language", "Connections"),
     ("bluetooth", "Bluetooth", "bluetooth", "Connections"),
     ("appearance", "Appearance", "palette", "Personalize"),
@@ -47,6 +48,7 @@ pub(crate) const PAGES: [(&str, &str, &str, &str); 23] = [
     ("notch", "Notch and menu bar", "toolbar", "Personalize"),
     ("desktop", "Desktop", "wallpaper", "Personalize"),
     ("modes", "Modes", "tune", "Personalize"),
+    ("calendars", "Calendars", "calendar_month", "Personalize"),
     ("spotlight", "Spotlight", "search", "Personalize"),
     ("compositor", "Windows", "select_window", "Workspace"),
     ("rules", "Window rules", "rule", "Workspace"),
@@ -105,6 +107,7 @@ fn build_page(name: &str) -> gtk::Widget {
         "dock" => desktop::build(name, "Dock", ""),
         "notch" => desktop::build(name, "Notch and menu bar", "The notch, the bar beside it and the panels they open."),
         "modes" => modes::build(),
+        "calendars" => calendars::build(),
         "desktop" => desktop::build(name, "Desktop", "The wallpaper, what sits on it behind your windows, and what the screen corners open."),
         "spotlight" => desktop::build(name, "Spotlight", &match kit::keybinds::shown("launcher") {
             Some(k) => format!("{k} searches apps, files, settings and the web."),

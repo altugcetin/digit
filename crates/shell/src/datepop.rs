@@ -373,7 +373,7 @@ pub fn show(app: &Rc<App>, monitor: Option<gdk::Monitor>, right: f64, y: f64) {
         return;
     };
     crate::calendar::refresh(app);
-    let agenda = !app.cfg.calendars.is_empty();
+    let agenda = !app.prefs.borrow().calendars.is_empty();
     let window = gtk::Window::new();
     window.init_layer_shell();
     window.set_layer(Layer::Overlay);

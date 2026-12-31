@@ -706,6 +706,9 @@ impl App {
         if before.modes != next.modes {
             crate::modes::apply(self, Some(&before.modes), &next.modes);
         }
+        if before.calendars != next.calendars {
+            crate::calendar::changed(self);
+        }
         if before.apps_hidden != next.apps_hidden || before.apps_shown != next.apps_shown {
             crate::appgrid::refresh_search();
         }

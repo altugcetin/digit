@@ -2,7 +2,8 @@ mod ics;
 
 use crate::app::App;
 use gtk::{gio, glib, prelude::*};
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
+use kit::calendars::Calendar;
 use std::rc::Rc;
 use std::time::Duration;
 
@@ -25,7 +26,9 @@ pub struct Event {
 
 thread_local! {
     static CALENDARS: RefCell<Calendars> = const { RefCell::new(Calendars { sources: Vec::new(), shown: 0..0, events: Vec::new() }) };
-    static LOADED: RefCell<Option<i64>> = const { RefCell::new(None) };
+    static LOADED: Cell<Option<i64>> = const { Cell::new(None) };
+    /// Counts the downloads, so one that was overtaken stops.
+    static TURN: Cell<u64> = const { Cell::new(0) };
 }
 
 /// How far around a day that's asked for events are worked out at once.
@@ -33,7 +36,7 @@ const AROUND: i64 = 200 * 86_400;
 
 struct Calendars {
     /// Each subscription with what it last said.
-    sources: Vec<(String, Vec<ics::Series>)>,
+    sources: Vec<(Calendar, Vec<ics::Series>)>,
     /// The time `events` holds everything for.
     shown: std::ops::Range<i64>,
     events: Vec<Event>,
@@ -49,11 +52,18 @@ impl Calendars {
         self.events.iter().filter(|ev| ev.start < end && ev.end > start).cloned().collect()
     }
 
-    fn keep(&mut self, source: &str, series: Vec<ics::Series>) {
-        match self.sources.iter_mut().find(|(s, _)| s == source) {
-            Some(kept) => kept.1 = series,
-            None => self.sources.push((source.to_string(), series)),
-        }
+    fn keep(&mut self, source: &Calendar, series: Vec<ics::Series>) {
+        if let Some(kept) = self.sources.iter_mut().find(|(s, _)| s == source) { kept.1 = series; }
+        self.shown = 0..0;
+    }
+
+    /// Takes on a new list, with what's known of the calendars that stay.
+    fn follow(&mut self, list: &[Calendar]) {
+        let mut before = std::mem::take(&mut self.sources);
+        self.sources = list.iter().map(|c| {
+            let known = before.iter_mut().find(|(s, _)| s.is(c)).map(|(_, series)| std::mem::take(series));
+            (c.clone(), known.unwrap_or_default())
+        }).collect();
         self.shown = 0..0;
     }
 }
@@ -111,65 +121,70 @@ fn stale(now: i64, loaded: Option<i64>) -> bool {
     loaded.is_none_or(|loaded| now.saturating_sub(loaded) > STALE)
 }
 
+/// Downloads the calendars again if it's been a while.
 pub fn refresh(app: &Rc<App>) {
     let now = glib::monotonic_time();
-    let stale = LOADED.with(|l| stale(now, *l.borrow()));
-    if !stale || app.cfg.calendars.is_empty() {
+    if !stale(now, LOADED.get()) || app.prefs.borrow().calendars.is_empty() {
         return;
     }
-    LOADED.with(|l| *l.borrow_mut() = Some(now));
-    let sources = app.cfg.calendars.clone();
+    LOADED.set(Some(now));
+    let sources = kit::calendars::of(&app.prefs.borrow().calendars);
+    let turn = TURN.get() + 1;
+    TURN.set(turn);
+    CALENDARS.with(|c| c.borrow_mut().follow(&sources));
     let weak = Rc::downgrade(app);
     glib::spawn_future_local(async move {
         let mut missed = false;
         for source in sources {
-            let text = if source.starts_with("http://") || source.starts_with("https://") || source.starts_with("webcal://") {
-                fetch(&source.replacen("webcal://", "https://", 1)).await
-            } else {
-                let path = if let Some(rest) = source.strip_prefix("~/") { glib::home_dir().join(rest) } else { source.clone().into() };
-                gio::File::for_path(path).load_contents_future().await.ok().map(|(b, _)| String::from_utf8_lossy(&b).into_owned())
-            };
-            let read = match text {
-                Some(text) => gio::spawn_blocking(move || ics::parse(&text)).await.ok().flatten(),
-                None => None,
-            };
+            let asked = source.clone();
+            let read = gio::spawn_blocking(move || asked.fetch().map(|text| ics::parse(&text))).await;
+            // The list may have changed meanwhile, and is being read anew.
+            if TURN.get() != turn { return; }
             // One that can't be reached keeps what it said before.
-            let Some(series) = read else { missed = true; continue };
+            let Ok(Ok(series)) = read else { missed = true; continue };
             CALENDARS.with(|c| c.borrow_mut().keep(&source, series));
             let Some(app) = weak.upgrade() else { return };
             app.redraw();
         }
-        if missed { LOADED.with(|l| *l.borrow_mut() = Some(now - STALE + RETRY)); }
+        if missed { LOADED.set(Some(now - STALE + RETRY)); }
     });
 }
 
-fn curl(url: &str) -> [&str; 18] {
-    ["curl", "--disable", "--silent", "--show-error", "--fail", "--location", "--max-redirs", "10", "--proto", "=http,https", "--proto-redir", "=http,https", "--max-time", "20", "--max-filesize", "20000000", "--url", url]
+/// Follows a change to the list or its passwords; before the first look there's nothing to do.
+pub fn changed(app: &Rc<App>) {
+    if LOADED.get().is_none() { return; }
+    let sources = kit::calendars::of(&app.prefs.borrow().calendars);
+    if CALENDARS.with(|c| c.borrow().sources.iter().map(|s| &s.0).eq(&sources)) { return; }
+    CALENDARS.with(|c| c.borrow_mut().follow(&sources));
+    LOADED.set(None);
+    TURN.set(TURN.get() + 1);
+    app.redraw();
+    refresh(app);
 }
 
-async fn fetch(url: &str) -> Option<String> {
-    let argv = curl(url).map(std::ffi::OsStr::new);
-    let process = crate::child::spawn(&argv, gio::SubprocessFlags::STDOUT_PIPE | gio::SubprocessFlags::STDERR_SILENCE).ok()?;
-    let timeout = glib::timeout_future(Duration::from_secs(25));
-    let read = process.communicate_utf8_future(None);
-    futures_util::pin_mut!(timeout, read);
-    match futures_util::future::select(read, timeout).await {
-        futures_util::future::Either::Left((Ok((out, _)), _)) => out.map(|s| s.to_string()),
-        _ => None,
-    }
+/// Notices a password that changes: config.toml doesn't.
+pub fn watch(app: &Rc<App>) {
+    let file = kit::calendars::path();
+    let Some(dir) = file.parent() else { return };
+    let _ = std::fs::create_dir_all(dir);
+    let Ok(monitor) = gio::File::for_path(dir).monitor_directory(gio::FileMonitorFlags::WATCH_MOVES, gio::Cancellable::NONE) else { return };
+    let weak = Rc::downgrade(app);
+    let pending = Rc::new(std::cell::Cell::new(false));
+    monitor.connect_changed(move |_, one, other, _| {
+        let ours = |f: &gio::File| f.path().is_some_and(|p| p == file);
+        if !ours(one) && !other.is_some_and(ours) || pending.replace(true) { return; }
+        let (weak, pending) = (weak.clone(), pending.clone());
+        glib::timeout_add_local_once(Duration::from_millis(200), move || {
+            pending.set(false);
+            if let Some(app) = weak.upgrade() { changed(&app); }
+        });
+    });
+    app.kept.borrow_mut().push(monitor.upcast());
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn calendars_download_over_http_only_with_limits() {
-        let argv = curl("-o/home/a/.bashrc");
-        assert_eq!(&argv[argv.len() - 2..], ["--url", "-o/home/a/.bashrc"]);
-        assert!(argv.windows(2).any(|w| w == ["--proto", "=http,https"]) && argv.windows(2).any(|w| w == ["--proto-redir", "=http,https"]));
-        assert!(argv.contains(&"--disable") && argv.contains(&"--max-filesize"));
-    }
 
     #[test]
     fn refreshes_unloaded_and_expired_calendar() {
@@ -182,16 +197,23 @@ mod tests {
 
     #[test]
     fn a_calendar_keeps_its_events_until_it_says_otherwise() {
-        let read = |title: &str| ics::parse(&format!("BEGIN:VCALENDAR\nBEGIN:VEVENT\nDTSTART:20260105T090000Z\nRRULE:FREQ=YEARLY\nSUMMARY:{title}\nEND:VEVENT\nEND:VCALENDAR")).unwrap();
+        let read = |title: &str| ics::parse(&format!("BEGIN:VCALENDAR\nBEGIN:VEVENT\nDTSTART:20260105T090000Z\nRRULE:FREQ=YEARLY\nSUMMARY:{title}\nEND:VEVENT\nEND:VCALENDAR"));
         let mut all = Calendars { sources: Vec::new(), shown: 0..0, events: Vec::new() };
         // 5 January of 2027 and of 2036, at 9 in the morning.
         let titles = |all: &mut Calendars, at: i64| all.between(at, at + 60).into_iter().map(|e| e.title).collect::<Vec<_>>().join(" ");
         let (soon, later) = (1_799_139_600, 2_083_136_400);
         assert_eq!(titles(&mut all, soon), "");
-        all.keep("a", read("A"));
-        all.keep("b", read("B"));
+        let [a, b] = ["https://a/", "https://b/"].map(Calendar::new);
+        all.follow(&[a.clone(), b.clone()]);
+        all.keep(&a, read("A"));
+        all.keep(&b, read("B"));
         assert_eq!((titles(&mut all, soon), titles(&mut all, later), titles(&mut all, soon)), ("A B".into(), "A B".into(), "A B".into()));
-        all.keep("a", read("C"));
+        all.keep(&a, read("C"));
         assert_eq!(titles(&mut all, soon), "C B");
+        let a = Calendar { password: "new".into(), ..a };
+        all.follow(&[b.clone(), a]);
+        assert_eq!(titles(&mut all, soon), "B C", "a new password keeps what's known");
+        all.follow(&[b]);
+        assert_eq!(titles(&mut all, soon), "B");
     }
 }

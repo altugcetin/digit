@@ -129,11 +129,21 @@ when. Whoever is asked also sees your IP address, as with any web request.
 |---|---|---|---|
 | Title and artist of the song that plays | `lrc.red` | The Lyrics widget is on (it's off by default) and has no answer kept, nor the Sonora player, when it plays, a time for each word | **Look up online** in the widget's options, or the widget itself |
 | Your city's name, then its coordinates | `open-meteo.com` | A city is set for the weather | Leaving the city empty |
-| A request for the calendar | The addresses you subscribed to | Calendars are added | Removing them |
+| A request for the calendar, with the user name and password if you gave them | The addresses you subscribed to | Calendars are added, when you open the notch or the calendar, at most every 15 minutes (sooner after a failure) | Removing them in **Settings > Calendars** |
 | A request for the cover | The address the player gives for it | A player shows art from the web | Hiding that player |
 | A request for the picture | The address it was dragged from | You drop a picture from a browser on the tray | |
 | Searches and requests for apps and updates | Your distribution's repositories, Flathub, the AUR, and GitHub or the address in an AppImage for its updates | You use Store or look for updates in Settings | |
 | This computer's name, and the files you chose | Devices on your network, over LocalSend or KDE Connect | You open the share panel, and send | |
+
+A calendar's password is kept in `~/.local/share/digit/calendars.toml`, which only your user
+can read. It isn't encrypted: other programs you run can read it, and so can anyone who can
+read the disk, unless that is encrypted. Give Digit a user that can only read the calendar, or
+an app password, where the server has them. `config.toml` has the address and the user name.
+Some addresses are a secret by themselves, such as Google's private ones, so be careful with
+who gets that file too. `curl` is told the address and password over a pipe, not in its
+arguments, and doesn't take the password to another server when it's sent on, or from `https`
+to `http`. An `http` address sends the password readable to anyone on the way; Settings says
+so when you type one.
 
 Lyrics are asked for by name, so only what is a song by one of these is asked for, in any player:
 

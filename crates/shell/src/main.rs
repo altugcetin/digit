@@ -684,6 +684,7 @@ fn watch_config(app: &Rc<App>, refresh_devices: async_channel::Sender<()>) {
         });
     });
     app.kept.borrow_mut().push(monitor.upcast());
+    calendar::watch(app);
 }
 
 fn run_lock() {

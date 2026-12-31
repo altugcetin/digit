@@ -114,7 +114,7 @@ enum Act {
     Spawn(Vec<String>),
 }
 
-const PAGES: [(&str, &str, &str, &str, &str); 22] = [
+const PAGES: [(&str, &str, &str, &str, &str); 23] = [
     ("network", "Network and Wi-Fi", "Settings", "language", "wifi wi-fi wireless wlan network internet hotspot password ssid ethernet wired lan dns ip router vpn wireguard"),
     ("bluetooth", "Bluetooth", "Settings", "bluetooth", "bluetooth pair pairing headphones headset mouse keyboard controller adapter blueman"),
     ("displays", "Displays", "Settings", "monitor", "display displays monitor monitors screen resolution refresh rate hz scale rotation arrange"),
@@ -129,6 +129,7 @@ const PAGES: [(&str, &str, &str, &str, &str); 22] = [
     ("notch", "Notch and menu bar", "Settings", "toolbar", "notch island bar menubar menu tray call panels"),
     ("desktop", "Desktop", "Settings", "wallpaper", "desktop clock widget weather city screen corners hot corner music glow"),
     ("modes", "Modes", "Settings", "tune", "modes focus profiles work gaming sleep automation schedule"),
+    ("calendars", "Calendars", "Settings", "calendar_month", "calendar calendars events agenda subscribe ics ical webcal caldav google outlook nextcloud"),
     ("spotlight", "Spotlight", "Settings", "search", "spotlight search launcher caret clipboard history minecraft prism"),
     ("compositor", "Windows", "Settings", "select_window", "windows compositor hyprland niri setup gaps layout tiling floating placement mouse touchpad animations"),
     ("keyboard", "Keyboard shortcuts", "Settings", "keyboard", "keyboard shortcuts keybinds hotkeys keys"),

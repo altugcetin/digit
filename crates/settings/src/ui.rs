@@ -452,10 +452,10 @@ pub fn choose_picture(parent: Option<gtk::Window>, initial: &std::path::Path, ti
         match result {
             Ok(file) => match file.path() {
                 Some(path) => done(path),
-                None => fail("Choose a picture on this computer"),
+                None => fail("Choose a file on this computer"),
             },
             Err(e) if e.matches(gtk::DialogError::Cancelled) || e.matches(gtk::DialogError::Dismissed) => {},
-            Err(e) => fail(&format!("Could not open the picture chooser: {e}")),
+            Err(e) => fail(&format!("Could not open the file chooser: {e}")),
         }
     });
 }
