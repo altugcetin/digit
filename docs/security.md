@@ -62,7 +62,7 @@ in those sessions too. Reconnect the receiver after disabling.
   through a pipe. Both wipe their password buffers. The helper disables core
   dumps and has a 30-second deadline. Digit looks for the `digit`, `swaylock`
   and `login` PAM service files in that order. No external locker is launched.
-- With **Unlock keyring** on, which is the default, the same helper then hands a
+- With **Unlock GNOME Keyring** on, which is the default, the same helper then hands a
   password that was right to your own `gnome-keyring-daemon`, over its control
   socket and as GNOME's PAM module does, so the login keyring opens too. The
   socket and the process behind it must be yours. The password is in no argument,
@@ -70,15 +70,39 @@ in those sessions too. Reconnect the receiver after disabling.
   refuses it or doesn't answer in 2 seconds stays closed, and the screen unlocks
   all the same.
 - **Lock at login**, off by default, locks as the shell first starts in a session,
-  before it draws anything. It doesn't replace a login manager: the session is
-  already running behind the lock, with anything your compositor starts itself.
-  If the lock isn't confirmed within 5 seconds, Digit says so and the desktop opens
-  unlocked.
+  before it draws anything. It is weaker than a login screen: see
+  [Lock at login](#lock-at-login).
 - With lock on sleep enabled, Digit cancels its own suspend request if the
   compositor hasn't confirmed the lock. For sleep requested elsewhere, the
   shell uses a [logind delay inhibitor](https://systemd.io/INHIBITOR_LOCKS/).
   The system can still suspend when the delay expires. The shell retries on
   resume if confirmation was missing.
+
+### Lock at login
+
+**This doesn't replace a display manager that asks for your password.** With automatic
+login the session is already open, and Digit locks it from the inside. That keeps a
+passer-by out. To protect the computer from someone with time alone with it, turn automatic
+login off, and encrypt the disk.
+
+- **There is a gap before the lock.** The compositor runs first, with its shortcuts and
+  whatever it starts itself, until it confirms the lock. That is usually under a second, but up
+  to about 15 while a lock fails and is tried again. Someone at the keyboard, or a USB device
+  that types, can use it to open a program.
+- **The shell has to start.** If Digit can't start, or crashes three times within a minute,
+  nothing locks the session. The same goes for a compositor that starts without Digit.
+- **The setting has to be readable.** If neither `config.toml` nor its last valid copy can be
+  read, Digit uses its defaults, where this is off.
+- **If the lock isn't confirmed** after three tries, Digit asks logind how the session was
+  opened. After a login known to ask who you are (SDDM, GDM or LightDM without automatic login)
+  the desktop opens and says that the lock failed. Any other session ends, including greetd's,
+  which doesn't tell the two apart. Only if neither the compositor nor logind can end it does
+  the desktop open unlocked, and it says so.
+- **A crash doesn't skip it.** The session counts as locked only once the compositor confirmed
+  it. A shell that crashes before that locks when it starts again.
+- **Unlock GNOME Keyring** checks that your user runs the daemon, not which program it is. A
+  malicious program already running as you could take its place and receive the password. Locking
+  the screen later doesn't lock the keyring again.
 
 ### If the lock screen fails
 

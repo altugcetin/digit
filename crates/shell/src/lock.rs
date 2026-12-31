@@ -12,7 +12,9 @@ use std::rc::Rc;
 use std::time::Duration;
 use kit::secret::wipe;
 
+mod login;
 mod process;
+pub use login::at_login;
 pub use process::{run, status, watch};
 
 mod ffi {
@@ -346,9 +348,14 @@ fn style(app: &App) {
     gtk::style_context_add_provider_for_display(&display, &css, gtk::STYLE_PROVIDER_PRIORITY_APPLICATION + 2);
 }
 
+/// This session, as logind knows it.
+async fn logind() -> Option<zbus::Proxy<'static>> {
+    let conn = crate::bus::system().await.ok()?;
+    zbus::Proxy::new_owned(conn, "org.freedesktop.login1", "/org/freedesktop/login1/session/auto", "org.freedesktop.login1.Session").await.ok()
+}
+
 async fn locked_hint(on: bool) {
-    let Ok(conn) = crate::bus::system().await else { return };
-    let Ok(s) = zbus::Proxy::new_owned(conn, "org.freedesktop.login1", "/org/freedesktop/login1/session/auto", "org.freedesktop.login1.Session").await else { return };
+    let Some(s) = logind().await else { return };
     let _ = s.call_method("SetLockedHint", &(on,)).await;
 }
 
@@ -372,14 +379,6 @@ pub async fn ensure(app: &Rc<App>, timeout: Duration) -> bool {
         glib::timeout_future(Duration::from_millis(20)).await;
     }
     confirmed()
-}
-
-/// The first start of the shell in a session: locks at once when chosen, before anything is
-/// drawn, and waits for the compositor to confirm it. `None` when there was nothing to lock.
-pub fn at_login(app: &Rc<App>) -> Option<bool> {
-    let first = process::first_start();
-    if !first || !app.prefs.borrow().lock_at_login { return None; }
-    Some(glib::MainContext::default().block_on(ensure(app, Duration::from_secs(5))))
 }
 
 fn cancel_preview() {

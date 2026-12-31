@@ -85,10 +85,17 @@ system looks in that folder's `share`.
 
 A login manager that logs you in by itself opens the desktop without a password, and leaves
 the keyring your apps keep theirs in locked. **Settings → Lock and power → Lock at login**
-makes Digit's lock screen ask for it instead, once per session, and **Unlock keyring** opens
-GNOME Keyring with the same password. It must be the keyring's own password too, as it is
-unless you changed one of them alone. KWallet isn't opened. See the
-[security model](security.md#lock-screen).
+makes Digit's lock screen ask for it instead, once per session, and **Unlock GNOME Keyring**
+opens that keyring with the same password. It must be the keyring's own password too, as it is
+unless you changed one of them alone. KWallet isn't opened.
+
+**Lock at login** is off by default, and it doesn't replace a login manager that asks for your
+password: the session is already open when the lock comes. It locks after every login, also one
+that asked for your password. If the lock can't come after an automatic login, the session ends.
+Where every session logs in by itself again, or with greetd, a lock that keeps failing keeps
+ending it: log in on a console and set `lock_at_login = false` in
+`~/.config/digit/config.toml`. See the
+[security model](security.md#lock-at-login).
 
 ### Optional packages
 

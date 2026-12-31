@@ -55,23 +55,13 @@ thread_local! {
 }
 
 /// The Wayland display's inode, which tells one session from the next.
-fn display() -> u64 {
+pub(super) fn display() -> Option<u64> {
     let display = std::env::var_os("WAYLAND_DISPLAY").unwrap_or_else(|| "wayland-0".into());
-    std::fs::metadata(glib::user_runtime_dir().join(display)).map_or(0, |m| m.ino())
+    std::fs::metadata(glib::user_runtime_dir().join(display)).ok().map(|m| m.ino())
 }
 
 fn path() -> PathBuf {
-    glib::user_runtime_dir().join(format!("digit-lock-{}.sock", display()))
-}
-
-/// Whether the shell starts for the first time on this display. Later starts, after a crash or
-/// an update, never count.
-pub(super) fn first_start() -> bool {
-    first(&glib::user_runtime_dir().join(format!("digit-login-{}", display())))
-}
-
-fn first(mark: &Path) -> bool {
-    OpenOptions::new().create_new(true).write(true).mode(0o600).custom_flags(libc::O_NOFOLLOW).open(mark).is_ok()
+    glib::user_runtime_dir().join(format!("digit-lock-{}.sock", display().unwrap_or(0)))
 }
 
 struct Server {
@@ -397,17 +387,6 @@ mod tests {
         assert!(!path.exists());
         assert!(Server::bind(&path).unwrap().is_some());
         drop(inherited);
-        std::fs::remove_dir_all(dir).unwrap();
-    }
-
-    #[test]
-    fn only_the_first_start_on_a_display_counts() {
-        let dir = std::env::temp_dir().join(format!("digit-login-{}", glib::uuid_string_random()));
-        std::fs::create_dir(&dir).unwrap();
-        assert!(first(&dir.join("digit-login-7")));
-        assert!(!first(&dir.join("digit-login-7")));
-        // Another session has a display of its own.
-        assert!(first(&dir.join("digit-login-8")));
         std::fs::remove_dir_all(dir).unwrap();
     }
 
