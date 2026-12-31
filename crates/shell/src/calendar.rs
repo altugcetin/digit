@@ -1,3 +1,5 @@
+mod ics;
+
 use crate::app::App;
 use gtk::{gio, glib, prelude::*};
 use std::cell::RefCell;
@@ -22,8 +24,38 @@ pub struct Event {
 }
 
 thread_local! {
-    static EVENTS: RefCell<Vec<Event>> = const { RefCell::new(Vec::new()) };
+    static CALENDARS: RefCell<Calendars> = const { RefCell::new(Calendars { sources: Vec::new(), shown: 0..0, events: Vec::new() }) };
     static LOADED: RefCell<Option<i64>> = const { RefCell::new(None) };
+}
+
+/// How far around a day that's asked for events are worked out at once.
+const AROUND: i64 = 200 * 86_400;
+
+struct Calendars {
+    /// Each subscription with what it last said.
+    sources: Vec<(String, Vec<ics::Series>)>,
+    /// The time `events` holds everything for.
+    shown: std::ops::Range<i64>,
+    events: Vec<Event>,
+}
+
+impl Calendars {
+    /// Events between two times; a day far off is worked out when it's looked at.
+    fn between(&mut self, start: i64, end: i64) -> Vec<Event> {
+        if start < self.shown.start || end > self.shown.end {
+            self.shown = start - AROUND..end + AROUND;
+            self.events = ics::between(self.sources.iter().flat_map(|(_, s)| s), &self.shown);
+        }
+        self.events.iter().filter(|ev| ev.start < end && ev.end > start).cloned().collect()
+    }
+
+    fn keep(&mut self, source: &str, series: Vec<ics::Series>) {
+        match self.sources.iter_mut().find(|(s, _)| s == source) {
+            Some(kept) => kept.1 = series,
+            None => self.sources.push((source.to_string(), series)),
+        }
+        self.shown = 0..0;
+    }
 }
 
 pub fn month(day: &Day) -> String {
@@ -61,7 +93,7 @@ pub fn on(day: &Day) -> Vec<Event> {
 
 pub fn at(start: i64) -> Vec<Event> {
     let end = glib::DateTime::from_unix_local(start).ok().and_then(|d| d.add_days(1).ok()).map_or(start + 86_400, |d| d.to_unix());
-    let mut list: Vec<Event> = EVENTS.with(|e| e.borrow().iter().filter(|ev| ev.start < end && ev.end > start).cloned().collect());
+    let mut list: Vec<Event> = CALENDARS.with(|c| c.borrow_mut().between(start, end));
     list.sort_by_key(|e| (!e.all_day, e.start));
     list
 }
@@ -71,8 +103,12 @@ pub fn time_room() -> f64 {
     if kit::clock::twelve() { 64.0 } else { 52.0 }
 }
 
+/// How old calendars get before they're asked for again, and how soon after one was missed.
+const STALE: i64 = 15 * 60 * 1_000_000;
+const RETRY: i64 = 60 * 1_000_000;
+
 fn stale(now: i64, loaded: Option<i64>) -> bool {
-    loaded.is_none_or(|loaded| now.saturating_sub(loaded) > 15 * 60 * 1_000_000)
+    loaded.is_none_or(|loaded| now.saturating_sub(loaded) > STALE)
 }
 
 pub fn refresh(app: &Rc<App>) {
@@ -85,7 +121,7 @@ pub fn refresh(app: &Rc<App>) {
     let sources = app.cfg.calendars.clone();
     let weak = Rc::downgrade(app);
     glib::spawn_future_local(async move {
-        let mut all = Vec::new();
+        let mut missed = false;
         for source in sources {
             let text = if source.starts_with("http://") || source.starts_with("https://") || source.starts_with("webcal://") {
                 fetch(&source.replacen("webcal://", "https://", 1)).await
@@ -93,14 +129,17 @@ pub fn refresh(app: &Rc<App>) {
                 let path = if let Some(rest) = source.strip_prefix("~/") { glib::home_dir().join(rest) } else { source.clone().into() };
                 gio::File::for_path(path).load_contents_future().await.ok().map(|(b, _)| String::from_utf8_lossy(&b).into_owned())
             };
-            if let Some(text) = text {
-                all.extend(gio::spawn_blocking(move || parse(&text)).await.unwrap_or_default());
-            }
-        }
-        EVENTS.with(|e| *e.borrow_mut() = all);
-        if let Some(app) = weak.upgrade() {
+            let read = match text {
+                Some(text) => gio::spawn_blocking(move || ics::parse(&text)).await.ok().flatten(),
+                None => None,
+            };
+            // One that can't be reached keeps what it said before.
+            let Some(series) = read else { missed = true; continue };
+            CALENDARS.with(|c| c.borrow_mut().keep(&source, series));
+            let Some(app) = weak.upgrade() else { return };
             app.redraw();
         }
+        if missed { LOADED.with(|l| *l.borrow_mut() = Some(now - STALE + RETRY)); }
     });
 }
 
@@ -120,59 +159,9 @@ async fn fetch(url: &str) -> Option<String> {
     }
 }
 
-fn stamp(value: &str, utc: bool, zone: &glib::TimeZone) -> Option<(i64, bool)> {
-    let digits: String = value.chars().filter(|c| c.is_ascii_digit()).collect();
-    let num = |a: usize, b: usize| digits.get(a..b)?.parse::<i32>().ok();
-    let (y, m, d) = (num(0, 4)?, num(4, 6)?, num(6, 8)?);
-    if digits.len() < 14 {
-        return Some((glib::DateTime::new(zone, y, m, d, 0, 0, 0.0).ok()?.to_unix(), true));
-    }
-    let (h, mi, s) = (num(8, 10)?, num(10, 12)?, num(12, 14)?);
-    let tz = if utc { glib::TimeZone::utc() } else { zone.clone() };
-    Some((glib::DateTime::new(&tz, y, m, d, h, mi, s as f64).ok()?.to_unix(), false))
-}
-
-fn parse(text: &str) -> Vec<Event> {
-    let mut lines: Vec<String> = Vec::new();
-    for raw in text.lines() {
-        if let (Some(rest), Some(last)) = (raw.strip_prefix([' ', '\t']), lines.last_mut()) {
-            last.push_str(rest.trim_end_matches('\r'));
-        } else {
-            lines.push(raw.trim_end_matches('\r').to_string());
-        }
-    }
-    let zone = glib::TimeZone::local();
-    let mut out = Vec::new();
-    let mut current: Option<(Option<(i64, bool)>, Option<(i64, bool)>, String)> = None;
-    for line in lines {
-        if line == "BEGIN:VEVENT" {
-            current = Some((None, None, String::new()));
-            continue;
-        }
-        if line == "END:VEVENT" {
-            if let Some((Some((start, all_day)), end, title)) = current.take() {
-                let end = end.map_or(if all_day { start + 86_400 } else { start + 3600 }, |e| e.0).max(start + 1);
-                out.push(Event { start, end, all_day, title: title.replace("\\,", ",").replace("\\;", ";").replace("\\n", " ") });
-            }
-            continue;
-        }
-        let Some(event) = current.as_mut() else { continue };
-        let Some((key, value)) = line.split_once(':') else { continue };
-        let name = key.split(';').next().unwrap_or(key);
-        let utc = value.ends_with('Z');
-        match name {
-            "DTSTART" => event.0 = stamp(value, utc, &zone),
-            "DTEND" => event.1 = stamp(value, utc, &zone),
-            "SUMMARY" => event.2 = value.to_string(),
-            _ => {}
-        }
-    }
-    out
-}
-
 #[cfg(test)]
 mod tests {
-    use super::{curl, parse, stale};
+    use super::*;
 
     #[test]
     fn calendars_download_over_http_only_with_limits() {
@@ -192,13 +181,17 @@ mod tests {
     }
 
     #[test]
-    fn reads_timed_and_all_day_events() {
-        let ics = "BEGIN:VCALENDAR\r\nBEGIN:VEVENT\r\nDTSTART:20261027T090000Z\r\nDTEND:20261027T100000Z\r\nSUMMARY:Stand\r\n up\\, daily\r\nEND:VEVENT\r\nBEGIN:VEVENT\r\nDTSTART;VALUE=DATE:20261028\r\nSUMMARY:Holiday\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n";
-        let events = parse(ics);
-        assert_eq!(events.len(), 2);
-        assert_eq!(events[0].title, "Standup, daily");
-        assert_eq!(events[0].end - events[0].start, 3600);
-        assert!(events[1].all_day);
-        assert_eq!(events[1].end - events[1].start, 86_400);
+    fn a_calendar_keeps_its_events_until_it_says_otherwise() {
+        let read = |title: &str| ics::parse(&format!("BEGIN:VCALENDAR\nBEGIN:VEVENT\nDTSTART:20260105T090000Z\nRRULE:FREQ=YEARLY\nSUMMARY:{title}\nEND:VEVENT\nEND:VCALENDAR")).unwrap();
+        let mut all = Calendars { sources: Vec::new(), shown: 0..0, events: Vec::new() };
+        // 5 January of 2027 and of 2036, at 9 in the morning.
+        let titles = |all: &mut Calendars, at: i64| all.between(at, at + 60).into_iter().map(|e| e.title).collect::<Vec<_>>().join(" ");
+        let (soon, later) = (1_799_139_600, 2_083_136_400);
+        assert_eq!(titles(&mut all, soon), "");
+        all.keep("a", read("A"));
+        all.keep("b", read("B"));
+        assert_eq!((titles(&mut all, soon), titles(&mut all, later), titles(&mut all, soon)), ("A B".into(), "A B".into(), "A B".into()));
+        all.keep("a", read("C"));
+        assert_eq!(titles(&mut all, soon), "C B");
     }
 }
