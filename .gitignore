@@ -1,1 +1,5 @@
 /target
+
+# Local-only: personal production / agent files — tracked by upstream, never by us.
+# Kept on disk in our clone, ignored by git, never pushed (see AGENTS.md rule 7).
+AGENTS.md
