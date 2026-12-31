@@ -114,7 +114,8 @@ pub fn collect() -> Report {
     services(&mut checks, gio::BusType::System, &[
         ("NetworkManager", "org.freedesktop.NetworkManager"), ("Bluetooth", "org.bluez"),
         ("PackageKit", "org.freedesktop.PackageKit"), ("Polkit", "org.freedesktop.PolicyKit1"),
-        ("UPower", "org.freedesktop.UPower"),
+        ("UPower", "org.freedesktop.UPower"), ("fwupd", "org.freedesktop.fwupd"),
+        ("Power profiles", "org.freedesktop.UPower.PowerProfiles"),
     ]);
     let tools = |names: &[&'static str]| -> Checks {
         names.iter().map(|&name| (name, if glib::find_program_in_path(name).is_some() { "found" } else { "missing" })).collect()
@@ -141,8 +142,8 @@ pub fn collect() -> Report {
         last_shell_crash: ShellCrash::load(),
         configuration: crate::prefs::diagnostics().into_iter().collect(),
         services: checks,
-        tools: tools(&["digitctl", "digit-settings", "digit-files", "digit-snap", "digit-store", "slurp", "wtype", "playerctl"]),
-        optional: tools(&["openrgb", "flatpak", "kdeconnect-cli"]),
+        tools: tools(&["digitctl", "digit-settings", "digit-files", "digit-snap", "digit-store", "curl", "slurp", "wtype", "playerctl"]),
+        optional: tools(&["7z", "adb", "bwrap", "cava", "flatpak", "gpu-screen-recorder", "kdeconnect-cli", "openrgb", "pw-dump", "scrcpy", "tesseract", "unsquashfs", "unzip", "wl-copy", "xwayland-satellite", "zip"]),
     }
 }
 
