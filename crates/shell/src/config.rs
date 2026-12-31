@@ -68,6 +68,7 @@ pub struct Prefs {
     pub night_to: String,
     pub weather_city: String,
     pub weather_unit: String,
+    pub clock: String,
     pub desktop_widget: String,
     pub desktop_icons: bool,
     pub desktop_folder_preview: bool,
@@ -213,6 +214,7 @@ impl From<&Config> for Prefs {
             night_to: c.night_to.clone(),
             weather_city: c.weather_city.clone(),
             weather_unit: c.weather_unit.clone(),
+            clock: c.clock.clone(),
             desktop_widget: c.desktop_widget.clone(),
             desktop_icons: c.desktop_icons,
             desktop_folder_preview: c.desktop_folder_preview,
@@ -309,7 +311,7 @@ impl Prefs {
         kit::deskwidget::font_from(&self.desktop_fonts, widget)
     }
 
-    /// How light `widget`'s card is drawn (see `kit::deskwidget::CARDS`).
+    /// How light `widget`'s card is drawn (see `kit::deskwidget`).
     pub fn tone_of(&self, widget: &str) -> kit::deskwidget::Tone {
         kit::deskwidget::tone_from(&self.desktop_cards, widget)
     }

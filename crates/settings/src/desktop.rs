@@ -1787,6 +1787,7 @@ fn desktop(body: &gtk::Box, t: &toml::Table) {
     let desk = section(body, "Desktop");
     field(&desk, "location_on", "Weather city", "Sent to open-meteo.com. Empty turns weather off", "weather_city", &prefs::get_str(t, "weather_city", ""), "Istanbul", |_| true);
     choice(&desk, "device_thermostat", "Units", "", "weather_unit", &[("celsius", "°C"), ("fahrenheit", "°F")], &prefs::get_str(t, "weather_unit", "celsius"));
+    choice(&desk, "clock", "Clock format", "Choose 12-hour or 24-hour time", "clock", &[("%H:%M", "24-hour"), ("%I:%M %p", "12-hour")], &prefs::get_str(t, "clock", "%H:%M"));
     let icons = toggle(&desk, "folder", "Desktop icons", "", "desktop_icons", prefs::get_bool(t, "desktop_icons", true));
     let (key, default) = kit::prefs::DESKTOP_FOLDER_PREVIEW;
     let previews = toggle(&desk, "folder_open", "Folder previews", "While the pointer rests on one", key, prefs::get_bool(t, key, default));

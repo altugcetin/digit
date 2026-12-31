@@ -448,7 +448,7 @@ impl App {
         crate::modes::changed();
         let now = glib::DateTime::now_local().ok();
         let fmt = |f: &str| now.as_ref().and_then(|d| d.format(f).ok()).map(|s| s.to_string()).unwrap_or_default();
-        let clock = fmt(&self.cfg.clock);
+        let clock = fmt(&self.prefs.borrow().clock);
         let date = fmt(&self.cfg.date);
         let changed = *self.clock.borrow() != clock || *self.date.borrow() != date;
         *self.clock.borrow_mut() = clock;
@@ -688,6 +688,9 @@ impl App {
         kit::app::trim_later(2500);
         crate::screens::set_chosen(&next.primary_monitor);
         let before = self.prefs.replace(next.clone());
+	if before.clock != next.clock {
+    	self.tick_clock();
+	}
         if before.ui_accent != next.ui_accent {
             self.wallpapers.set_accent(&next.ui_accent);
             if let Some(picker) = self.picker.borrow().as_ref() { picker.accent_changed(); }
