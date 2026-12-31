@@ -339,9 +339,15 @@ fn run(supervised: bool) {
     log_to_file();
     gtk::init().expect("digit: no display");
     let css = gtk::CssProvider::new();
-    css.load_from_string("window.digit { background: transparent; } window.digit-wallpaper { background: black; } window.digit:drop(active), window.digit *:drop(active), window.digit *:drop(active):focus { box-shadow: none; outline: none; border-color: transparent; }");
+    css.load_from_string("window.digit:drop(active), window.digit *:drop(active), window.digit *:drop(active):focus { box-shadow: none; outline: none; border-color: transparent; }");
     let display = gdk::Display::default().expect("digit: no display");
     gtk::style_context_add_provider_for_display(&display, &css, gtk::STYLE_PROVIDER_PRIORITY_APPLICATION);
+    // A user stylesheet (gtk-4.0/gtk.css, loaded at USER priority) can set a background
+    // on every window (.background) and paint over the shell's layer surfaces. Keep the
+    // transparent window backgrounds one step above user styles so they always win.
+    let backgrounds = gtk::CssProvider::new();
+    backgrounds.load_from_string("window.digit, window.digit.background { background: transparent; } window.digit-wallpaper, window.digit-wallpaper.background { background: black; }");
+    gtk::style_context_add_provider_for_display(&display, &backgrounds, gtk::STYLE_PROVIDER_PRIORITY_USER + 1);
     deskicons::style(&display);
     icons::install(&display);
     kit::style::live_glyphs(&display, draw::glyphs_changed);
