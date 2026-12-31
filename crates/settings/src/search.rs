@@ -52,6 +52,7 @@ fn row_words(title: &str) -> &'static str {
         "Smooth scrolling" => "mouse wheel glide",
         "Smooth caret" => "cursor spotlight typing blink",
         "Widget animations" => "clock digits roll rings",
+        "Clock format" => "time 12 24 hour am pm",
         "Unlock animation" => "lock screen wallpaper clock",
         "Reduce motion" => "animations off",
         "Compositor animations" => "opening closing switching",

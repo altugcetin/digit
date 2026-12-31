@@ -154,7 +154,7 @@ pub fn spot(app: &App, p: &Paint, output: &str, screen: (i32, i32)) -> Option<Sp
         origin,
         k,
         center,
-        time: line(&text(&app.cfg.clock), 96.0, Face::Text(330), PAD + if date_on { DATE_H } else { 0.0 } + 48.0),
+        time: line(&text(&app.prefs.borrow().clock), 96.0, Face::Text(330), PAD + if date_on { DATE_H } else { 0.0 } + 48.0),
         date: date_on.then(|| line(&text("%A, %-d %B"), 21.0, Face::Text(560), PAD + 22.0)),
         ink: look.ink,
         shade: look.shade,
@@ -441,7 +441,7 @@ fn draw_desk(s: &gtk::Snapshot, p: &Paint, app: &App, output: &str, center: bool
     let look = crate::deskcards::look(app, output, true, app.prefs.borrow().desktop_clock_bg, "clock");
     let ink = look.ink;
     let dt = glib::DateTime::now_local().ok();
-    let time = dt.as_ref().and_then(|d| d.format(&cfg.clock).ok()).map(|s| s.to_string()).unwrap_or_default();
+    let time = dt.as_ref().and_then(|d| d.format(&app.prefs.borrow().clock).ok()).map(|s| s.to_string()).unwrap_or_default();
     let date = dt.as_ref().and_then(|d| d.format("%A, %-d %B").ok()).map(|s| s.to_string()).unwrap_or_default();
     let wx = app.weather.borrow().clone().filter(|_| weather_on);
     let line = wx.as_ref().map(|wx| format!("{}°  {}  ·  H {}°  L {}°", wx.temp.round(), crate::weather::describe(wx.code), wx.hi.round(), wx.lo.round()));
