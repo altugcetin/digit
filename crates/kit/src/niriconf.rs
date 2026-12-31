@@ -207,14 +207,12 @@ fn compositor_with(t: &toml::Table, motion: bool, reduced: bool) -> String {
     let niri_text = |key: &str, def: &str| t.get(&format!("niri_{key}")).and_then(|v| v.as_str().map(str::to_string)).or_else(|| Some(def.to_string()));
     let niri_flag = |key: &str, def: bool| t.get(&format!("niri_{key}")).and_then(|v| v.as_bool()).or(Some(def));
     let mut out = String::new();
-    let mut xkb = Vec::new();
-    if let Some(v) = text("kb_layout", "us") {
-        xkb.push(format!("layout {}", kdl_str(&v)));
+    let (layouts, variants) = crate::xkb::joined(&crate::xkb::chosen(t));
+    let mut xkb = vec![format!("layout {}", kdl_str(&layouts))];
+    if !variants.is_empty() {
+        xkb.push(format!("variant {}", kdl_str(&variants)));
     }
-    if let Some(v) = text("kb_variant", "").filter(|v| !v.is_empty()) {
-        xkb.push(format!("variant {}", kdl_str(&v)));
-    }
-    let (switch, caps) = (text("layout_switch", "none"), text("caps", "normal"));
+    let (switch, caps) = (crate::xkb::switch(t), text("caps", "normal"));
     if switch.is_some() || caps.is_some() {
         let mut opts = Vec::new();
         match caps.as_deref() {
@@ -223,13 +221,7 @@ fn compositor_with(t: &toml::Table, motion: bool, reduced: bool) -> String {
             Some("swapescape") => opts.push("caps:swapescape"),
             _ => {}
         }
-        match switch.as_deref() {
-            Some("alt_shift") => opts.push("grp:alt_shift_toggle"),
-            Some("ctrl_shift") => opts.push("grp:ctrl_shift_toggle"),
-            Some("win_space") => opts.push("grp:win_space_toggle"),
-            Some("caps") => opts.push("grp:caps_toggle"),
-            _ => {}
-        }
+        opts.extend(switch);
         xkb.push(format!("options {}", kdl_str(&opts.join(","))));
     }
     let mut keyboard = Vec::new();
@@ -477,6 +469,14 @@ mod tests {
     fn qt_environment_is_opt_in() {
         assert!(!base_with(&toml::Table::new(), "").contains("QT_QPA_PLATFORMTHEME"));
         assert!(base_with(&"theme_qt = true".parse().unwrap(), "").contains("QT_QPA_PLATFORMTHEME \"qt6ct\""));
+    }
+
+    #[test]
+    fn layouts_keep_their_variants_and_one_alone_has_no_switch_keys() {
+        let two = compositor_with(&"hypr_kb_layout = 'us, tr'\nhypr_kb_variant = ',f'\nhypr_layout_switch = 'caps'".parse().unwrap(), false, false);
+        assert!(two.contains("layout \"us,tr\"") && two.contains("variant \",f\"") && two.contains("grp:caps_toggle"), "{two}");
+        let one = compositor_with(&"hypr_layout_switch = 'caps'".parse().unwrap(), false, false);
+        assert!(!one.contains("grp:") && !one.contains("variant"), "{one}");
     }
 
     #[test]

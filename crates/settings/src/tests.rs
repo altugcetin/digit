@@ -56,6 +56,7 @@ fn settings_controls_and_dialogs() {
         eprintln!("Skipping GTK checks without a display: {e}");
         return;
     }
+    crate::sorter::tests::rows_are_put_in_order_by_dragging();
     // A foreign session gets one hover warning, never a page that blocks edits.
     let window = gtk::ApplicationWindow::default();
     let header_layer = gtk::Overlay::new();

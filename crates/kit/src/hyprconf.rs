@@ -389,13 +389,10 @@ fn compositor_with(t: &toml::Table, motion: bool, reduced: bool) -> String {
     let mut input = Vec::new();
     let mut touch = Vec::new();
     let mut general = Vec::new();
-    if let Some(v) = text("kb_layout", "us") {
-        input.push(format!("kb_layout = {}", lua_str(&v)));
-    }
-    if let Some(v) = text("kb_variant", "") {
-        input.push(format!("kb_variant = {}", lua_str(&v)));
-    }
-    let switch = text("layout_switch", "none");
+    let (layouts, variants) = crate::xkb::joined(&crate::xkb::chosen(t));
+    input.push(format!("kb_layout = {}", lua_str(&layouts)));
+    input.push(format!("kb_variant = {}", lua_str(&variants)));
+    let switch = crate::xkb::switch(t);
     let caps = text("caps", "normal");
     if switch.is_some() || caps.is_some() {
         let mut opts: Vec<String> = Vec::new();
@@ -403,13 +400,6 @@ fn compositor_with(t: &toml::Table, motion: bool, reduced: bool) -> String {
             Some("escape") => Some("caps:escape"),
             Some("ctrl") => Some("ctrl:nocaps"),
             Some("swapescape") => Some("caps:swapescape"),
-            _ => None,
-        };
-        let switch = match switch.as_deref() {
-            Some("alt_shift") => Some("grp:alt_shift_toggle"),
-            Some("ctrl_shift") => Some("grp:ctrl_shift_toggle"),
-            Some("win_space") => Some("grp:win_space_toggle"),
-            Some("caps") => Some("grp:caps_toggle"),
             _ => None,
         };
         opts.extend(caps.into_iter().chain(switch).map(str::to_string));
@@ -703,6 +693,13 @@ mod tests {
         let out = compositor_with(&"hypr_window_anim = 'none'".parse().unwrap(), false, false);
         assert!(leaf(&out, "windowsIn").contains("enabled = false") && leaf(&out, "windowsOut").contains("enabled = false"));
         assert!(leaf(&out, "workspaces").contains("enabled = true"));
+    }
+
+    #[test]
+    fn layouts_keep_their_variants_and_one_alone_has_no_switch_keys() {
+        let two = compositor_with(&"hypr_kb_layout = 'us, tr'\nhypr_kb_variant = ',f'\nhypr_layout_switch = 'caps'".parse().unwrap(), false, false);
+        assert!(two.contains("kb_layout = \"us,tr\"") && two.contains("kb_variant = \",f\"") && two.contains("grp:caps_toggle"), "{two}");
+        assert!(!compositor_with(&"hypr_layout_switch = 'caps'".parse().unwrap(), false, false).contains("grp:"));
     }
 
     #[test]

@@ -48,8 +48,12 @@ entry.side-search {{ border-radius: var(--r-ctl); background: @d_card; padding: 
 .deck > .row.controlled {{ background: @d_card; }}
 .deck > .row.controlled .name, .deck > .row.controlled .sym {{ color: {main}; }}
 .deck > .row.controlled .sub {{ color: {meta}; }}
-.deck > .row.found, .deck > .block > .row.found {{ background: mix(@d_card, {accent}, 0.25); }}
+.deck > .row.found, .deck > .block > .row.found, digit-sorter > .row.found {{ background: mix(@d_card, {accent}, 0.25); }}
 .row.nested {{ padding-left: 16px; }}
+/* Rows that are dragged into order; the one that's held is lifted off the tile. */
+digit-sorter > .row {{ background: @d_card; transition: background-color 160ms cubic-bezier(0.2, 0, 0, 1); }}
+digit-sorter > .row.held {{ background: mix(@d_card, {main}, 0.10); }}
+digit-sorter .grip {{ color: alpha({main}, 0.35); font-size: 18px; }}
 
 /* Controls in them. */
 .pick dropdown.picker > button, .pick dropdown.picker > button:hover, .pick dropdown.picker > button:checked {{ background: transparent; box-shadow: none; padding: 0; min-height: 20px; color: {meta}; font-size: 13.5px; font-weight: 450; }}

@@ -1,4 +1,4 @@
-use crate::desktop::{choice, controlled, field, save, save_many, slider, tiles, toggle};
+use crate::desktop::{choice, controlled, save, save_many, slider, tiles, toggle};
 use crate::{prefs, ui};
 use gtk::prelude::*;
 
@@ -134,9 +134,8 @@ pub fn typing(body: &gtk::Box) {
     let f = |k: &str, d: f64| prefs::get_f64(&t, k, d);
     body.append(&ui::heading("Typing"));
     let kb = ui::card();
-    field(&kb, "keyboard", "Layouts", "Comma-separated, first is the default: us, tr, de…", "hypr_kb_layout", &s("hypr_kb_layout", "us"), "us", layouts);
-    field(&kb, "tune", "Variants", "One per layout, or empty: intl, f, dvorak…", "hypr_kb_variant", &s("hypr_kb_variant", ""), "", variants);
-    choice(&kb, "swap_horiz", "Switch layouts with", &kit::keybinds::shown("notch").map(|k| format!("{k} also opens the notch")).unwrap_or_default(), "hypr_layout_switch", &[("none", "Nothing"), ("alt_shift", "Alt+Shift"), ("ctrl_shift", "Ctrl+Shift"), ("win_space", "Super+Space"), ("caps", "Caps Lock")], &s("hypr_layout_switch", "none"));
+    let switch = choice(&kb, "swap_horiz", "Switch layouts with", &kit::keybinds::shown("notch").map(|k| format!("{k} also opens the notch")).unwrap_or_default(), "hypr_layout_switch", &[("none", "Nothing"), ("alt_shift", "Alt+Shift"), ("ctrl_shift", "Ctrl+Shift"), ("win_space", "Super+Space"), ("caps", "Caps Lock")], &s("hypr_layout_switch", "none"));
+    kb.prepend(&crate::layouts::tile(&switch.row));
     choice(&kb, "keyboard_capslock", "Caps Lock", "", "hypr_caps", &[("normal", "Caps Lock"), ("escape", "Escape"), ("ctrl", "Ctrl"), ("swapescape", "Swap with Escape")], &s("hypr_caps", "normal"));
     slider(&kb, "timer", "Repeat delay", "Milliseconds", "hypr_repeat_delay", (150.0, 800.0, 10.0), f("hypr_repeat_delay", 300.0), 300.0, 0);
     slider(&kb, "speed", "Repeat rate", "Repeats per second", "hypr_repeat_rate", (10.0, 60.0, 1.0), f("hypr_repeat_rate", 30.0), 30.0, 0);
@@ -180,17 +179,6 @@ pub fn mouse_page() -> gtk::Widget {
     }
     body.append(&pad);
     scroll.upcast()
-}
-
-fn layouts(s: &str) -> bool {
-    !s.is_empty() && s.split(',').all(|l| {
-        let l = l.trim();
-        !l.is_empty() && l.len() <= 12 && l.chars().all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')
-    })
-}
-
-fn variants(s: &str) -> bool {
-    s.split(',').all(|l| l.trim().chars().all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')) && s.len() <= 64
 }
 
 /// The Hyprland option behind a setting.

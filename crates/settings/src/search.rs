@@ -90,6 +90,7 @@ fn row_words(title: &str) -> &'static str {
         "Also save copies" => "file screenshot clipboard",
         "Magnifier" => "loupe pixel zoom coordinates",
         "Focus follows the mouse" => "pointer keyboard hover",
+        "Layouts" => "keyboard language input variant qwerty dvorak colemak",
         "Layout" => "tiling dwindle master",
         "Gaps" => "space between windows edges",
         "Allow tearing" => "vsync latency frames",

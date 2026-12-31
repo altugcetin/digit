@@ -66,6 +66,7 @@ pub mod nm;
 pub mod nmconf;
 pub mod wm;
 pub mod winrules;
+pub mod xkb;
 pub mod terminal;
 pub mod theme;
 
