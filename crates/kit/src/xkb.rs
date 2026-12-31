@@ -79,6 +79,12 @@ pub fn chosen(t: &toml::Table) -> Vec<Id> {
     if list.is_empty() { vec![("us".into(), String::new())] } else { list }
 }
 
+/// The names of the layouts in use that the system knows.
+pub fn names() -> Vec<String> {
+    let used = chosen(&crate::prefs::read());
+    known().iter().filter(|l| used.contains(&l.id)).map(|l| l.name.clone()).collect()
+}
+
 /// `list` as the settings that hold it: the layouts, and a variant for each.
 pub fn stored(list: &[Id]) -> [(&'static str, toml::Value); 2] {
     let (layouts, variants) = joined(list);

@@ -58,8 +58,11 @@ enum Feed {
     DesktopFocus { opened: Option<u64>, focused: Option<u64> },
 }
 
-fn short_layout(name: &str) -> String {
-    name.split(['(', ',']).next().unwrap_or(name).trim().chars().take(28).collect()
+/// A layout's name without its variant, unless another of `all` would then be called the same.
+fn short_layout(name: &str, all: &[String]) -> String {
+    fn plain(name: &str) -> &str { name.split(['(', ',']).next().unwrap_or(name).trim() }
+    let twin = all.iter().any(|o| o.trim() != name.trim() && plain(o) == plain(name));
+    if twin { name.trim() } else { plain(name) }.chars().take(40).collect()
 }
 
 fn running_of(w: &Value) -> Option<Running> {
@@ -306,7 +309,7 @@ fn events(tx: async_channel::Sender<Feed>) {
                                 let changed = keyboard.1.is_some_and(|old| old != idx);
                                 keyboard.1 = Some(idx);
                                 if let Some(name) = keyboard.0.get(idx as usize).filter(|_| changed && keyboard.0.len() > 1) {
-                                    if tx.send_blocking(Feed::Keyboard(short_layout(name))).is_err() {
+                                    if tx.send_blocking(Feed::Keyboard(short_layout(name, &keyboard.0))).is_err() {
                                         return;
                                     }
                                 }
@@ -419,14 +422,13 @@ fn capture_tool_running() -> bool {
     procs.flatten().any(|p| std::fs::read_to_string(p.path().join("comm")).is_ok_and(|c| CAPTURE_TOOLS.contains(&c.trim())))
 }
 
-fn hypr_layout(data: &str) -> Option<String> {
+fn hypr_layout(data: &str, all: impl FnOnce() -> Vec<String>) -> Option<String> {
     let (device, name) = data.split_once(',').unwrap_or(("", data));
     // Menu shortcuts create a temporary keyboard that announces its own keymap.
     if device == "hl-virtual-keyboard-wtype" {
         return None;
     }
-    let name = short_layout(name);
-    (!name.is_empty() && !name.eq_ignore_ascii_case("none") && !name.eq_ignore_ascii_case("error")).then_some(name)
+    (!name.is_empty() && !name.eq_ignore_ascii_case("none") && !name.eq_ignore_ascii_case("error")).then(|| short_layout(name, &all()))
 }
 
 /// A window opened or focused, as `(opened, focused)`: Hyprland sends each focus change twice,
@@ -489,7 +491,7 @@ fn hypr_events(tx: async_channel::Sender<Feed>) {
                 match event {
                     "windowtitlev2" if !titles => {}
                     "activelayout" => {
-                        if let Some(name) = hypr_layout(data)
+                        if let Some(name) = hypr_layout(data, kit::xkb::names)
                             && tx.send_blocking(Feed::Keyboard(name)).is_err() {
                             return;
                         }
@@ -616,10 +618,14 @@ mod compositor_tests {
 
     #[test]
     fn hypr_layout_ignores_menu_keymaps_and_missing_layouts() {
-        assert_eq!(hypr_layout("hl-virtual-keyboard-wtype,English (US)"), None);
-        assert_eq!(hypr_layout("hl-virtual-keyboard-wtype,none"), None);
-        assert_eq!(hypr_layout("kbd,error"), None);
-        assert_eq!(hypr_layout("kbd,Turkish (F)").as_deref(), Some("Turkish"));
+        assert_eq!(hypr_layout("hl-virtual-keyboard-wtype,English (US)", Vec::new), None);
+        assert_eq!(hypr_layout("hl-virtual-keyboard-wtype,none", Vec::new), None);
+        assert_eq!(hypr_layout("kbd,error", Vec::new), None);
+        assert_eq!(hypr_layout("kbd,Turkish (F)", Vec::new).as_deref(), Some("Turkish"));
+        let all = || ["English (US)", "Turkish", "Turkish (F)"].map(String::from).to_vec();
+        for (name, said) in [("Turkish (F)", "Turkish (F)"), ("Turkish", "Turkish"), ("English (US)", "English")] {
+            assert_eq!(hypr_layout(&format!("kbd,{name}"), all).as_deref(), Some(said));
+        }
     }
 
     #[test]
