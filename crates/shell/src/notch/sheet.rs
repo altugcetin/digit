@@ -336,9 +336,10 @@ impl View {
             s.push_rounded_clip(&gsk::RoundedRect::from_rect(mark, 1.5));
             s.append_color(&pal.accent.rgba(), &mark);
             s.pop();
-            let when = if e.all_day { "All day".to_string() } else { crate::calendar::clock(e.start) };
-            self.text(s, &when, 12.0, Face::Number(500), pal.ink_meta, cal_x + 10.0, y, 52.0, pango::Alignment::Left);
-            self.text(s, &e.title, 13.0, REST, pal.ink_main, cal_x + 64.0, y, cal_w - 64.0, pango::Alignment::Left);
+            let room = crate::calendar::time_room();
+            let when = if e.all_day { "All day".to_string() } else { kit::clock::unix(e.start) };
+            self.text(s, &when, 12.0, Face::Number(500), pal.ink_meta, cal_x + 10.0, y, room, pango::Alignment::Left);
+            self.text(s, &e.title, 13.0, REST, pal.ink_main, cal_x + 12.0 + room, y, cal_w - 12.0 - room, pango::Alignment::Left);
         }
         if events.len() > 2 {
             self.text(s, &format!("+{} more", events.len() - 2), 11.0, REST, pal.ink_faint, cal_x + 10.0, ey + 50.0, cal_w - 10.0, pango::Alignment::Left);

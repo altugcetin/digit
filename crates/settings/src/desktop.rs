@@ -1783,19 +1783,11 @@ pub fn night_light(body: &gtk::Box, t: &toml::Table) {
     mode.enable_when(&until, |v| v == "schedule");
 }
 
-const CLOCK_24: &str = "%H:%M";
-const CLOCK_12: &str = "%-I:%M %p";
-
-/// Which of the two a clock written by hand in config.toml goes with.
-fn clock_format(format: &str) -> &'static str {
-    if ["I", "l", "p", "P", "r"].iter().any(|c| format.contains(&format!("%{c}")) || format.contains(&format!("%-{c}"))) { CLOCK_12 } else { CLOCK_24 }
-}
-
 fn desktop(body: &gtk::Box, t: &toml::Table) {
     let desk = section(body, "Desktop");
     field(&desk, "location_on", "Weather city", "Sent to open-meteo.com. Empty turns weather off", "weather_city", &prefs::get_str(t, "weather_city", ""), "Istanbul", |_| true);
     choice(&desk, "device_thermostat", "Units", "", "weather_unit", &[("celsius", "°C"), ("fahrenheit", "°F")], &prefs::get_str(t, "weather_unit", "celsius"));
-    choice(&desk, "schedule", "Clock format", "", "clock", &[(CLOCK_24, "24-hour"), (CLOCK_12, "12-hour")], clock_format(&prefs::get_str(t, "clock", CLOCK_24)));
+    choice(&desk, "schedule", "Clock format", "", "clock", &[(kit::clock::HOURS_24, "24-hour"), (kit::clock::HOURS_12, "12-hour")], kit::clock::plain(&prefs::get_str(t, "clock", kit::clock::HOURS_24)));
     let icons = toggle(&desk, "folder", "Desktop icons", "", "desktop_icons", prefs::get_bool(t, "desktop_icons", true));
     let (key, default) = kit::prefs::DESKTOP_FOLDER_PREVIEW;
     let previews = toggle(&desk, "folder_open", "Folder previews", "While the pointer rests on one", key, prefs::get_bool(t, key, default));
@@ -2831,15 +2823,6 @@ pub fn advanced(body: &gtk::Box, t: &toml::Table) {
 
 #[cfg(test)]
 mod tests {
-    #[test]
-    fn clock_format_shows_the_side_a_handwritten_clock_is_on() {
-        use super::{CLOCK_12, CLOCK_24, clock_format};
-        for f in [CLOCK_24, "%H:%M:%S", "%R", ""] { assert_eq!(clock_format(f), CLOCK_24, "{f}"); }
-        for f in [CLOCK_12, "%I:%M %p", "%l.%M", "%-I:%M"] { assert_eq!(clock_format(f), CLOCK_12, "{f}"); }
-        let at = |h| gtk::glib::DateTime::from_local(2026, 12, 31, h, 5, 0.0).unwrap().format(CLOCK_12).unwrap().to_string();
-        assert!(at(0).starts_with("12:05 ") && at(17).starts_with("5:05 "), "{} {}", at(0), at(17));
-    }
-
     #[test]
     fn workspace_choice_stores_an_integer() {
         assert_eq!(super::choice_value("spaces_always", "2"), toml::Value::Integer(2));

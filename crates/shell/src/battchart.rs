@@ -60,7 +60,7 @@ fn view(name: String, glyph: String, points: &[Point], here: Option<Point>, week
         to: to as f64,
         marks,
         scale: ["100%".into(), "50%".into(), "0%".into()],
-        ticks: if week { days(from, to) } else { chart::clock_ticks(from, to, 6 * 3600, "%H:%M") },
+        ticks: if week { days(from, to) } else { chart::clock_ticks(from, to, 6 * 3600, kit::clock::format()) },
         note,
         steps: false,
     }

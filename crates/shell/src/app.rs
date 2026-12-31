@@ -283,6 +283,7 @@ impl App {
         let frosted = blur.as_ref().is_some_and(|b| b.able()) && !kit::effects::reduced();
         let prefs = crate::config::Prefs::from(&cfg);
         crate::screens::set_chosen(&prefs.primary_monitor);
+        kit::clock::follow(&prefs.clock);
         let first = Self::palette_for(&cfg, &cfg.surface, &prefs.ui_accent, Roles::default(), frosted, prefs.wide(&cfg));
         let app = Rc::new(Self {
             blur,
@@ -695,6 +696,7 @@ impl App {
         crate::screens::set_chosen(&next.primary_monitor);
         let before = self.prefs.replace(next.clone());
         if before.clock != next.clock {
+            kit::clock::follow(&next.clock);
             self.read_clock();
         }
         if before.ui_accent != next.ui_accent {

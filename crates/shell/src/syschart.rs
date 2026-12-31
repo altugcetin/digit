@@ -4,7 +4,6 @@
 
 use crate::chart::{self, Mark, View};
 use crate::sysmon::{Reading, Stats};
-use gtk::glib;
 use std::cell::RefCell;
 use std::rc::Rc;
 
@@ -109,7 +108,7 @@ pub(crate) fn view(kind: usize, readings: &[Reading], hour: bool, to: f64) -> Vi
             2 => avg.gpu = Some(mean),
             _ => avg.temp = Some(mean),
         }
-        let when = glib::DateTime::from_unix_local(peak.at as i64).and_then(|d| d.format("%H:%M")).map(|t| t.to_string()).unwrap_or_default();
+        let when = kit::clock::unix(peak.at as i64);
         format!("Average {} · peak {} at {when}", words(kind, &avg), words(kind, &peak.stats))
     });
     let total = readings.last().map(|r| r.stats.total).unwrap_or(0.0);
@@ -127,7 +126,7 @@ pub(crate) fn view(kind: usize, readings: &[Reading], hour: bool, to: f64) -> Vi
         to,
         marks,
         scale,
-        ticks: chart::clock_ticks(from as i64, to as i64, if hour { 900 } else { 120 }, "%H:%M"),
+        ticks: chart::clock_ticks(from as i64, to as i64, if hour { 900 } else { 120 }, kit::clock::format()),
         note,
         steps: false,
     }

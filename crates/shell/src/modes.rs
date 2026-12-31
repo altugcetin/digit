@@ -50,9 +50,8 @@ pub fn state(modes: &Modes, mode: &modes::Mode) -> String {
     if modes.current() != Some(mode) {
         return mode.triggers.summary().unwrap_or_else(|| "Off".into());
     }
-    let until = modes.until.and_then(|t| gtk::glib::DateTime::from_unix_local(t).ok()).and_then(|t| t.format("Until %H:%M").ok());
-    match until {
-        Some(t) => t.to_string(),
+    match modes.until {
+        Some(t) => format!("Until {}", kit::clock::unix(t)),
         None if modes.automatic => "On automatically".into(),
         None => "On".into(),
     }

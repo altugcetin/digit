@@ -1323,8 +1323,8 @@ impl State {
                 let state = match (on, prefs.night_light.as_str()) {
                     (true, "always") => "On".to_string(),
                     (true, "off") => "On until tomorrow".to_string(),
-                    (true, _) => format!("On until {}", prefs.night_to),
-                    (false, "schedule") => format!("From {}", prefs.night_from),
+                    (true, _) => format!("On until {}", kit::clock::stored(&prefs.night_to)),
+                    (false, "schedule") => format!("From {}", kit::clock::stored(&prefs.night_from)),
                     (false, "sunset") => "From sunset".to_string(),
                     _ => "Off".to_string(),
                 };

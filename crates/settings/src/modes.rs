@@ -103,7 +103,9 @@ pub fn refresh(page: &gtk::Widget) {
 fn fill(state: &Rc<State>) {
     ui::clear(&state.list);
     state.heads.borrow_mut().clear();
-    let modes = match Modes::read(&kit::prefs::read()) {
+    let prefs = kit::prefs::read();
+    kit::clock::follow_prefs(&prefs);
+    let modes = match Modes::read(&prefs) {
         Ok(m) => m,
         Err(e) => {
             let card = ui::card();
@@ -128,8 +130,7 @@ fn fill(state: &Rc<State>) {
 fn describe(modes: &Modes, m: &Mode) -> String {
     let mut parts = Vec::new();
     if modes.current() == Some(m) {
-        let until = modes.until.and_then(|t| glib::DateTime::from_unix_local(t).ok()).and_then(|t| t.format("On until %H:%M").ok());
-        parts.push(until.map_or_else(|| if modes.automatic { "On automatically".into() } else { "On".into() }, String::from));
+        parts.push(modes.until.map_or_else(|| if modes.automatic { "On automatically".into() } else { "On".into() }, |t| format!("On until {}", kit::clock::unix(t))));
     } else if let Some(rules) = m.triggers.summary() {
         parts.push(rules);
     }

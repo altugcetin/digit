@@ -11,6 +11,7 @@ pub mod bluez;
 pub mod receivers;
 pub mod device_support;
 pub mod calc;
+pub mod clock;
 pub mod color;
 pub mod control;
 pub mod corners;

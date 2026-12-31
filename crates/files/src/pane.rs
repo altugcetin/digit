@@ -155,14 +155,15 @@ pub fn size_text(bytes: u64) -> String {
 pub fn when(t: &glib::DateTime) -> String {
     let Ok(now) = glib::DateTime::now_local() else { return String::new() };
     let Ok(t) = t.to_local() else { return String::new() };
+    let clock = kit::clock::format();
     let fmt = if t.ymd() == now.ymd() {
-        "Today %H:%M"
+        format!("Today {clock}")
     } else if t.year() == now.year() {
-        "%e %b %H:%M"
+        format!("%e %b {clock}")
     } else {
-        "%e %b %Y"
+        "%e %b %Y".into()
     };
-    t.format(fmt).map(|s| s.trim().to_string()).unwrap_or_default()
+    t.format(&fmt).map(|s| s.trim().to_string()).unwrap_or_default()
 }
 
 fn key(info: &gio::FileInfo) -> String {
@@ -417,6 +418,7 @@ impl Pane {
         status.set_xalign(0.0);
         // The icon size, in the grid's steps, at the right end of the status bar.
         let prefs = kit::prefs::read();
+        kit::clock::follow_prefs(&prefs);
         let zoom = kit::prefs::number(&prefs, "files_zoom", 3.0).clamp(0.0, (SIZES.len() - 1) as f64) as usize;
         let list_zoom = kit::prefs::number(&prefs, "files_list_zoom", 1.0).clamp(0.0, (LIST_SIZES.len() - 1) as f64) as usize;
         let sizes = gtk::Scale::with_range(gtk::Orientation::Horizontal, 0.0, (SIZES.len() - 1) as f64, 1.0);
