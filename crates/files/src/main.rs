@@ -1741,6 +1741,7 @@ fn build(app: &gtk::Application, start: &gio::File) -> Rc<Files> {
     FILES.with(|s| *s.borrow_mut() = Some(f.clone()));
     window.connect_is_active_notify(|window| {
         if window.is_active() {
+            kit::clock::follow_prefs(&kit::prefs::read());
             let focused = WINDOWS.with(|s| {
                 let mut windows = s.borrow_mut();
                 let i = windows.iter().position(|f| f.window == *window)?;

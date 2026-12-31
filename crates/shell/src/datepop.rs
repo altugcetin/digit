@@ -319,9 +319,10 @@ impl Pop {
                     break;
                 }
                 draw::fill(s, &draw::round(PAD + 4.0, y - 8.0, 3.0, 16.0, 1.5), pal.accent);
-                let when = if ev.all_day { "All day".to_string() } else { calendar::clock(ev.start) };
-                draw::text(s, &self.paint, cfg, &when, 12.5, Face::Number(500), pal.ink_meta, PAD + 14.0, y, 52.0, pango::Alignment::Left);
-                draw::text(s, &self.paint, cfg, &ev.title, 13.5, Face::Text(500), pal.ink_main, PAD + 70.0, y, W - 2.0 * PAD - 70.0, pango::Alignment::Left);
+                let room = calendar::time_room();
+                let when = if ev.all_day { "All day".to_string() } else { kit::clock::unix(ev.start) };
+                draw::text(s, &self.paint, cfg, &when, 12.5, Face::Number(500), pal.ink_meta, PAD + 14.0, y, room, pango::Alignment::Left);
+                draw::text(s, &self.paint, cfg, &ev.title, 13.5, Face::Text(500), pal.ink_main, PAD + 18.0 + room, y, W - 2.0 * PAD - 18.0 - room, pango::Alignment::Left);
             }
         }
         s.pop();

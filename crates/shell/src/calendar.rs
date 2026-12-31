@@ -66,8 +66,9 @@ pub fn at(start: i64) -> Vec<Event> {
     list
 }
 
-pub fn clock(at: i64) -> String {
-    glib::DateTime::from_unix_local(at).ok().and_then(|d| d.format("%H:%M").ok()).map(|s| s.to_string()).unwrap_or_default()
+/// How wide the times beside events may get.
+pub fn time_room() -> f64 {
+    if kit::clock::twelve() { 64.0 } else { 52.0 }
 }
 
 fn stale(now: i64, loaded: Option<i64>) -> bool {
