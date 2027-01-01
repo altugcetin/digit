@@ -154,7 +154,7 @@ impl Spaces {
             self.span.go(n, now, 380, kit::motion::STANDARD);
         }
         self.list = list;
-        self.active = active.min(self.list.len().saturating_sub(1));
+        self.active = active.min(self.list.len());
         true
     }
 
@@ -195,7 +195,9 @@ impl Spaces {
         let first = x0 + EDGE + PILL / 2.0;
         let at = |i: f64| first + i * STEP;
         let (head, tail) = self.at(now);
-        let (lo, hi) = (head.min(tail), head.max(tail));
+        // Nothing is marked while the desktop shows.
+        let marked = self.active < self.list.len();
+        let (lo, hi) = if marked { (head.min(tail), head.max(tail)) } else { (-9.0, -9.0) };
         // A dot joining or leaving the row grows in or shrinks away while the pill resizes.
         let span = self.span.value(now).max(0.0);
         for k in 0..self.list.len().max(span.ceil() as usize) {
@@ -210,8 +212,10 @@ impl Spaces {
             let c = at(i);
             draw::fill(s, &draw::round(c - d / 2.0, mid - d / 2.0, d, d, d / 2.0), color);
         }
-        let (l, r) = (at(lo) - PILL / 2.0, at(hi) + PILL / 2.0);
-        draw::fill(s, &draw::round(l, mid - PILL_H / 2.0, r - l, PILL_H, PILL_H / 2.0), accent);
+        if marked {
+            let (l, r) = (at(lo) - PILL / 2.0, at(hi) + PILL / 2.0);
+            draw::fill(s, &draw::round(l, mid - PILL_H / 2.0, r - l, PILL_H, PILL_H / 2.0), accent);
+        }
     }
 }
 

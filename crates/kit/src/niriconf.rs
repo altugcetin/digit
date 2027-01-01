@@ -81,7 +81,7 @@ fn action(b: &Bind) -> Option<String> {
     };
     Some(match &b.act {
         // niri has no per-workspace layouts, and hides windows from sharing only by rule.
-        Act::Ctl(args) if matches!(args.as_str(), "key workspace-layout" | "key hide-share") => return None,
+        Act::Ctl(args) if matches!(args.as_str(), "key workspace-layout" | "key hide-share" | "key show-desktop") => return None,
         Act::Ctl(args) => spawn(program("digitctl", args)),
         Act::Run(cmd) => {
             let (name, rest) = cmd.split_once(' ').unwrap_or((cmd, ""));

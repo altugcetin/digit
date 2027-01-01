@@ -1385,8 +1385,8 @@ fn workspaces(body: &gtk::Box, t: &toml::Table) {
 /// each has corners of its own, picked above the picture.
 fn corners_picker(card: &gtk::Box, t: &toml::Table) {
     use kit::corners::{self, Corner, Panel};
-    const PANELS: [(Panel, &str); 3] = [(Panel::None, "Nothing"), (Panel::Workspaces, "Workspaces"), (Panel::Control, "Control Center")];
-    let name_of = |panel: Panel| PANELS.iter().find(|p| p.0 == panel).map_or("Nothing", |p| p.1);
+    // niri has no desktop to show.
+    let niri = kit::wm::which() == kit::wm::Wm::Niri;
     let screens: Vec<String> = kit::screens::all().iter().filter_map(|m| m.connector().map(|c| c.to_string())).collect();
     // One screen keeps the shared corners; with more, the one being set, the main one first.
     let picked: Rc<std::cell::RefCell<Option<String>>> = Rc::default();
@@ -1431,15 +1431,15 @@ fn corners_picker(card: &gtk::Box, t: &toml::Table) {
         button.set_margin_end(10);
         button.set_margin_top(10);
         button.set_margin_bottom(10);
-        let label = gtk::Label::new(Some(name_of(now[slot])));
+        let label = gtk::Label::new(Some(now[slot].label()));
         button.set_child(Some(&label));
         buttons.borrow_mut().push(label);
         let pop = gtk::Popover::new();
         pop.add_css_class("menu-pop");
         let list = gtk::Box::new(gtk::Orientation::Vertical, 0);
         list.add_css_class("pop-menu");
-        for (panel, name) in PANELS {
-            let item = gtk::Button::with_label(name);
+        for panel in Panel::ALL.into_iter().filter(|&p| !(niri && p == Panel::Desktop)) {
+            let item = gtk::Button::with_label(panel.label());
             item.add_css_class("pop-item");
             if let Some(l) = item.child().and_downcast::<gtk::Label>() { l.set_xalign(0.0); }
             let (buttons, pop, picked, read_now) = (buttons.clone(), pop.downgrade(), picked.clone(), read_now.clone());
@@ -1453,7 +1453,7 @@ fn corners_picker(card: &gtk::Box, t: &toml::Table) {
                 // A failed save shows what is really stored again.
                 let shown = if saved { next } else { read_now(&prefs::read()) };
                 for (label, panel) in buttons.borrow().iter().zip(shown) {
-                    label.set_text(name_of(panel));
+                    label.set_text(panel.label());
                 }
                 if let Some(pop) = pop.upgrade() { pop.popdown(); }
             });
@@ -1471,7 +1471,7 @@ fn corners_picker(card: &gtk::Box, t: &toml::Table) {
             *picked.borrow_mut() = Some(screens[i].clone());
             let now = read_now(&prefs::read());
             for (label, panel) in buttons.borrow().iter().zip(now) {
-                label.set_text(name_of(panel));
+                label.set_text(panel.label());
             }
             true
         }));

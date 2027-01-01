@@ -6,7 +6,7 @@ use crate::paint::Paint;
 use gtk::{cairo, gdk, gio, glib, graphene, gsk, pango, prelude::*};
 use gtk4_layer_shell::{Edge, KeyboardMode, Layer, LayerShell};
 use kit::motion::{self, Part, Tween};
-use std::cell::{OnceCell, RefCell};
+use std::cell::{Cell, OnceCell, RefCell};
 use std::collections::HashMap;
 use std::rc::Rc;
 use std::time::Duration;
@@ -563,6 +563,8 @@ fn trigger(app: &Rc<App>, monitor: &gdk::Monitor, side: Side) -> gtk::Window {
     let probe = w.clone();
     let corner_app = weak.clone();
     let corner_out = output.clone();
+    let visited = Rc::new(Cell::new(None));
+    let visit = visited.clone();
     let check = move |x: f64, y: f64| {
         use kit::corners::Corner;
         let corner = match side {
@@ -574,7 +576,8 @@ fn trigger(app: &Rc<App>, monitor: &gdk::Monitor, side: Side) -> gtk::Window {
             Side::Right if y >= probe.height() as f64 - 3.0 => Some(Corner::BottomRight),
             _ => None,
         };
-        corner.is_some_and(|corner| corner_app.upgrade().is_some_and(|app| crate::panel_corner::activate(&app, &corner_out, corner)))
+        let was = visit.replace(corner);
+        corner.is_some_and(|corner| was == Some(corner) || corner_app.upgrade().is_some_and(|app| crate::panel_corner::activate(&app, &corner_out, corner)))
     };
     let near = check.clone();
     motion.connect_motion(move |_, x, y| {
@@ -616,7 +619,10 @@ fn trigger(app: &Rc<App>, monitor: &gdk::Monitor, side: Side) -> gtk::Window {
         });
     });
     let flag = inside;
-    motion.connect_leave(move |_| flag.set(flag.get() + 1));
+    motion.connect_leave(move |_| {
+        visited.set(None);
+        flag.set(flag.get() + 1);
+    });
     paint.add_controller(motion);
     // A file dragged to the edge brings a hidden dock out, so it can be dropped on the Trash.
     let dnd = gtk::DropControllerMotion::new();

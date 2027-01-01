@@ -11,6 +11,7 @@ use std::rc::Rc;
 thread_local! {
     /// The windows that answer at the edges of a screen, and which screen.
     static EDGES: RefCell<Vec<(glib::WeakRef<gtk::Window>, String)>> = const { RefCell::new(Vec::new()) };
+    static FIRED: RefCell<Option<(String, Corner, i64)>> = const { RefCell::new(None) };
 }
 
 /// The layer for what answers at the edges of the screen `output`: over everything, but under a
@@ -117,19 +118,39 @@ pub fn refresh(app: &App) {
     }
 }
 
+/// How long after a corner fired that coming into it again is ignored, in µs: what it opened can
+/// appear over its trigger, and the pointer then leaves and enters at once.
+const BOUNCE: i64 = 300_000;
+
+/// Whether `corner` of `output` may fire at `now`, noting that it did.
+fn fire(last: &mut Option<(String, Corner, i64)>, output: &str, corner: Corner, now: i64) -> bool {
+    if last.as_ref().is_some_and(|(o, c, at)| o == output && *c == corner && now - at < BOUNCE) {
+        return false;
+    }
+    *last = Some((output.to_string(), corner, now));
+    true
+}
+
 pub fn activate(app: &Rc<App>, output: &str, corner: Corner) -> bool {
     let panel = app.prefs.borrow().corners_on(output)[Corner::ALL.iter().position(|c| *c == corner).unwrap()];
     if panel == Panel::None || (panel == Panel::Workspaces && !app.cfg.outputs.is_empty() && !app.cfg.outputs.iter().any(|o| o == output)) {
         return false;
     }
-    if app.edges_live(output) {
+    if app.edges_live(output) && FIRED.with_borrow_mut(|last| fire(last, output, corner, glib::monotonic_time())) {
         match panel {
             Panel::Workspaces => crate::spaces::show_on(app, Some(output.into())),
             Panel::Control => crate::control::show_on(app, Some(output.into())),
+            Panel::Desktop => show_desktop(output.into()),
             Panel::None => {}
         }
     }
     true
+}
+
+pub fn show_desktop(output: String) {
+    glib::spawn_future_local(async move {
+        let _ = gtk::gio::spawn_blocking(move || kit::wm::show_desktop(&output)).await;
+    });
 }
 
 pub fn triggers(app: &Rc<App>, monitor: &gdk::Monitor) -> Vec<gtk::Window> {
@@ -287,6 +308,16 @@ mod tests {
         let own = corners::assign(empty, Corner::TopRight, Panel::Control);
         let shared = corners::assign(empty, Corner::BottomLeft, Panel::Control);
         assert_eq!(corner_for(&own, &shared, Panel::Control), Corner::TopRight);
+    }
+
+    #[test]
+    fn a_corner_does_not_fire_again_at_once() {
+        let mut last = None;
+        assert!(fire(&mut last, "A", Corner::TopLeft, 1_000));
+        assert!(!fire(&mut last, "A", Corner::TopLeft, 1_000 + BOUNCE - 1));
+        assert!(fire(&mut last, "B", Corner::TopLeft, 2_000));
+        assert!(fire(&mut last, "B", Corner::TopRight, 3_000));
+        assert!(fire(&mut last, "B", Corner::TopRight, 3_000 + BOUNCE));
     }
 
     #[test]

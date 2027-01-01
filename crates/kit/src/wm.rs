@@ -440,6 +440,83 @@ fn niri_fullscreen(output: &str) -> Option<bool> {
     Some(ww >= w - 1.0 && wh >= h - 1.0)
 }
 
+/// The start of the name of the workspace kept empty to show the desktop. Each screen has its
+/// own, as a workspace is only ever on one.
+const DESKTOP: &str = "digit-desktop-";
+
+/// The workspace each screen showed before its desktop.
+static BEFORE_DESKTOP: Mutex<std::collections::BTreeMap<String, String>> = Mutex::new(std::collections::BTreeMap::new());
+
+/// Where showing or leaving the desktop of `output` goes from the workspace (`id`, `name`), and
+/// what to remember to come back to.
+fn desktop_step(output: &str, (id, name): (i64, &str), before: Option<String>) -> (String, Option<String>) {
+    if name.starts_with(DESKTOP) {
+        (before.unwrap_or_else(|| "1".into()), None)
+    } else {
+        let here = if id > 0 { id.to_string() } else { format!("name:{name}") };
+        (format!("name:{DESKTOP}{output}"), Some(here))
+    }
+}
+
+/// Shows the desktop on `output`, or goes back to the workspace it showed before. Hyprland only.
+pub fn show_desktop(output: &str) -> bool {
+    if which() != Wm::Hyprland {
+        return false;
+    }
+    let Ok(mut before) = BEFORE_DESKTOP.lock() else { return false };
+    let Some(monitor) = hypr_outputs().into_iter().find(|m| text(m, "name") == output) else { return false };
+    let Some(active) = monitor.get("activeWorkspace") else { return false };
+    let active = (active.get("id").and_then(Value::as_i64).unwrap_or(0), text(active, "name"));
+    let quoted = |s: &str| serde_json::to_string(s).unwrap_or_default();
+    hypr_dispatch(&format!("focusmonitor {output}"), &format!("hl.dsp.focus({{ monitor = {} }})", quoted(output)));
+    let special = monitor.get("specialWorkspace").map(|s| text(s, "name")).unwrap_or_default();
+    if !special.is_empty() {
+        let closed = toggle_special(special.strip_prefix("special:").unwrap_or(&special));
+        // The desktop was under it: it shows now.
+        if active.1.starts_with(DESKTOP) {
+            return closed;
+        }
+    }
+    let (to, remember) = desktop_step(output, (active.0, &active.1), before.get(output).cloned().or_else(|| first_on(output)));
+    let went = hypr_dispatch(&format!("focusworkspaceoncurrentmonitor {to}"), &format!("hl.dsp.focus({{ workspace = {}, on_current_monitor = true }})", quoted(&to)));
+    if went {
+        match remember {
+            Some(here) => before.insert(output.to_string(), here),
+            None => before.remove(output),
+        };
+    }
+    went
+}
+
+/// The first workspace of `output`, to go back to when it isn't known which one showed before.
+fn first_on(output: &str) -> Option<String> {
+    workspaces().into_iter().find(|w| w.output == output).map(|w| w.id.to_string())
+}
+
+/// The window a Hyprland event says has come to the workspace of a screen's desktop, and that
+/// screen: opened there, or moved as one brought back from being minimized is.
+fn on_desktop<'a>(event: &str, data: &'a str) -> Option<(u64, &'a str)> {
+    let mut parts = data.split(',');
+    let id = u64::from_str_radix(parts.next()?.trim_start_matches("0x"), 16).ok()?;
+    let space = match event {
+        "openwindow" => parts.next()?,
+        "movewindowv2" => parts.nth(1)?,
+        _ => return None,
+    };
+    Some((id, space.strip_prefix("name:").unwrap_or(space).strip_prefix(DESKTOP)?))
+}
+
+/// Keeps the desktop empty: a window that comes to it goes on to the workspace that showed
+/// before, and that shows again with it.
+pub fn leave_desktop(event: &str, data: &str) {
+    let Some((id, output)) = on_desktop(event, data) else { return };
+    let back = BEFORE_DESKTOP.lock().ok().and_then(|mut b| b.remove(output)).or_else(|| first_on(output)).unwrap_or_else(|| "1".into());
+    hypr_dispatch(
+        &format!("movetoworkspace {back},address:0x{id:x}"),
+        &format!("hl.dsp.window.move({{ workspace = {}, follow = true, window = \"address:0x{id:x}\" }})", serde_json::to_string(&back).unwrap_or_default()),
+    );
+}
+
 /// A Hyprland special workspace (scratchpad) that currently holds windows.
 #[derive(Clone, Debug, Default)]
 pub struct Special {
@@ -459,6 +536,7 @@ pub fn specials() -> Vec<Special> {
         .and_then(|v| v.as_array().cloned())
         .unwrap_or_default()
         .iter()
+        .filter(|w| !text(w, "name").starts_with(DESKTOP))
         .filter(|w| text(w, "name").starts_with("special:") || w.get("id").and_then(Value::as_i64).is_some_and(|i| i < 0))
         .map(|w| {
             let full = text(w, "name");
@@ -887,6 +965,25 @@ pub fn layouts() -> Option<(Vec<String>, usize)> {
 #[cfg(test)]
 mod minimized_tests {
     use super::*;
+
+    #[test]
+    fn the_desktop_is_left_for_the_workspace_it_covered() {
+        let step = |space, before: Option<&str>| desktop_step("DP-2", space, before.map(str::to_string));
+        assert_eq!(step((3, "3"), None), ("name:digit-desktop-DP-2".into(), Some("3".into())));
+        assert_eq!(step((-5, "mail"), None).1, Some("name:mail".into()));
+        assert_eq!(step((-4, "digit-desktop-DP-2"), Some("3")), ("3".into(), None));
+        assert_eq!(step((-4, "digit-desktop-DP-2"), None), ("1".into(), None));
+    }
+
+    #[test]
+    fn a_window_coming_to_the_desktop_is_noticed_and_others_are_not() {
+        assert_eq!(on_desktop("openwindow", "55d0,digit-desktop-DP-2,foot,a, title"), Some((0x55d0, "DP-2")));
+        assert_eq!(on_desktop("movewindowv2", "55d0,-1337,digit-desktop-HDMI-A-1"), Some((0x55d0, "HDMI-A-1")));
+        assert_eq!(on_desktop("openwindow", "55d0,2,foot,digit-desktop-DP-2"), None);
+        assert_eq!(on_desktop("movewindowv2", "55d0,2,2"), None);
+        assert_eq!(on_desktop("openwindow", "55d0,name:digit-desktop-DP-2,foot,a"), Some((0x55d0, "DP-2")));
+        assert_eq!(on_desktop("closewindow", "55d0"), None);
+    }
 
     #[test]
     fn the_pointer_is_found_on_scaled_and_turned_outputs() {

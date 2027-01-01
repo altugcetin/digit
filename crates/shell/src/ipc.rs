@@ -235,6 +235,13 @@ async fn handle(app: &Rc<App>, words: &[String]) -> String {
                     crate::appgrid::toggle(app);
                     "ok".into()
                 }
+                "show-desktop" => match focused_output().await {
+                    Some(output) if kit::wm::which() == kit::wm::Wm::Hyprland => {
+                        crate::panel_corner::show_desktop(output);
+                        "ok".into()
+                    }
+                    _ => "show-desktop needs Hyprland".into(),
+                },
                 "control" => {
                     crate::control::toggle(app);
                     "ok".into()

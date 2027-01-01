@@ -172,7 +172,8 @@ pub fn cycle(app: &Rc<App>) {
         // Presses can come faster than the compositor reports the switch, so step from the
         // card picked last rather than from the one it still calls active.
         let at = s.cursor.or_else(|| s.cards.iter().find(|c| c.active).map(|c| c.idx));
-        let next = next_used(&used, at);
+        // On the desktop no card is active: start from the first.
+        let next = next_used(&used, at.or(Some(0)));
         if let Some((idx, _)) = next {
             s.cursor = Some(idx);
             for c in s.cards.iter_mut() {

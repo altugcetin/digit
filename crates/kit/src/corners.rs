@@ -34,14 +34,28 @@ pub enum Panel {
     None,
     Workspaces,
     Control,
+    Desktop,
 }
 
 impl Panel {
+    pub const ALL: [Self; 4] = [Self::None, Self::Workspaces, Self::Control, Self::Desktop];
+
+    /// What it's called in Settings.
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::None => "Nothing",
+            Self::Workspaces => "Workspaces",
+            Self::Control => "Control Center",
+            Self::Desktop => "Show desktop",
+        }
+    }
+
     pub const fn value(self) -> &'static str {
         match self {
             Self::None => "none",
             Self::Workspaces => "workspaces",
             Self::Control => "control",
+            Self::Desktop => "desktop",
         }
     }
 
@@ -49,6 +63,7 @@ impl Panel {
         match value {
             "workspaces" => Self::Workspaces,
             "control" => Self::Control,
+            "desktop" => Self::Desktop,
             _ => Self::None,
         }
     }
@@ -202,7 +217,7 @@ mod tests {
 
     #[test]
     fn invalid_values_disable_a_corner() {
-        for p in [None, Workspaces, Control] {
+        for p in Panel::ALL {
             assert_eq!(Panel::parse(p.value()), p);
         }
         assert_eq!(Panel::parse("unknown"), None);

@@ -481,6 +481,7 @@ fn hypr_events(tx: async_channel::Sender<Feed>) {
             for line in BufReader::new(stream).lines() {
                 let Ok(line) = line else { break };
                 let (event, data) = line.split_once(">>").unwrap_or((line.as_str(), ""));
+                kit::wm::leave_desktop(event, data);
                 if let Some((opened, focused)) = hypr_desktop_focus(event, data)
                     && tx.send_blocking(Feed::DesktopFocus { opened, focused }).is_err() {
                     return;

@@ -1426,7 +1426,8 @@ impl View {
     fn spaces(&self) -> (Vec<crate::compositor::Space>, usize) {
         let all = self.app.spaces.borrow();
         let list: Vec<_> = all.iter().filter(|s| s.output == self.output && (s.filled || s.active)).cloned().collect();
-        let active = list.iter().position(|s| s.active).unwrap_or(0);
+        // None is while the desktop shows: past the end, so no dot is marked.
+        let active = list.iter().position(|s| s.active).unwrap_or(list.len());
         (with_next(list, &all, &self.output), active)
     }
 
