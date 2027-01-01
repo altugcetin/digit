@@ -241,12 +241,18 @@ fn source_dir(source: Source) -> Option<std::path::PathBuf> {
 fn list(source: Source) -> Vec<String> {
     match source {
         Source::Yours => {
-            let mut images = wallpaper::used();
-            images.extend(wallpaper::bundled());
-            unique_images(images)
+            yours(wallpaper::used(), wallpaper::bundled(), unique_images(Vec::new()))
         }
         other => source_dir(other).map(|d| wallpaper::listed(&d)).unwrap_or_default(),
     }
+}
+
+/// The wallpapers: those in the folder for them, the ones set last first. A picture set from
+/// anywhere else isn't one of them, and is only there while it's the wallpaper.
+fn yours(used: Vec<String>, bundled: Option<String>, folder: Vec<String>) -> Vec<String> {
+    let own: HashSet<&String> = folder.iter().chain(&bundled).collect();
+    let first: Vec<String> = used.into_iter().filter(|p| own.contains(p)).collect();
+    unique_paths(first.into_iter().chain(bundled.clone()).chain(folder.iter().cloned()))
 }
 
 fn include_current(images: &mut Vec<String>, current: &str, hidden: Option<&str>) {
@@ -1495,6 +1501,17 @@ mod tests {
         assert_eq!(items, ["/mine/digit.png"]);
         include_current(&mut items, "/digit.png", None);
         assert_eq!(items, ["/digit.png", "/mine/digit.png"]);
+    }
+
+    #[test]
+    fn a_picture_set_from_elsewhere_is_no_wallpaper_of_yours() {
+        let paths = |names: &[&str]| names.iter().map(|n| n.to_string()).collect::<Vec<_>>();
+        let list = yours(paths(&["/else/photo.png", "/walls/b.png", "/digit.png"]), Some("/digit.png".into()), paths(&["/walls/a.png", "/walls/b.png"]));
+        assert_eq!(list, ["/walls/b.png", "/digit.png", "/walls/a.png"]);
+        // Only while it's set is it there, first.
+        let mut shown = list.clone();
+        include_current(&mut shown, "/else/photo.png", None);
+        assert_eq!(shown[0], "/else/photo.png");
     }
 
     #[test]
