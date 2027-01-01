@@ -76,6 +76,8 @@ impl Watcher {
 
 thread_local! {
     static CONN: RefCell<Option<zbus::Connection>> = const { RefCell::new(None) };
+    /// The item whose menu was opened last, and that menu's number.
+    static SHOWN: RefCell<Option<(String, u64)>> = const { RefCell::new(None) };
 }
 
 async fn within<T>(ms: u64, f: impl std::future::Future<Output = T>) -> Option<T> {
@@ -196,6 +198,11 @@ async fn load_title(conn: &zbus::Connection, key: &str) -> Option<String> {
 fn publish(app: &App, list: &[Item]) {
     let shown: Vec<Item> = list.iter().filter(|i| i.status != "Passive").take(MAX).cloned().collect();
     *app.sni.borrow_mut() = shown;
+    // The menu of an app that quit has nothing behind it anymore.
+    let gone = SHOWN.with(|s| s.borrow_mut().take_if(|(key, _)| !list.iter().any(|i| i.key == *key)));
+    if let Some((_, session)) = gone {
+        popmenu::end(session);
+    }
     for n in app.notches.borrow().iter() {
         n.restrip();
     }
@@ -396,7 +403,9 @@ struct Node {
     kids: Vec<OwnedValue>,
 }
 
-fn rows(conn: &zbus::Connection, bus: &str, path: &str, node: &Node, depth: usize, out: &mut Vec<Row>) {
+/// The rows of a menu, and of the menus in it. `click` is told the id of the one picked.
+fn rows(node: &Node, click: &Rc<dyn Fn(i32)>) -> Vec<Row> {
+    let mut out = Vec::new();
     for kid in &node.kids {
         let Ok(v) = kid.try_clone() else { continue };
         let Ok(child) = Node::try_from(v) else { continue };
@@ -415,34 +424,65 @@ fn rows(conn: &zbus::Connection, bus: &str, path: &str, node: &Node, depth: usiz
         if text.is_empty() {
             continue;
         }
-        let enabled = get_b("enabled").unwrap_or(true);
         let toggle = get_s("toggle-type").unwrap_or_default();
         let on = child.props.get("toggle-state").and_then(|v| v.downcast_ref::<i32>().ok()).unwrap_or(0) == 1;
-        let indent = "    ".repeat(depth);
         let mark = match (toggle.as_str(), on) {
             ("checkmark" | "radio", true) => "✓  ",
             ("checkmark" | "radio", false) => "    ",
             _ => "",
         };
-        let submenu = get_s("children-display").as_deref() == Some("submenu") || !child.kids.is_empty();
-        if submenu {
-            out.push(Row::item(format!("{indent}{text}"), || {}).off(true));
-            rows(conn, bus, path, &child, depth + 1, out);
-            continue;
-        }
-        let (c, b, p, id) = (conn.clone(), bus.to_string(), path.to_string(), child.id);
-        out.push(
-            Row::item(format!("{indent}{mark}{text}"), move || {
-                let (c, b, p) = (c.clone(), b.clone(), p.clone());
-                glib::spawn_future_local(async move {
-                    let Ok(menu) = zbus::Proxy::new_owned(c, b, p, MENU).await else { return };
-                    let stamp = (glib::monotonic_time() / 1000) as u32;
-                    let _ = within(1500, menu.call_method("Event", &(id, "clicked", Value::from(0i32), stamp))).await;
-                });
-            })
-            .off(!enabled),
-        );
+        let row = if get_s("children-display").as_deref() == Some("submenu") || !child.kids.is_empty() {
+            Row::sub(format!("{mark}{text}"), rows(&child, click))
+        } else {
+            let (click, id) = (click.clone(), child.id);
+            Row::item(format!("{mark}{text}"), move || click(id))
+        };
+        out.push(row.id(child.id).off(!get_b("enabled").unwrap_or(true)));
     }
+    while matches!(out.last(), Some(Row::Sep)) {
+        out.pop();
+    }
+    out
+}
+
+/// Tells the app what happened to one of its rows, or to the menu itself (0).
+async fn tell(menu: &zbus::Proxy<'static>, id: i32, what: &str) {
+    let stamp = (glib::monotonic_time() / 1000) as u32;
+    let _ = within(1500, menu.call_method("Event", &(id, what, Value::from(0i32), stamp))).await;
+}
+
+async fn layout(menu: &zbus::Proxy<'static>, click: &Rc<dyn Fn(i32)>) -> Option<Vec<Row>> {
+    let names: Vec<&str> = Vec::new();
+    let (_, root) = within(1500, menu.call::<_, _, (u32, Node)>("GetLayout", &(0i32, -1i32, names))).await?.ok()?;
+    Some(rows(&root, click))
+}
+
+/// Ends its task when it goes.
+struct Task(Option<glib::JoinHandle<()>>);
+
+impl Drop for Task {
+    fn drop(&mut self) {
+        if let Some(task) = self.0.take() {
+            task.abort();
+        }
+    }
+}
+
+/// Asks for a new layout whenever the app says its menu changed.
+async fn listen(conn: &zbus::Connection, owner: &str, path: &str, ask: async_channel::Sender<()>) -> Task {
+    let stream = async {
+        let rule = zbus::MatchRule::builder().msg_type(zbus::message::Type::Signal).sender(owner.to_string()).path(path.to_string()).interface(MENU).build().ok()?;
+        zbus::MessageStream::for_match_rule(rule, conn, std::num::NonZeroUsize::new(64)).await.ok()
+    }.await;
+    Task(stream.map(|mut stream| glib::spawn_future_local(async move {
+        while let Some(msg) = futures_util::StreamExt::next(&mut stream).await {
+            let changed = msg.is_ok_and(|m| m.header().member().is_some_and(|m| matches!(m.as_str(), "LayoutUpdated" | "ItemsPropertiesUpdated")));
+            if changed {
+                // One waiting is enough: it reads everything there is by then.
+                let _ = ask.try_send(());
+            }
+        }
+    })))
 }
 
 pub fn menu(app: &Rc<App>, index: usize, monitor: Option<gdk::Monitor>, x: f64, y: f64) {
@@ -452,19 +492,61 @@ pub fn menu(app: &Rc<App>, index: usize, monitor: Option<gdk::Monitor>, x: f64, 
     let app = app.clone();
     glib::spawn_future_local(async move {
         let Ok(proxy) = zbus::Proxy::new_owned(conn.clone(), item.bus.clone(), path.clone(), MENU).await else { return };
+        let (ask, asked) = async_channel::bounded(1);
+        // Listening comes first, so nothing that changes while the menu is read goes unseen.
+        let task = listen(&conn, &item.owner, &path, ask.clone()).await;
         let _ = within(400, proxy.call_method("AboutToShow", &(0i32,))).await;
-        let names: Vec<&str> = Vec::new();
-        let Some(Ok(reply)) = within(1500, proxy.call::<_, _, (u32, Node)>("GetLayout", &(0i32, -1i32, names))).await else {
+        let click: Rc<dyn Fn(i32)> = {
+            let proxy = proxy.clone();
+            Rc::new(move |id| {
+                let proxy = proxy.clone();
+                glib::spawn_future_local(async move { tell(&proxy, id, "clicked").await });
+            })
+        };
+        let Some(list) = layout(&proxy, &click).await else {
             popmenu::settle();
             return;
         };
-        let mut list = Vec::new();
-        rows(&conn, &item.bus, &path, &reply.1, 0, &mut list);
-        while matches!(list.last(), Some(Row::Sep)) {
-            list.pop();
-        }
+        let live = popmenu::Live {
+            opened: {
+                let proxy = proxy.clone();
+                Box::new(move |id| {
+                    let _keep = &task;
+                    let (proxy, ask) = (proxy.clone(), ask.clone());
+                    glib::spawn_future_local(async move {
+                        if id != 0 {
+                            // Many apps fill a submenu only now. Not all of them say so, so look anyway.
+                            let _ = within(1500, proxy.call_method("AboutToShow", &(id,))).await;
+                            let _ = ask.try_send(());
+                        }
+                        tell(&proxy, id, "opened").await;
+                    });
+                })
+            },
+            closed: {
+                let proxy = proxy.clone();
+                Box::new(move |id| {
+                    let proxy = proxy.clone();
+                    glib::spawn_future_local(async move {
+                        // After the click that closed it: an app may drop the menu's rows once it's closed.
+                        glib::timeout_future(Duration::from_millis(150)).await;
+                        tell(&proxy, id, "closed").await;
+                    });
+                })
+            },
+        };
         let title = if item.title.is_empty() { item.id.clone() } else { item.title.clone() };
-        popmenu::show(&app, monitor, x, y, &title, list);
+        let Some(session) = popmenu::show_live(&app, monitor, x, y, &title, list, live) else { return };
+        SHOWN.with(|s| *s.borrow_mut() = Some((item.key.clone(), session)));
+        // Ends with the menu, which holds the other end.
+        while asked.recv().await.is_ok() {
+            glib::timeout_future(Duration::from_millis(40)).await;
+            kit::signals::pending(&asked);
+            let Some(list) = layout(&proxy, &click).await else { continue };
+            if !popmenu::refresh(session, list) {
+                break;
+            }
+        }
     });
 }
 
@@ -490,7 +572,54 @@ pub fn activate(app: &Rc<App>, index: usize, monitor: Option<gdk::Monitor>, x: f
 
 #[cfg(test)]
 mod tests {
-    use super::pixmap_len;
+    use super::*;
+
+    fn node(id: i32, props: &[(&str, Value<'_>)], kids: Vec<Node>) -> Node {
+        Node { id, props: props.iter().map(|(k, v)| (k.to_string(), v.try_to_owned().unwrap())).collect(), kids: kids.into_iter().map(|k| Value::from(k).try_to_owned().unwrap()).collect() }
+    }
+
+    fn named(id: i32, label: &str, kids: Vec<Node>) -> Node {
+        node(id, &[("label", label.into())], kids)
+    }
+
+    fn seen(rows: &[Row], depth: usize, out: &mut Vec<String>) {
+        for r in rows {
+            match r {
+                Row::Sep => out.push(format!("{}-", ">".repeat(depth))),
+                Row::Item { id, label, enabled, sub, .. } => {
+                    out.push(format!("{}{id} {label}{}{}", ">".repeat(depth), if *enabled { "" } else { " off" }, if sub.is_some() { " +" } else { "" }));
+                    if let Some(sub) = sub {
+                        seen(sub, depth + 1, out);
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_menu_in_a_menu_keeps_its_rows_to_itself() {
+        let line = |id| node(id, &[("type", "separator".into())], Vec::new());
+        let root = named(0, "", vec![
+            line(1),
+            named(2, "_Open", Vec::new()),
+            named(3, "More", vec![named(4, "Inside", vec![named(5, "Deep", Vec::new())]), line(6)]),
+            line(7),
+            line(8),
+            node(9, &[("label", "Later".into()), ("children-display", "submenu".into()), ("enabled", false.into())], Vec::new()),
+            node(10, &[("label", "Gone".into()), ("visible", false.into())], Vec::new()),
+            node(11, &[("label", "On".into()), ("toggle-type", "checkmark".into()), ("toggle-state", 1i32.into())], Vec::new()),
+            line(12),
+        ]);
+        let picked = Rc::new(std::cell::Cell::new(0));
+        let click: Rc<dyn Fn(i32)> = { let picked = picked.clone(); Rc::new(move |id| picked.set(id)) };
+        let rows = rows(&root, &click);
+        let mut out = Vec::new();
+        seen(&rows, 0, &mut out);
+        assert_eq!(out, ["2 Open", "3 More +", ">4 Inside +", ">>5 Deep", "-", "9 Later off +", "11 ✓  On"]);
+        let Row::Item { act, .. } = &rows[0] else { panic!() };
+        act();
+        assert_eq!(picked.get(), 2);
+    }
 
     #[test]
     fn rejects_invalid_pixmap_sizes_and_short_buffers() {
