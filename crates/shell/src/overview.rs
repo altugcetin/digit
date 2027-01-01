@@ -12,6 +12,7 @@ use crate::spaces::{self, Target};
 use crate::winshot::{Live, Picture, Want};
 use gtk::{cairo, gdk, gio, glib, graphene, gsk, pango, prelude::*};
 use gtk4_layer_shell::{Edge, KeyboardMode, Layer, LayerShell};
+use kit::corners::{Corner, Panel};
 use kit::motion::{self, Tween};
 use kit::palette::Palette;
 use std::cell::RefCell;
@@ -24,7 +25,7 @@ const MOST: usize = 10;
 const MINI_GAP: f64 = 14.0;
 const STRIP_TOP: f64 = 16.0;
 const CARD_TOP: f64 = 24.0;
-const CARD_BOTTOM: f64 = 30.0;
+const CARD_BOTTOM: f64 = 22.0;
 /// Between the cards.
 const GAP: f64 = 44.0;
 const ICON: f64 = 40.0;
@@ -42,6 +43,8 @@ const ELSEWHERE: Duration = Duration::from_millis(1000);
 const NOT_NOW: Duration = Duration::from_secs(3600);
 /// How long opening waits for the pictures of what's on the screen.
 const WAIT: Duration = Duration::from_millis(70);
+/// How often the windows are read while it's open.
+const AGAIN: Duration = Duration::from_millis(700);
 const OPEN_MS: i64 = 400;
 /// The compositor goes to another workspace under this in less.
 const CLOSE_MS: i64 = 340;
@@ -346,11 +349,10 @@ fn show(app: &Rc<App>, output: Option<String>) {
     let output = kit::screens::name(&monitor);
     let geo = monitor.geometry();
     let screen = Rect { x: geo.x().into(), y: geo.y().into(), w: geo.width().into(), h: geo.height().into() };
-    let covered = app.covered(&output);
     let window = gtk::Window::new();
     window.init_layer_shell();
-    // Under the notch and the dock, which rise over it, except over a fullscreen app.
-    window.set_layer(if covered { Layer::Overlay } else { Layer::Top });
+    // Over fullscreen apps too. The notch and the dock rise over it once it's there.
+    window.set_layer(Layer::Overlay);
     window.set_namespace(Some("digit-overview"));
     for e in [Edge::Top, Edge::Bottom, Edge::Left, Edge::Right] {
         window.set_anchor(e, true);
@@ -367,11 +369,18 @@ fn show(app: &Rc<App>, output: Option<String>) {
     wire(&st);
     ONE.with(|one| *one.borrow_mut() = Some(st.clone()));
     load(&st, kit::wm::windows(), false);
+    crate::dock::sink();
     window.present();
-    if !covered {
-        st.borrow_mut().lifted = true;
-        lift(app, &output, true);
-    }
+    keep_corners(&st);
+    // Windows that move or change size don't say so.
+    let weak = Rc::downgrade(&st);
+    glib::timeout_add_local(AGAIN, move || {
+        let Some(st) = weak.upgrade().filter(|st| st.borrow().open) else { return glib::ControlFlow::Break };
+        if !st.borrow().waiting {
+            refresh(&st);
+        }
+        glib::ControlFlow::Continue
+    });
     let weak = Rc::downgrade(&st);
     glib::timeout_add_local_once(WAIT, move || {
         if let Some(st) = weak.upgrade() {
@@ -379,6 +388,21 @@ fn show(app: &Rc<App>, output: Option<String>) {
         }
     });
     begin(&st, false);
+}
+
+/// The corners of the screen stay within reach: what opens this closes it again there.
+fn keep_corners(st: &Shared) {
+    let s = st.borrow();
+    let Some(surface) = s.window.surface() else { return };
+    let (w, h) = (s.screen.w as i32, s.screen.h as i32);
+    let region = cairo::Region::create_rectangle(&cairo::RectangleInt::new(0, 0, w, h));
+    for (corner, panel) in Corner::ALL.into_iter().zip(s.app.prefs.borrow().corners_on(&s.output)) {
+        if panel != Panel::None {
+            let (x, y) = (if corner.is_left() { 0 } else { w - 2 }, if corner.is_top() { 0 } else { h - 2 });
+            let _ = region.subtract_rectangle(&cairo::RectangleInt::new(x, y, 2, 2));
+        }
+    }
+    surface.set_input_region(Some(&region));
 }
 
 fn lift(app: &App, output: &str, on: bool) {
@@ -460,7 +484,7 @@ fn load(st: &Shared, mut windows: Vec<kit::wm::Win>, keep: bool) {
         s.settle.go(1.0, now, 300, motion::EMPHASIZED_DECEL);
     }
     let top = app.header();
-    let [left, right, bottom] = crate::dock::room(&s.output).map(f64::from);
+    let [left, right, bottom] = crate::dock::cover(&s.output, (sw, sh));
     s.frame = Frame::new(sw, sh, [left, top, right, bottom], s.cards.len());
     let last = s.cards.len().saturating_sub(1) as f64;
     if !keep {
@@ -890,6 +914,11 @@ fn close(st: &Shared, onto: usize) {
         s.at.go(onto as f64, now, CLOSE_MS - 60, motion::GENTLE);
         s.t.go(0.0, now, CLOSE_MS, motion::GENTLE);
         s.window.set_keyboard_mode(KeyboardMode::None);
+        // Over a fullscreen app neither shows.
+        let full = s.cards.get(onto).is_some_and(|c| c.windows.iter().any(|w| s.fills(w)));
+        if full && std::mem::take(&mut s.lifted) {
+            lift(&s.app, &s.output, false);
+        }
         if let Some(surface) = s.window.surface() {
             surface.set_input_region(Some(&cairo::Region::create()));
         }
@@ -919,6 +948,9 @@ fn end(st: &Shared) {
     window.set_visible(false);
     if lifted {
         lift(&app, &output, false);
+    } else {
+        // Closed before they rose.
+        crate::dock::lift(false);
     }
     window.destroy();
     drop(current);
@@ -943,6 +975,11 @@ fn kick(st: &Shared) {
         w.queue_draw();
         if s.waiting && s.ready {
             s.warmed += 1;
+            if s.warmed == WARM {
+                // It's on the screen by now, still unseen.
+                s.lifted = true;
+                lift(&s.app, &s.output, true);
+            }
             if s.warmed > WARM {
                 s.waiting = false;
                 s.t.go(1.0, now, OPEN_MS, motion::GENTLE);

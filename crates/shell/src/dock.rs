@@ -335,6 +335,17 @@ fn from_screen(side: Side, (x, y): (f64, f64), screen: (f64, f64)) -> (f64, f64)
     }
 }
 
+/// As [`room`], for what the dock is over while it's lifted: it's out then, auto-hiding or not.
+pub fn cover(output: &str, screen: (f64, f64)) -> [f64; 3] {
+    let on = current().is_some_and(|st| st.try_borrow().is_ok_and(|s| s.output == output));
+    match seen(screen).filter(|_| on) {
+        Some(("left", reach, _)) => [reach, 0.0, 0.0],
+        Some(("right", reach, _)) => [0.0, reach, 0.0],
+        Some((_, reach, _)) => [0.0, 0.0, reach],
+        None => [0.0; 3],
+    }
+}
+
 /// The dock as the app grid sees it on a screen `screen` big: its side ("bottom", "left" or
 /// "right"), how far in from that edge it reaches, and its apps' ids and icon centres.
 pub fn seen(screen: (f64, f64)) -> Option<(&'static str, f64, Vec<(String, (f64, f64))>)> {
@@ -474,15 +485,27 @@ pub fn keep_incoming() -> bool {
     true
 }
 
+/// Puts the dock under what's about to open over the whole screen on its own layer: [`lift`] then
+/// brings it up over that, as what comes to a layer last is on top.
+pub fn sink() {
+    let Some(st) = current() else { return };
+    let mut s = st.borrow_mut();
+    if s.lifted.is_none() && s.window.layer() == Layer::Overlay {
+        s.lifted = Some(Layer::Overlay);
+        s.window.set_layer(Layer::Top);
+    }
+}
+
 /// Shows the dock over the app grid while it's open (`on`), so apps can be dragged between them.
 pub fn lift(on: bool) {
     let Some(st) = current() else { return };
     {
         let mut s = st.borrow_mut();
-        if on && s.lifted.is_none() {
-            s.lifted = Some(s.window.layer());
+        if on {
+            let layer = s.window.layer();
+            s.lifted.get_or_insert(layer);
             s.window.set_layer(Layer::Overlay);
-        } else if !on && let Some(layer) = s.lifted.take() {
+        } else if let Some(layer) = s.lifted.take() {
             s.window.set_layer(layer);
         }
     }
