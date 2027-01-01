@@ -13,6 +13,40 @@ const BREAK: f64 = 60.0;
 /// Each ring's glyph and name, in their order.
 pub(crate) const RINGS: [(&str, &str); 4] = [("memory", "CPU"), ("memory_alt", "Memory"), ("developer_board", "GPU"), ("device_thermostat", "Temp")];
 
+/// The network's place after the rings, and its glyph and name. Only the desktop widget has it.
+pub(crate) const NET: usize = 4;
+const NET_LOOK: (&str, &str) = ("swap_vert", "Network");
+/// The least the network's ring and chart count as full, in bytes a second.
+const NET_LEAST: f64 = 1e6;
+
+pub(crate) fn look(kind: usize) -> (&'static str, &'static str) {
+    RINGS.get(kind).copied().unwrap_or(NET_LOOK)
+}
+
+/// "940 KB/s", "4.2 MB/s".
+pub(crate) fn speed(bytes: f64) -> String {
+    if bytes >= 99.5e6 {
+        format!("{:.0} MB/s", bytes / 1e6)
+    } else if bytes >= 999.5e3 {
+        format!("{:.1} MB/s", bytes / 1e6)
+    } else {
+        format!("{:.0} KB/s", bytes / 1e3)
+    }
+}
+
+/// A round speed that `peak` fits under: the network has no most of its own.
+fn full(peak: f64) -> f64 {
+    let peak = peak.max(NET_LEAST);
+    let ten = 10f64.powf(peak.log10().floor());
+    [1.0, 2.0, 5.0, 10.0].into_iter().map(|k| k * ten).find(|f| *f >= peak).unwrap_or(peak)
+}
+
+/// How full the network's ring is with `down` coming in: against the last ten minutes' most.
+pub(crate) fn net_share(down: f64) -> f64 {
+    let peak = crate::sysmon::since(crate::sysmon::now() - span(false)).iter().filter_map(|r| r.stats.down).fold(down, f64::max);
+    (down / full(peak)).clamp(0.0, 1.0)
+}
+
 /// The spans to choose from, the longer one last: whether it's the hour, and its label.
 pub(crate) const SPANS: [(bool, &str); 2] = [(false, "10 min"), (true, "1 hour")];
 
@@ -52,12 +86,13 @@ fn span(hour: bool) -> f64 {
     if hour { 3600.0 } else { 600.0 }
 }
 
-/// What ring `kind` shows of a reading, 0 to 1 of its chart.
+/// What ring `kind` shows of a reading, 0 to 1 of its chart; the network in bytes a second.
 pub(crate) fn value(kind: usize, s: &Stats) -> Option<f64> {
     match kind {
         0 => Some(s.cpu),
         1 => (s.total > 0.0).then_some(s.mem),
         2 => s.gpu,
+        NET => s.down,
         _ => s.temp.map(|t| (t / 100.0).clamp(0.0, 1.0)),
     }
 }
@@ -67,6 +102,7 @@ pub(crate) fn words(kind: usize, s: &Stats) -> String {
     match kind {
         1 => format!("{:.1} GB", s.used),
         3 => format!("{:.0}°", s.temp.unwrap_or(0.0)),
+        NET => speed(s.down.unwrap_or(0.0)),
         _ => format!("{:.0}%", value(kind, s).unwrap_or(0.0) * 100.0),
     }
 }
@@ -77,6 +113,7 @@ pub(crate) fn view(kind: usize, readings: &[Reading], hour: bool, to: f64) -> Vi
     let from = to - span(hour);
     let start = readings.iter().take_while(|r| r.at < from).count().saturating_sub(1);
     let shown = &readings[start..];
+    let top = if kind == NET { full(shown.iter().filter_map(|r| r.stats.down).fold(0.0, f64::max)) } else { 1.0 };
     let mut marks: Vec<Mark> = Vec::new();
     for (i, r) in shown.iter().enumerate() {
         let Some(v) = value(kind, &r.stats) else {
@@ -89,7 +126,7 @@ pub(crate) fn view(kind: usize, readings: &[Reading], hour: bool, to: f64) -> Vi
         if let Some(m) = marks.last_mut().filter(|_| gap) {
             m.end = true;
         }
-        marks.push(Mark { at: r.at, value: v, alt: false, end: r.end });
+        marks.push(Mark { at: r.at, value: v / top, alt: false, end: r.end });
     }
     // The average and the peak, over the readings in the span.
     let within: Vec<&Reading> = shown.iter().filter(|r| r.at >= from && value(kind, &r.stats).is_some()).collect();
@@ -106,17 +143,19 @@ pub(crate) fn view(kind: usize, readings: &[Reading], hour: bool, to: f64) -> Vi
             0 => avg.cpu = mean,
             1 => avg.used = mean,
             2 => avg.gpu = Some(mean),
+            NET => avg.down = Some(mean),
             _ => avg.temp = Some(mean),
         }
         let when = kit::clock::unix(peak.at as i64);
         format!("Average {} · peak {} at {when}", words(kind, &avg), words(kind, &peak.stats))
     });
     let total = readings.last().map(|r| r.stats.total).unwrap_or(0.0);
-    let (glyph, name) = RINGS[kind.min(3)];
-    let name = if kind == 3 { "Temperature" } else { name };
+    let (glyph, name) = look(kind);
+    let name = if kind == 3 { "Temperature" } else if kind == NET { "Download" } else { name };
     let scale = match kind {
         1 => [format!("{total:.0} GB"), format!("{:.0} GB", total / 2.0), "0 GB".into()],
         3 => ["100°".into(), "50°".into(), "0°".into()],
+        NET => [speed(top), speed(top / 2.0), "0".into()],
         _ => ["100%".into(), "50%".into(), "0%".into()],
     };
     View {
@@ -148,6 +187,16 @@ mod tests {
         let readings = [r(0.0, 0.1), r(5.0, 0.3), paused, r(20.0, 0.4), r(25.0, 0.5), r(200.0, 0.4), r(205.0, 0.3)];
         let v = view(0, &readings, false, 600.0);
         assert_eq!(v.marks.iter().map(|m| m.end).collect::<Vec<_>>(), [false, false, true, false, true, false, false]);
+    }
+
+    #[test]
+    fn the_network_is_drawn_against_a_round_speed_over_its_peak() {
+        let net = |at: f64, down: f64| { let mut r = r(at, 0.0); r.stats.down = Some(down); r };
+        let v = view(NET, &[net(0.0, 1.5e6), net(5.0, 3e6)], false, 600.0);
+        assert_eq!((v.scale, v.marks.iter().map(|m| m.value).collect::<Vec<_>>()), (["5.0 MB/s".into(), "2.5 MB/s".into(), "0".into()], vec![0.3, 0.6]));
+        assert!(v.note.unwrap().starts_with("Average 2.2 MB/s · peak 3.0 MB/s at "));
+        assert_eq!([0.0, 2e6, 2.1e6, 120e6].map(full), [1e6, 2e6, 5e6, 200e6]);
+        assert_eq!([0.0, 940e3, 4.24e6, 112e6].map(speed), ["0 KB/s", "940 KB/s", "4.2 MB/s", "112 MB/s"]);
     }
 
     #[test]

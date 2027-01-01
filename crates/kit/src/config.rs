@@ -157,6 +157,7 @@ pub struct Config {
     pub desktop_system_memory: bool,
     pub desktop_system_gpu: bool,
     pub desktop_system_temp: bool,
+    pub desktop_system_net: bool,
     pub desktop_screentime_bg: bool,
     /// Looks each song's lyrics up on lrc.red, unless they're in a file beside it. On unless turned off.
     pub desktop_lyrics_online: bool,
@@ -317,6 +318,7 @@ impl Default for Config {
             desktop_system_memory: true,
             desktop_system_gpu: true,
             desktop_system_temp: true,
+            desktop_system_net: false,
             desktop_screentime_bg: false,
             desktop_lyrics_online: true,
             desktop_lyrics_beat: true,

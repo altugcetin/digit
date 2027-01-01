@@ -1522,6 +1522,7 @@ fn option_glyph(key: &str) -> &'static str {
         "desktop_system_memory" => "memory_alt",
         "desktop_system_gpu" => "developer_board",
         "desktop_system_temp" => "device_thermostat",
+        "desktop_system_net" => "swap_vert",
         "desktop_lyrics_online" => "travel_explore",
         "desktop_lyrics_beat" => "graphic_eq",
         "desktop_lyrics_alone" => "visibility_off",
@@ -1540,7 +1541,7 @@ fn option_note(key: &str) -> &'static str {
 }
 
 /// The System widget's rings: one of them always stays on.
-const RINGS: [&str; 4] = ["desktop_system_cpu", "desktop_system_memory", "desktop_system_gpu", "desktop_system_temp"];
+const RINGS: [&str; 5] = ["desktop_system_cpu", "desktop_system_memory", "desktop_system_gpu", "desktop_system_temp", "desktop_system_net"];
 
 /// A desktop widget's settings, as a sheet: what it shows, its background, and (folded away)
 /// its color, font and background color. Each control works through `group`'s actions (see
@@ -1913,7 +1914,7 @@ const WIDGETS: [DeskWidget; 7] = [
         ink: "media",
     },
     DeskWidget { id: "weather", name: "Weather", places: CORNERS_ONLY, draw: draw_weather, options: &[("desktop_weather_bg", "Background", false)], ink: "weather" },
-    DeskWidget { id: "system", name: "System", places: CORNERS_ONLY, draw: draw_system, options: &[("desktop_system_cpu", "CPU", true), ("desktop_system_memory", "Memory", true), ("desktop_system_gpu", "GPU", true), ("desktop_system_temp", "Temperature", true), ("desktop_system_bg", "Background", false)], ink: "system" },
+    DeskWidget { id: "system", name: "System", places: CORNERS_ONLY, draw: draw_system, options: &[("desktop_system_cpu", "CPU", true), ("desktop_system_memory", "Memory", true), ("desktop_system_gpu", "GPU", true), ("desktop_system_temp", "Temperature", true), ("desktop_system_net", "Network", false), ("desktop_system_bg", "Background", false)], ink: "system" },
     DeskWidget { id: "screentime", name: "Screen Time", places: CORNERS_ONLY, draw: draw_screentime, options: &[("desktop_screentime_bg", "Background", false)], ink: "screentime" },
     // Large in the middle of the screen, compact in a corner.
     DeskWidget {

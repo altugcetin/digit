@@ -114,6 +114,7 @@ pub struct Prefs {
     pub desktop_system_memory: bool,
     pub desktop_system_gpu: bool,
     pub desktop_system_temp: bool,
+    pub desktop_system_net: bool,
     pub desktop_screentime_bg: bool,
     /// Looks each song's lyrics up on lrc.red, unless they're in a file beside it. On unless turned off.
     pub desktop_lyrics_online: bool,
@@ -255,6 +256,7 @@ impl From<&Config> for Prefs {
             desktop_system_memory: c.desktop_system_memory,
             desktop_system_gpu: c.desktop_system_gpu,
             desktop_system_temp: c.desktop_system_temp,
+            desktop_system_net: c.desktop_system_net,
             desktop_screentime_bg: c.desktop_screentime_bg,
             desktop_lyrics_online: c.desktop_lyrics_online,
             desktop_lyrics_beat: c.desktop_lyrics_beat,
@@ -300,9 +302,10 @@ pub const VOICE: [&str; 24] = [
 ];
 
 impl Prefs {
-    /// The System widget's rings it shows, by their place in `syschart::RINGS`.
+    /// The System widget's rings it shows, by their place in `syschart::RINGS`, the
+    /// network (`syschart::NET`) last.
     pub fn system_rings(&self) -> Vec<usize> {
-        [self.desktop_system_cpu, self.desktop_system_memory, self.desktop_system_gpu, self.desktop_system_temp].iter().enumerate().filter(|(_, on)| **on).map(|(i, _)| i).collect()
+        [self.desktop_system_cpu, self.desktop_system_memory, self.desktop_system_gpu, self.desktop_system_temp, self.desktop_system_net].iter().enumerate().filter(|(_, on)| **on).map(|(i, _)| i).collect()
     }
 
     /// Where each desktop widget sits on the screen `output` (see `kit::deskwidget::places`).

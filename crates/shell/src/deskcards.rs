@@ -167,7 +167,7 @@ impl Kind {
         match self {
             Kind::Media => (MEDIA_W, ART),
             Kind::Weather => (300.0, 64.0),
-            Kind::System => (4.0 * CELL, 100.0),
+            Kind::System => (MOST_RINGS as f64 * CELL, 100.0),
             Kind::ScreenTime => (SHOT_W, 150.0),
         }
     }
@@ -176,6 +176,13 @@ impl Kind {
 const ART: f64 = 112.0;
 const MEDIA_W: f64 = 380.0;
 const CELL: f64 = 92.0;
+/// The System widget's rings with the network's, which its surface has room for.
+const MOST_RINGS: usize = crate::syschart::RINGS.len() + 1;
+
+/// How wide the System widget is with its history open under `rings`.
+fn open_width(rings: usize) -> f64 {
+    rings.max(crate::syschart::RINGS.len()) as f64 * CELL
+}
 
 struct Card {
     kind: Kind,
@@ -423,7 +430,7 @@ pub(crate) fn named_rects(app: &App, output: &str, screen: (i32, i32)) -> Vec<(&
             if *k == Kind::System && rings == 0 {
                 return None;
             }
-            let wide = if *k == Kind::System && !open { rings as f64 * CELL } else { k.size().0 };
+            let wide = if *k != Kind::System { k.size().0 } else if open { open_width(rings) } else { rings as f64 * CELL };
             let (w, h) = (wide * scale, (k.size().1 + if open { k.reach() } else { 0.0 }) * scale);
             let (side, bottom) = dock_margins(output, top, left);
             let x = if left { side as f64 + AIR } else { screen.0 as f64 - side as f64 - AIR - w };
@@ -856,7 +863,7 @@ fn area(kind: Kind, top: bool, live: &Live, history: Option<&chart::View>, shown
     let reveal = if history.is_some() { live.usage.reveal.value(glib::monotonic_time()).clamp(0.0, 1.0) } else { 0.0 };
     let open = history.map_or(0.0, |v| chart::height(v.note.is_some()) * reveal);
     let narrow = shown as f64 * CELL;
-    let cw = narrow + (w - narrow) * reveal;
+    let cw = narrow + (open_width(shown) - narrow) * reveal;
     (if live.left { AIR } else { AIR + w - cw }, if top { rings } else { rings - open }, cw, h + open)
 }
 
@@ -1040,11 +1047,13 @@ fn system(s: &gtk::Snapshot, p: &Paint, app: &App, ink: Rgb, live: &mut Live, to
     st.gpu = st.gpu.map(|g| glides.at("gpu", g, 0.1, now));
     st.temp = st.temp.map(|t| glides.at("temp", t, 10.0, now));
     let hot = |v: f64, warn: f64| if v >= warn { RED } else { ink };
-    let values: [(f64, String, Rgb); 4] = [
+    let net = |v: Option<f64>, way: &str| v.map(|v| format!("{way} {}", crate::syschart::speed(v))).unwrap_or_else(|| "–".into());
+    let values: [(f64, String, Rgb); MOST_RINGS] = [
         (st.cpu, format!("{}%", (st.cpu * 100.0).round()), hot(st.cpu, 0.9)),
         (st.mem, if st.total > 0.0 { format!("{:.1} GB", st.used) } else { "–".into() }, hot(st.mem, 0.9)),
         (st.gpu.unwrap_or(0.0), st.gpu.map(|g| format!("{}%", (g * 100.0).round())).unwrap_or_else(|| "–".into()), hot(st.gpu.unwrap_or(0.0), 0.95)),
         ((st.temp.unwrap_or(0.0) / 100.0).clamp(0.0, 1.0), st.temp.map(|t| format!("{}°", t.round())).unwrap_or_else(|| "–".into()), hot(st.temp.unwrap_or(0.0) / 100.0, 0.85)),
+        (if shown.contains(&crate::syschart::NET) { crate::syschart::net_share(st.down.unwrap_or(0.0)) } else { 0.0 }, net(st.down, "↓"), ink),
     ];
     let ry = rings_top(top);
     let (w, h) = Kind::System.size();
@@ -1052,7 +1061,9 @@ fn system(s: &gtk::Snapshot, p: &Paint, app: &App, ink: Rgb, live: &mut Live, to
     let mut targets = Vec::new();
     let u = &live.usage;
     for (j, &i) in shown.iter().enumerate() {
-        let ((glyph, name), (frac, value, tint)) = (&crate::syschart::RINGS[i], &values[i]);
+        let ((glyph, name), (frac, value, tint)) = (crate::syschart::look(i), &values[i]);
+        // The network has both ways to tell.
+        let name = if i == crate::syschart::NET { net(st.up, "↑") } else { name.to_string() };
         let cx = x0 + CELL * (j as f64 + 0.5);
         let cy = ry + 26.0;
         let key = Spot::Ring(i);
@@ -1066,7 +1077,7 @@ fn system(s: &gtk::Snapshot, p: &Paint, app: &App, ink: Rgb, live: &mut Live, to
             draw::icon(s, p, cfg, glyph, 19.0, chosen, ink, cx, cy);
         });
         draw::text(s, p, cfg, value, 13.0, Face::Number(560), ink, cx - CELL / 2.0 + 3.0, cy + 39.0, CELL - 6.0, pango::Alignment::Center);
-        draw::text(s, p, cfg, name, 11.5, Face::Text(450), ink.alpha(0.72), cx - CELL / 2.0 + 3.0, cy + 56.0, CELL - 6.0, pango::Alignment::Center);
+        draw::text(s, p, cfg, &name, 11.5, Face::Text(450), ink.alpha(0.72), cx - CELL / 2.0 + 3.0, cy + 56.0, CELL - 6.0, pango::Alignment::Center);
         targets.push((key, (cx - CELL / 2.0, ry, CELL, h)));
     }
     if let Some(v) = history {
@@ -1077,7 +1088,9 @@ fn system(s: &gtk::Snapshot, p: &Paint, app: &App, ink: Rgb, live: &mut Live, to
         let look = chart::Look { widget: p.upcast_ref(), cfg, colors: Colors::ink(ink), round: app.round(), feel: &live.spots, now };
         let spans = crate::syschart::SPANS.map(|(hour, label)| (Spot::Span(hour), label, u.hour == hour));
         let mut hits = Vec::new();
-        chart::card(s, &look, v, &spans, AIR, y, Kind::System.size().0, reveal, u.drawn.value(now), 0.0, &mut hits);
+        let wide = open_width(shown.len());
+        let x = if live.left { AIR } else { AIR + w - wide };
+        chart::card(s, &look, v, &spans, x, y, wide, reveal, u.drawn.value(now), 0.0, &mut hits);
         targets.extend(hits.into_iter().map(|(k, x, y, w, h)| (k, (x, y, w, h))));
     }
     live.targets = targets;

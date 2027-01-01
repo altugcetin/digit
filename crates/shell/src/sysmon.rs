@@ -26,6 +26,9 @@ pub struct Stats {
     pub swap_total: f64,
     pub temp: Option<f64>,
     pub gpu: Option<f64>,
+    /// What came in and went out over the network, in bytes a second.
+    pub down: Option<f64>,
+    pub up: Option<f64>,
 }
 
 #[derive(Default)]
@@ -33,6 +36,7 @@ pub struct Sampler {
     last: Option<(u64, u64)>,
     hwmon: Option<Option<PathBuf>>,
     amd: Option<Option<PathBuf>>,
+    net: Option<(std::time::Instant, u64, u64)>,
 }
 
 fn cpu_times() -> Option<(u64, u64)> {
@@ -55,6 +59,20 @@ fn memory() -> Option<(f64, f64, f64, f64)> {
     let swap = get("SwapTotal:").unwrap_or(0.0);
     let free = get("SwapFree:").unwrap_or(0.0);
     Some(((total - avail) / 1048576.0, total / 1048576.0, (swap - free) / 1048576.0, swap / 1048576.0))
+}
+
+/// The bytes that came in and went out since the start, over the network's own devices: what
+/// goes through a VPN or a container passes one of them too.
+fn traffic() -> Option<(u64, u64)> {
+    let text = std::fs::read_to_string("/proc/net/dev").ok()?;
+    Some(traffic_in(&text, |name| Path::new("/sys/class/net").join(name).join("device").exists()))
+}
+
+fn traffic_in(text: &str, real: impl Fn(&str) -> bool) -> (u64, u64) {
+    text.lines().filter_map(|l| l.split_once(':')).filter(|(name, _)| real(name.trim())).fold((0, 0), |(down, up), (_, counts)| {
+        let n: Vec<u64> = counts.split_whitespace().map(|v| v.parse().unwrap_or(0)).collect();
+        (down + n.first().unwrap_or(&0), up + n.get(8).unwrap_or(&0))
+    })
 }
 
 fn find_hwmon() -> Option<PathBuf> {
@@ -94,6 +112,16 @@ impl Sampler {
             s.swap_used = swap_used;
             s.swap_total = swap_total;
             s.mem = (used / total.max(0.001)).clamp(0.0, 1.0);
+        }
+        if let Some((down, up)) = traffic() {
+            let now = std::time::Instant::now();
+            if let Some((at, was_down, was_up)) = self.net.replace((now, down, up)) {
+                let secs = now.duration_since(at).as_secs_f64();
+                // A device that went away took its count with it.
+                if secs > 0.1 && down >= was_down && up >= was_up {
+                    (s.down, s.up) = (Some((down - was_down) as f64 / secs), Some((up - was_up) as f64 / secs));
+                }
+            }
         }
         let hw = self.hwmon.get_or_insert_with(find_hwmon).clone();
         s.temp = hw.and_then(|p| std::fs::read_to_string(p.join("temp1_input")).ok()).and_then(|t| t.trim().parse::<f64>().ok()).map(|t| t / 1000.0);
@@ -224,11 +252,12 @@ thread_local! {
 /// Seconds between writes of the history, while it changes.
 const WRITE: u32 = 300;
 /// What the history's file starts with.
-const MAGIC: &[u8] = b"digit-system-history 1\n";
+const MAGIC: &[u8] = b"digit-system-history 2\n";
 /// A reading in the file: when (f64), then CPU, memory, memory used, memory there is,
-/// temperature and GPU (f32 each, the last two NaN when not known), then whether the readings
+/// temperature, GPU, network down and up (f32 each, from the temperature on NaN when not known),
+/// then whether the readings
 /// paused after it.
-const RECORD: usize = 8 + 6 * 4 + 1;
+const RECORD: usize = 8 + 8 * 4 + 1;
 
 /// The history's file, in the state folder, on this computer only.
 fn file() -> PathBuf {
@@ -240,7 +269,7 @@ fn encode<'a>(readings: impl Iterator<Item = &'a Reading>) -> Vec<u8> {
     for r in readings {
         let s = &r.stats;
         out.extend_from_slice(&r.at.to_le_bytes());
-        for v in [s.cpu, s.mem, s.used, s.total, s.temp.unwrap_or(f64::NAN), s.gpu.unwrap_or(f64::NAN)] {
+        for v in [s.cpu, s.mem, s.used, s.total, s.temp.unwrap_or(f64::NAN), s.gpu.unwrap_or(f64::NAN), s.down.unwrap_or(f64::NAN), s.up.unwrap_or(f64::NAN)] {
             out.extend_from_slice(&(v as f32).to_le_bytes());
         }
         out.push(r.end as u8);
@@ -256,10 +285,10 @@ fn decode(bytes: &[u8], from: f64) -> Vec<Reading> {
         .iter()
         .filter_map(|c| {
             let at = f64::from_le_bytes(c[..8].try_into().ok()?);
-            let v: Vec<f64> = c[8..32].as_chunks::<4>().0.iter().map(|b| f32::from_le_bytes(*b) as f64).collect();
+            let v: Vec<f64> = c[8..40].as_chunks::<4>().0.iter().map(|b| f32::from_le_bytes(*b) as f64).collect();
             let known = |x: f64| (!x.is_nan()).then_some(x);
-            let stats = Stats { cpu: v[0], mem: v[1], used: v[2], total: v[3], temp: known(v[4]), gpu: known(v[5]), ..Default::default() };
-            (at.is_finite() && at >= from).then_some(Reading { at, stats, end: c[32] != 0 })
+            let stats = Stats { cpu: v[0], mem: v[1], used: v[2], total: v[3], temp: known(v[4]), gpu: known(v[5]), down: known(v[6]), up: known(v[7]), ..Default::default() };
+            (at.is_finite() && at >= from).then_some(Reading { at, stats, end: c[40] != 0 })
         })
         .collect()
 }
@@ -484,8 +513,15 @@ mod tests {
     }
 
     #[test]
+    fn traffic_counts_only_real_devices() {
+        let text = "Inter-|   Receive |  Transmit\n face |bytes packets\n    lo: 900 1 0 0 0 0 0 0 900 1 0 0 0 0 0 0\n  eth0: 100 1 0 0 0 0 0 0 20 1 0 0 0 0 0 0\n wlan0:50 1 0 0 0 0 0 0 7 1 0 0 0 0 0 0\n   wg0: 80 1 0 0 0 0 0 0 9 1 0 0 0 0 0 0\n";
+        assert_eq!(traffic_in(text, |n| matches!(n, "eth0" | "wlan0")), (150, 27));
+        assert_eq!(traffic_in("", |_| true), (0, 0));
+    }
+
+    #[test]
     fn the_history_comes_back_from_its_file_as_it_was() {
-        let r = |at: f64, gpu: Option<f64>, end: bool| Reading { at, stats: Stats { cpu: 0.25, mem: 0.5, used: 8.0, total: 32.0, temp: Some(48.0), gpu, ..Default::default() }, end };
+        let r = |at: f64, gpu: Option<f64>, end: bool| Reading { at, stats: Stats { cpu: 0.25, mem: 0.5, used: 8.0, total: 32.0, temp: Some(48.0), gpu, down: gpu.map(|g| g * 4096.0), up: gpu, ..Default::default() }, end };
         let kept = [r(100.0, Some(0.75), false), r(105.0, None, true), r(200.0, Some(0.5), false)];
         let bytes = encode(kept.iter());
         assert_eq!(bytes.len(), MAGIC.len() + 3 * RECORD);
