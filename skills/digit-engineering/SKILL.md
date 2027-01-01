@@ -33,6 +33,7 @@ These come from the maintainer. Breaking one costs more than any feature gains.
 ## 3. GTK and layer-shell pitfalls
 
 - **Stacking:** inside one layer, the surface mapped later is on top. Pick layers on purpose. The app grid is `Layer::Top`; while the grid is open, the dock goes up to `Overlay` with `dock::lift(true)` and comes back down on close.
+- **Shell CSS goes at `style::SHEET`:** the user's `gtk.css` outranks `STYLE_PROVIDER_PRIORITY_APPLICATION`, so a theme could repaint the shell. `crates/shell/src/style.rs` resets every widget in the shell's windows first: a new window needs one of its classes, and nothing comes from GTK's theme, so write out sizes, focus rings and transitions.
 - **Live colours:** the user's `gtk.css` (USER priority) is read once at start, so `@accent_bg_color` goes stale when the accent changes. Use Digit's own `@d_accent` / `@d_on_accent`, which `kit::style` redefines live.
 - **Object data:** use `kit::tag::{set, get, has, clear}`. Never call raw `set_data`/`data`: reading a key with the wrong type is UB.
 - **Settings pictures** (`kit::pictures`) that use live colours register in `LIVE` and redraw through `redraw_live()`, which `refresh_brand` calls.

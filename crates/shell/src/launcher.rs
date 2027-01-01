@@ -580,7 +580,7 @@ impl Launcher {
         window.set_child(Some(&lift));
         let css = gtk::CssProvider::new();
         if let Some(display) = gdk::Display::default() {
-            gtk::style_context_add_provider_for_display(&display, &css, gtk::STYLE_PROVIDER_PRIORITY_APPLICATION + 1);
+            gtk::style_context_add_provider_for_display(&display, &css, crate::style::SHEET);
         }
         let state = Rc::new(RefCell::new(State {
             app: app.clone(),

@@ -136,7 +136,7 @@ impl Frost {
         let css = gtk::CssProvider::new();
         css.load_from_string(".digit-frost { backdrop-filter: blur(20px); }");
         #[allow(deprecated)]
-        pane.style_context().add_provider(&css, gtk::STYLE_PROVIDER_PRIORITY_APPLICATION);
+        pane.style_context().add_provider(&css, crate::style::SHEET);
         under.put(&pane, 0.0, 0.0);
         (overlay, Self(std::rc::Rc::new(Pane { pane, want: Cell::new(None), shown: Cell::new(None), pending: Cell::new(false) })))
     }

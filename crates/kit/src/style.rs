@@ -172,6 +172,9 @@ pub fn surfaces(look: &Look, accent: &str) -> [String; 5] {
     }
 }
 
+/// Where the shell's own CSS starts: above the user's gtk.css, whose theme is for apps.
+pub const SHELL: u32 = gtk::STYLE_PROVIDER_PRIORITY_USER + 1;
+
 /// Parts of GTK's own widgets that a desktop theme may paint in ways digit's controls never
 /// want. A dropdown shows its choice in a list row that GTK marks hovered while the list is
 /// open, and many themes fill hovered or selected rows with a bright selection color.
@@ -188,7 +191,7 @@ pub fn live_with(display: &gtk::gdk::Display, build: fn() -> String, changed: fn
 
 /// Keep shell widget glyphs (including lock and authentication views) in sync.
 pub fn live_glyphs(display: &gtk::gdk::Display, changed: fn()) {
-    live_at(display, || format!(".sym, .lock-glyph, .auth-mark {{ font-family: \"{}\"; }}", glyph_family()), changed, gtk::STYLE_PROVIDER_PRIORITY_APPLICATION + 3);
+    live_at(display, || format!(".sym, .lock-glyph, .auth-mark {{ font-family: \"{}\"; }}", glyph_family()), changed, SHELL + 2);
 }
 
 fn live_at(display: &gtk::gdk::Display, build: fn() -> String, changed: fn(), priority: u32) {
@@ -201,10 +204,10 @@ fn live_at(display: &gtk::gdk::Display, build: fn() -> String, changed: fn(), pr
     crate::tag::set(display, key, Vec::<gio::FileMonitor>::new());
     let provider = gtk::CssProvider::new();
     gtk::style_context_add_provider_for_display(display, &provider, priority);
-    // One display-wide override, above app CSS and the user's gtk.css.
+    // One display-wide override, above app CSS, the user's gtk.css and the shell's CSS.
     let overrides = crate::tag::get::<gtk::CssProvider>(display, "digit-style-overrides").unwrap_or_else(|| {
         let p = gtk::CssProvider::new();
-        gtk::style_context_add_provider_for_display(display, &p, gtk::STYLE_PROVIDER_PRIORITY_USER + 1);
+        gtk::style_context_add_provider_for_display(display, &p, SHELL + 3);
         crate::tag::set(display, "digit-style-overrides", p.clone());
         p
     });

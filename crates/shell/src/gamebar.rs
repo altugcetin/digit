@@ -304,7 +304,7 @@ fn build(app: &Rc<App>) -> Shared {
     window.set_child(Some(&overlay));
     let css = gtk::CssProvider::new();
     if let Some(display) = gdk::Display::default() {
-        gtk::style_context_add_provider_for_display(&display, &css, gtk::STYLE_PROVIDER_PRIORITY_APPLICATION + 1);
+        gtk::style_context_add_provider_for_display(&display, &css, crate::style::SHEET);
     }
     let saved = load();
     let st = Rc::new(RefCell::new(State {
@@ -436,11 +436,13 @@ fn present(st: &Shared) {
 fn restyle(s: &State) {
     let pal = s.app.gamebar_palette(s.app.palette.get());
     s.css.load_from_string(&format!(
-        "scrolledwindow.digit-notes, scrolledwindow.digit-notes > viewport, textview.digit-notes, textview.digit-notes > text {{ background: transparent; color: {}; caret-color: {}; font-family: \"{}\"; font-size: 14px; }} textview.digit-notes > text > selection {{ background: {}; }}",
+        "scrolledwindow.digit-notes, scrolledwindow.digit-notes > viewport, textview.digit-notes, textview.digit-notes > text {{ background: transparent; color: {}; caret-color: {}; font-family: \"{}\"; font-size: 14px; }} textview.digit-notes > text > selection {{ background: {}; }}
+        scrolledwindow.digit-notes > scrollbar slider {{ background: {}; border-radius: 99px; min-width: 4px; min-height: 36px; margin: 3px; }}",
         draw::css(pal.ink_main),
         draw::css(pal.accent),
         s.app.cfg.font,
         draw::css(pal.accent.alpha(0.32)),
+        draw::css(pal.ink_main.alpha(0.22)),
     ));
 }
 

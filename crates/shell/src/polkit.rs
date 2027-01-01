@@ -359,10 +359,14 @@ window.digit-auth {{ background: rgba(0,0,0,0.55); }}
 .auth-small {{ color: {faint}; font-size: 12px; }}
 .auth-mono {{ color: {meta}; font-size: 12px; font-family: "Rubik", monospace; background: alpha({main}, 0.06); border-radius: 10px; padding: 8px 10px; }}
 .auth-error {{ color: {risk}; font-size: 13px; }}
-.auth-card passwordentry, .auth-card dropdown > button {{ background: #161616; border-radius: 14px; border: none; box-shadow: none; outline: none; padding: 8px 12px; min-height: 26px; color: {main}; }}
-.auth-card passwordentry:focus-within {{ background: #1c1c1c; outline: none; box-shadow: inset 0 0 0 1px alpha({accent}, 0.55); }}
-.auth-card passwordentry text {{ outline: none; box-shadow: none; }}
-.auth-card button.pill {{ background: alpha({main}, 0.10); color: {main}; border-radius: 999px; padding: 7px 18px; border: none; box-shadow: none; font-weight: 520; }}
+.auth-card entry, .auth-card dropdown > button {{ background: #161616; border-radius: 14px; padding: 8px 12px; min-height: 26px; color: {main}; }}
+.auth-card entry:focus-within {{ background: #1c1c1c; box-shadow: inset 0 0 0 1px alpha({accent}, 0.55); }}
+.auth-card entry > text > selection {{ background: alpha({accent}, 0.32); }}
+.auth-card entry > image {{ color: {meta}; margin-left: 6px; }}
+.auth-card dropdown > button > box {{ border-spacing: 6px; font-weight: 520; }}
+.auth-card dropdown arrow {{ -gtk-icon-source: -gtk-icontheme("pan-down-symbolic"); min-width: 16px; min-height: 16px; }}
+.auth-card button:focus-visible {{ outline: 2px solid alpha({accent}, 0.7); outline-offset: 2px; }}
+.auth-card button.pill {{ background: alpha({main}, 0.10); color: {main}; border-radius: 999px; padding: 7px 18px; min-height: 24px; font-weight: 520; }}
 .auth-card button.pill {{ transition: background-color 160ms, transform 240ms cubic-bezier(0.05, 0.7, 0.1, 1); }}
 .auth-card button.pill:active {{ transform: scale(0.95); transition-duration: 160ms, 80ms; }}
 .auth-card button.pill:hover {{ background: alpha({main}, 0.16); }}
@@ -394,7 +398,7 @@ fn show(request: &Request, id: u64) -> Option<Dialog> {
     let display = gdk::Display::default()?;
     let provider = gtk::CssProvider::new();
     provider.load_from_string(&css(&app));
-    gtk::style_context_add_provider_for_display(&display, &provider, gtk::STYLE_PROVIDER_PRIORITY_APPLICATION + 2);
+    gtk::style_context_add_provider_for_display(&display, &provider, crate::style::SHEET);
     let window = gtk::Window::new();
     window.init_layer_shell();
     window.set_layer(Layer::Overlay);

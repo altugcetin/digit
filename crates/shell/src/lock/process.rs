@@ -176,6 +176,7 @@ pub fn run() -> Result<(), String> {
     kit::motion::refresh();
     let app = App::new(crate::config::load(), None);
     if let Some(display) = gdk::Display::default() {
+        crate::style::install(&display);
         crate::icons::install(&display);
         kit::style::live_glyphs(&display, draw::glyphs_changed);
     }

@@ -94,12 +94,13 @@ fn show(app: &Rc<App>, receiver: &Receiver) -> Option<gtk::Window> {
         .device-support .title {{ font-size: 20px; font-weight: 650; }}
         .device-support .detail {{ color: {}; }}
         .device-support .hint {{ color: {}; font-size: 13px; }}
-        .device-support button.pill {{ padding: 8px 14px; background: {}; color: {}; border: none; border-radius: 999px; box-shadow: none; font-size: 13px; }}
+        .device-support button.pill {{ padding: 8px 14px; background: {}; color: {}; border-radius: 999px; min-height: 24px; font-size: 13px; font-weight: 520; transition: filter 160ms; }}
+        .device-support button.pill:focus-visible {{ outline: 2px solid {}; outline-offset: 2px; }}
         .device-support button.pill.accent {{ background: {}; color: {}; }}
         .device-support button.pill:hover {{ filter: brightness(1.15); }}
     "#, c(pal.body), c(pal.ink_main), 26.0 * app.round(), app.cfg.font, c(pal.ink_sec), c(pal.ink_meta),
-        c(pal.tile(0.09)), c(pal.ink_main), c(pal.accent), c(pal.on_accent)));
-    gtk::style_context_add_provider_for_display(&display, &provider, gtk::STYLE_PROVIDER_PRIORITY_APPLICATION + 2);
+        c(pal.tile(0.09)), c(pal.ink_main), c(pal.accent.alpha(0.7)), c(pal.accent), c(pal.on_accent)));
+    gtk::style_context_add_provider_for_display(&display, &provider, crate::style::SHEET);
     window.connect_hide(move |_| gtk::style_context_remove_provider_for_display(&display, &provider));
     for (button, choice) in [(yes, Some(true)), (never, Some(false)), (no.clone(), None)] {
         let weak = Rc::downgrade(app);

@@ -412,7 +412,7 @@ fn build(app: &Rc<App>) -> Shared {
     let css = gtk::CssProvider::new();
     css.load_from_string("text.appgrid-search { background: none; color: rgba(255,255,255,0.95); caret-color: white; font-size: 14px; } text.appgrid-search placeholder { color: rgba(255,255,255,0.55); } text.appgrid-search selection { background: rgba(255,255,255,0.3); }");
     #[allow(deprecated)]
-    search.style_context().add_provider(&css, gtk::STYLE_PROVIDER_PRIORITY_APPLICATION);
+    search.style_context().add_provider(&css, crate::style::SHEET);
     let layers = gtk::Overlay::new();
     layers.set_child(Some(&paint));
     layers.add_overlay(&search);

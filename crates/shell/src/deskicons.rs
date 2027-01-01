@@ -489,7 +489,7 @@ pub fn style(display: &gdk::Display) {
     gtk::style_context_add_provider_for_display(
         display,
         &css,
-        gtk::STYLE_PROVIDER_PRIORITY_APPLICATION,
+        crate::style::SHEET,
     );
 }
 

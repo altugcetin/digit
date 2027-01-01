@@ -335,17 +335,18 @@ fn style(app: &App) {
         .lock-name {{ font-family: \"{font}\"; font-size: 18px; font-weight: 600; color: white; }}
         .lock-entry {{ font-family: \"{font}\"; font-size: 15px; min-height: 40px; min-width: 260px; border-radius: 20px; padding: 0 16px; color: white; background: rgba(255,255,255,0.16); border: 1px solid rgba(255,255,255,0.16); box-shadow: none; outline: none; caret-color: white; }}
         .lock-entry:focus-within {{ background: rgba(255,255,255,0.22); border-color: rgba(255,255,255,0.32); }}
-        .lock-entry text placeholder {{ color: rgba(255,255,255,0.6); }}
+        .lock-entry text placeholder {{ color: rgba(255,255,255,0.6); opacity: 0.55; }}
+        .lock-entry text selection {{ background: rgba(255,255,255,0.32); }}
         .lock-entry image {{ color: rgba(255,255,255,0.8); }}
         .lock-status {{ font-family: \"{font}\"; font-size: 13px; color: rgba(255,255,255,0.72); min-height: 18px; }}
         .lock-status.error {{ color: #ffb4ab; }}
-        .lock-action {{ min-width: 44px; min-height: 44px; padding: 0; border-radius: 22px; border: none; box-shadow: none; outline: none; background: rgba(255,255,255,0.13); color: white; }}
+        .lock-action {{ min-width: 44px; min-height: 44px; padding: 0; border-radius: 22px; border: none; box-shadow: none; outline: none; background: rgba(255,255,255,0.13); color: white; transition: background-color 160ms; }}
         .lock-action:hover {{ background: rgba(255,255,255,0.24); }}
         .lock-action:active {{ background: rgba(255,255,255,0.32); }}
-        .lock-glyph {{ font-family: \"{icons}\"; font-size: 21px; color: white; }}
+        .lock-glyph {{ font-family: \"{icons}\"; font-size: 21px; font-weight: 700; color: white; }}
         .lock-caption {{ font-family: \"{font}\"; font-size: 12px; color: rgba(255,255,255,0.78); }}"
     ));
-    gtk::style_context_add_provider_for_display(&display, &css, gtk::STYLE_PROVIDER_PRIORITY_APPLICATION + 2);
+    gtk::style_context_add_provider_for_display(&display, &css, crate::style::SHEET);
 }
 
 /// This session, as logind knows it.
