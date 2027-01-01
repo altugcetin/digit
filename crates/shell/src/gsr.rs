@@ -322,10 +322,10 @@ fn argv(mode: Mode, target: &str, region: Option<&str>) -> Result<(Vec<String>, 
     }
     a.extend(["-cursor".into(), if kit::prefs::flag(&t, "rec_cursor", true) { "yes" } else { "no" }.into()]);
     let mut audio = Vec::new();
-    if kit::prefs::flag(&t, "rec_system_audio", true) {
+    if Sound::System.on() {
         audio.push("default_output");
     }
-    if kit::prefs::flag(&t, "rec_mic", false) {
+    if Sound::Mic.on() {
         audio.push("default_input");
     }
     if !audio.is_empty() {
@@ -358,6 +358,40 @@ fn argv(mode: Mode, target: &str, region: Option<&str>) -> Result<(Vec<String>, 
     }
     a.extend(["-ipc".into(), socket().to_string_lossy().into_owned()]);
     Ok((a, replay))
+}
+
+/// A sound that is recorded with the picture, or not.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum Sound {
+    System,
+    Mic,
+}
+
+impl Sound {
+    pub fn on(self) -> bool {
+        let (key, default) = self.key();
+        kit::prefs::flag(&crate::config::table(), key, default)
+    }
+
+    fn key(self) -> (&'static str, bool) {
+        match self {
+            Self::System => kit::prefs::REC_SYSTEM,
+            Self::Mic => kit::prefs::REC_MIC,
+        }
+    }
+
+    /// Turns it on or off, in what is being recorded now too. A sound the recorder didn't begin
+    /// with it can't take in any more; that one is in the next recording.
+    pub fn flip(self) {
+        let on = !self.on();
+        if let Err(e) = crate::config::put(self.key().0, on.into()) {
+            notify("Could not save", &e);
+            return;
+        }
+        if let Some((pid, _)) = identity() {
+            gio::spawn_blocking(move || crate::audio::tape(pid, self == Self::System, !on, Duration::ZERO));
+        }
+    }
 }
 
 pub fn start(app: &Rc<App>, mode: Mode) {
@@ -414,6 +448,10 @@ fn start_on(app: &Rc<App>, mode: Mode, pick: Option<&'static str>) {
         ENGINE.with(|e| e.borrow_mut().run = Some(run));
         save();
         changed();
+        // The sound server remembers that a stream was muted and begins the next one that way.
+        for sound in [Sound::System, Sound::Mic].into_iter().filter(|s| s.on()) {
+            gio::spawn_blocking(move || crate::audio::tape(pid, sound == Sound::System, false, Duration::from_secs(5)));
+        }
         let _ = p.wait_future().await;
         ended((pid, now));
     });

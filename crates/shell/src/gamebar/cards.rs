@@ -37,6 +37,7 @@ pub enum Rec {
     Save,
     Replay,
     Pause,
+    Sound(gsr::Sound),
     Folder,
     Settings,
 }
@@ -157,7 +158,7 @@ fn mix_rows(d: &Data) -> usize {
 pub fn height(st: &State, kind: Kind) -> f64 {
     let d = &st.data;
     match kind {
-        Kind::Recorder => HEAD + 200.0,
+        Kind::Recorder => HEAD + 242.0,
         Kind::Resources => HEAD + 2.0 + TAB_H + 14.0 + VALUE_H + GRAPH_H + PAD,
         Kind::Mixer => {
             let apps = d.mix.as_ref().map_or(0, |m| m.apps.len());
@@ -216,17 +217,21 @@ pub fn items(st: &State, kind: Kind, w: f64) -> Vec<Item> {
             for (i, r) in [Rec::Region, Rec::Screen, Rec::Record, Rec::Save].into_iter().enumerate() {
                 out.push(item(Hit::Rec(r), PAD + i as f64 * (bw + 10.0), HEAD + 24.0, bw, 60.0));
             }
+            let half = (w - 2.0 * PAD - 8.0) / 2.0;
+            for (i, sound) in [gsr::Sound::System, gsr::Sound::Mic].into_iter().enumerate() {
+                out.push(item(Hit::Rec(Rec::Sound(sound)), PAD + i as f64 * (half + 8.0), HEAD + 110.0, half, PILL_H));
+            }
             let status = gsr::status();
             let mut x = PAD;
             for (r, label) in [(Rec::Replay, Some(replay_label(status))), (Rec::Pause, pause_label(status))] {
                 let Some(label) = label else { continue };
                 let pw = pill_w(st, label) + if r == Rec::Replay { 22.0 } else { 0.0 };
-                out.push(item(Hit::Rec(r), x, HEAD + 110.0, pw, PILL_H));
+                out.push(item(Hit::Rec(r), x, HEAD + 152.0, pw, PILL_H));
                 x += pw + 8.0;
             }
             let fw = pill_w(st, "Open recordings folder") + 22.0;
-            out.push(item(Hit::Rec(Rec::Folder), PAD, HEAD + 152.0, fw, PILL_H));
-            out.push(item(Hit::Rec(Rec::Settings), PAD + fw + 8.0, HEAD + 152.0, PILL_H + 8.0, PILL_H));
+            out.push(item(Hit::Rec(Rec::Folder), PAD, HEAD + 194.0, fw, PILL_H));
+            out.push(item(Hit::Rec(Rec::Settings), PAD + fw + 8.0, HEAD + 194.0, PILL_H + 8.0, PILL_H));
         }
         Kind::Resources => {
             let tabs = d.tabs();
@@ -423,6 +428,19 @@ pub fn draw(st: &State, s: &gtk::Snapshot, kind: Kind, pal: &Palette, w: f64, h:
                         ink.button(it, replay, |tint| {
                             ink.face(it, "replay", 16.0, false, tint, it.x + 18.0, mid);
                             ink.text(replay_label(status), 13.0, Face::Text(560), tint, it.x + 30.0, mid, it.w - 34.0, left);
+                        });
+                    }
+                    Rec::Sound(sound) => {
+                        let (on, mid) = (sound.on(), it.y + it.h / 2.0);
+                        let (glyph, label) = match (sound, on) {
+                            (gsr::Sound::System, true) => ("volume_up", "System sound"),
+                            (gsr::Sound::System, false) => ("volume_off", "System sound"),
+                            (gsr::Sound::Mic, true) => ("mic", "Microphone"),
+                            (gsr::Sound::Mic, false) => ("mic_off", "Microphone"),
+                        };
+                        ink.button(it, on, |tint| {
+                            ink.face(it, glyph, 17.0, on, tint, it.x + 19.0, mid);
+                            ink.text(label, 13.0, Face::Text(560), tint, it.x + 32.0, mid, it.w - 38.0, left);
                         });
                     }
                     Rec::Pause => ink.pill(it, pause_label(status).unwrap_or(""), false),

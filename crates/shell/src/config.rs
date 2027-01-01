@@ -415,6 +415,17 @@ pub fn table() -> std::rc::Rc<toml::Table> {
     }
 }
 
+/// Saves one setting; [`table`] has it at once, before the change to the file is heard of.
+pub fn put(key: &str, value: toml::Value) -> Result<(), String> {
+    kit::prefs::set(key, value.clone())?;
+    TABLE.with(|t| {
+        let mut table = toml::Table::clone(&t.borrow());
+        table.insert(key.into(), value);
+        *t.borrow_mut() = std::rc::Rc::new(table);
+    });
+    Ok(())
+}
+
 #[cfg(test)]
 fn update(last: &mut Config, text: &str) -> Result<(), toml::de::Error> {
     *last = toml::from_str(text)?;

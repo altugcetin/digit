@@ -332,6 +332,20 @@ impl Link {
         Some(mix)
     }
 
+    /// Mutes what the program `pid` records of the computer's own sound, or else of a microphone.
+    /// Whether it records any.
+    fn tape(&mut self, pid: i32, system: bool, mute: bool) -> Option<bool> {
+        self.send(protocol::Command::GetSourceInfoList)?;
+        let (_, sources) = protocol::read_reply_message::<protocol::SourceInfoList>(&mut self.sock, self.version).ok()?;
+        self.send(protocol::Command::GetSourceOutputInfoList)?;
+        let (_, outputs) = protocol::read_reply_message::<protocol::SourceOutputInfoList>(&mut self.sock, self.version).ok()?;
+        let monitor = |index: u32| sources.iter().any(|s| s.index == index && s.monitor_of_sink_index.is_some());
+        let of = |props: &protocol::Props| String::from_utf8_lossy(props.get(protocol::Prop::ApplicationProcessId).unwrap_or_default()).trim_end_matches('\0').parse::<i32>().ok();
+        let mine: Vec<u32> = outputs.iter().filter(|o| of(&o.props) == Some(pid) && monitor(o.source_index) == system).map(|o| o.index).collect();
+        for index in &mine { self.guard(*index, mute)?; }
+        Some(!mine.is_empty())
+    }
+
     fn set(&mut self, input: bool, device: bool, ch: &Channel, level: Option<f64>, mute: Option<bool>) -> Option<()> {
         use protocol::{Command as C, SetDeviceMuteParams as DM, SetDeviceVolumeParams as DV, SetStreamMuteParams as SM, SetStreamVolumeParams as SV};
         if let Some(level) = level {
@@ -437,6 +451,20 @@ pub fn mix(input: bool) -> Option<Mix> {
 /// Sets one mixer row's level and/or mute. Blocks; run it off the main thread.
 pub fn set_channel(input: bool, device: bool, ch: &Channel, level: Option<f64>, mute: Option<bool>) -> bool {
     Link::open("digit-mixer").and_then(|mut l| l.set(input, device, ch, level, mute)).is_some()
+}
+
+/// Mutes what the recorder `pid` records of the computer's own sound, or else of the microphone,
+/// waiting up to `patience` for it to begin. Whether it records any. Blocks; run it off the main
+/// thread.
+pub fn tape(pid: i32, system: bool, mute: bool, patience: Duration) -> bool {
+    let until = std::time::Instant::now() + patience;
+    let Some(mut link) = Link::open("digit-recorder") else { return false };
+    loop {
+        match link.tape(pid, system, mute) {
+            Some(false) if std::time::Instant::now() < until => std::thread::sleep(Duration::from_millis(60)),
+            found => return found.unwrap_or(false),
+        }
+    }
 }
 
 /// The name the rest of the shell shows for an app stream.

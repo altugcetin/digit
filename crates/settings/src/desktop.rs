@@ -2662,8 +2662,8 @@ fn recording_capture(body: &gtk::Box, t: &toml::Table) {
 
 fn recording_sound(body: &gtk::Box, t: &toml::Table) {
     let sound = section(body, "Sound");
-    toggle(&sound, "volume_up", "System sound", "", "rec_system_audio", prefs::get_bool(t, "rec_system_audio", true));
-    toggle(&sound, "mic", "Microphone", "", "rec_mic", prefs::get_bool(t, "rec_mic", false));
+    toggle(&sound, "volume_up", "System sound", "", kit::prefs::REC_SYSTEM.0, prefs::get_bool(t, kit::prefs::REC_SYSTEM.0, kit::prefs::REC_SYSTEM.1));
+    toggle(&sound, "mic", "Microphone", "", kit::prefs::REC_MIC.0, prefs::get_bool(t, kit::prefs::REC_MIC.0, kit::prefs::REC_MIC.1));
 }
 
 fn recording_replay(body: &gtk::Box, t: &toml::Table) {

@@ -965,6 +965,7 @@ fn press(st: &Shared, hit: Hit) {
             Rec::Pause => {
                 gsr::pause();
             }
+            Rec::Sound(sound) => sound.flip(),
             Rec::Folder => {
                 close(st);
                 gsr::open_folder();
