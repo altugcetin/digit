@@ -65,6 +65,17 @@ fn between(a: Rect, b: Rect, t: f64) -> Rect {
     Rect { x: mix(a.x, b.x, t), y: mix(a.y, b.y, t), w: mix(a.w, b.w, t), h: mix(a.h, b.h, t) }
 }
 
+/// One thing drawn as strong as `a`.
+fn faded(s: &gtk::Snapshot, a: f64, draw: impl FnOnce()) {
+    if a < 1.0 {
+        s.push_opacity(a);
+    }
+    draw();
+    if a < 1.0 {
+        s.pop();
+    }
+}
+
 fn gsk_rect(r: Rect) -> graphene::Rect {
     graphene::Rect::new(r.x as f32, r.y as f32, r.w as f32, r.h as f32)
 }
@@ -1170,52 +1181,49 @@ impl State {
             let t = self.t.value(now).clamp(0.0, 1.0);
             self.scene(s, now, t, (t / VEIL).min(1.0));
         } else if self.ready {
-            self.scene(s, now, 1.0, UNSEEN);
+            s.push_opacity(UNSEEN);
+            self.scene(s, now, 1.0, 1.0);
+            s.pop();
         }
     }
 
-    /// All of it `t` of the way open, as strong as `veil`.
+    /// All of it `t` of the way open, with what's behind the windows as strong as `veil`. The
+    /// windows start and end right over the real ones, and fading everything at once takes long.
     fn scene(&self, s: &gtk::Snapshot, now: i64, t: f64, veil: f64) {
         let pal = self.app.palette_at(now);
         if veil < 0.003 {
             return;
         }
         let all = graphene::Rect::new(0.0, 0.0, self.screen.w as f32, self.screen.h as f32);
-        if veil < 1.0 {
-            s.push_opacity(veil);
-        }
-        match &self.blurred {
-            Some(b) => {
-                s.append_texture(b, &all);
-                s.append_color(&gdk::RGBA::new(0.0, 0.0, 0.0, 0.42), &all);
-            }
+        faded(s, veil, || match &self.blurred {
+            Some(b) => s.append_texture(b, &all),
             None => s.append_color(&pal.body.alpha(1.0).rgba(), &all),
+        });
+        if self.blurred.is_some() {
+            s.append_color(&gdk::RGBA::new(0.0, 0.0, 0.0, (0.42 * veil) as f32), &all);
         }
         let at = self.at.value(now);
         for (i, card) in self.cards.iter().enumerate() {
             let on = self.frame.card(i, at, t);
             if on.x < self.screen.w && on.x + on.w > 0.0 {
-                self.card(s, card, i, on, t, now, &pal);
+                self.card(s, card, i, on, (t, veil), now, &pal);
             }
         }
         self.strip(s, at, t, now, &pal);
         if let (Some(r), Some(w)) = (self.lifted_rect(now), self.drag.as_ref().and_then(|d| self.shot(d.window))) {
             self.picture(s, w, r, 1.0, &pal, false);
         }
-        if veil < 1.0 {
-            s.pop();
-        }
     }
 
     #[allow(clippy::too_many_arguments)]
-    fn card(&self, s: &gtk::Snapshot, card: &Card, i: usize, on: Rect, t: f64, now: i64, pal: &Palette) {
+    fn card(&self, s: &gtk::Snapshot, card: &Card, i: usize, on: Rect, (t, veil): (f64, f64), now: i64, pal: &Palette) {
         let shape = draw::round(on.x, on.y, on.w, on.h, 26.0 * self.app.round() * t);
         s.push_rounded_clip(&shape);
         let k = (on.w / self.screen.w) as f32;
-        match &self.wallpaper {
+        faded(s, veil, || match &self.wallpaper {
             Some((texture, r)) => s.append_texture(texture, &graphene::Rect::new(on.x as f32 + r.x() * k, on.y as f32 + r.y() * k, r.width() * k, r.height() * k)),
             None => s.append_color(&pal.ground.alpha(1.0).rgba(), &gsk_rect(on)),
-        }
+        });
         let dragged = self.drag.as_ref().map(|d| d.window);
         let over = self.drag.as_ref().and_then(|d| self.drop_at(d.at)) == Some(i) && card.windows.iter().all(|w| Some(w.id) != dragged);
         let lit = if over { 0.16 } else { 0.07 * self.feel.glow(Spot::Card(i), now) };
