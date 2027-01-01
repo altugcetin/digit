@@ -65,7 +65,7 @@ impl Notes {
                 self.gone.push(Gone { notice: notice.clone(), at: place(i), shown });
             }
             if sweep {
-                self.hold = Some((place(self.last.len()), now + ((order - 1).min(STAGGERED) * STAGGER_MS + LEAVE_MS / 2) * 1000));
+                self.hold = Some((place(self.last.len()), now + (motion::paced((order - 1).min(STAGGERED) * STAGGER_MS) + motion::paced(LEAVE_MS) / 2) * 1000));
             }
         }
         self.gone.retain(|g| !list.iter().any(|n| n.id == g.notice.id));

@@ -405,7 +405,7 @@ impl Scene {
     }
 
     fn length(&self) -> i64 {
-        if self.transition != Transition::Reveal { self.span.max(1) } else { SPAN }
+        if self.transition != Transition::Reveal { self.span.max(1) } else { motion::paced_us(SPAN) }
     }
 
     /// Makes `frame` the one that comes in. What was still on its way goes on under it, so going
@@ -611,7 +611,7 @@ impl Canvas {
             scene.warmed = false;
             scene.follow(texture, now);
             scene.start = now;
-            scene.span = ms * 1000;
+            scene.span = motion::paced_us(ms * 1000);
             scene.transition = transition;
             scene.from = from;
         }
@@ -622,9 +622,9 @@ impl Canvas {
         let now = glib::monotonic_time();
         let scene = self.imp().scene.borrow();
         if scene.prime.is_some() {
-            return SPAN / 1000;
+            return motion::paced_us(SPAN) / 1000;
         }
-        ((1.0 - scene.progress(now)) * (SPAN / 1000) as f64) as i64
+        ((1.0 - scene.progress(now)) * (scene.length() / 1000) as f64) as i64
     }
 }
 

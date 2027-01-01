@@ -349,7 +349,7 @@ fn close(st: &Shared) {
     kick(st);
     // An app that opened fullscreen over it leaves it no frames to end on.
     let weak = Rc::downgrade(st);
-    glib::timeout_add_local_once(std::time::Duration::from_millis(600), move || {
+    glib::timeout_add_local_once(std::time::Duration::from_millis(motion::paced(600) as u64), move || {
         if let Some(st) = weak.upgrade() {
             finish(&st, glib::monotonic_time());
         }

@@ -1904,7 +1904,7 @@ fn kick(st: &Shared) {
         if motion::reduced() {
             s.lively.still();
         }
-        let gulping = s.gulp.is_some_and(|t| now - t < stack::GULP);
+        let gulping = s.gulp.is_some_and(|t| motion::since(t, now, stack::GULP) < stack::GULP);
         let busy = gulping || [&s.magnify, &s.shown, &s.tip].iter().any(|t| !t.settled(now))
             || s.slide.values().chain(s.appear.values()).chain(s.away.values()).any(|t| !t.settled(now))
             || s.landing.as_ref().is_some_and(|(_, t)| !t.settled(now))

@@ -91,6 +91,7 @@ Use `kit::motion::{Tween, Curve}`; drive animations from the frame clock (`add_t
 | List panel growing | `EMPHASIZED_DECEL` | 280 ms |
 | Palette cross-fade | `IN_OUT_CUBIC` | 900 ms |
 
+- **Times are for Animation speed at Normal.** A `Tween` and the app style sheets follow the setting by themselves. Short answers to the hand (up to 160 ms) keep their time and long motion changes less, so it is never one factor: motion timed by hand goes through `motion::since(start, now, span)`, what waits until motion is over through `motion::paced(ms)`, and a start worked out from a running tween through `Tween::at`, not `after`. Times something stays on screen, and the lock screen, keep their own.
 - Dialogs and overlay cards use `kit::ui::settle` (fade + 18 px drop).
 - Hover is a tween per target (`glow[i]`), never an instant color swap; hovered round buttons grow by ~1.5 px.
 - Springs (edge rubber-band) are critically damped; resistance follows the curve `(1 − 1/(x·0.55/d + 1))·d`.

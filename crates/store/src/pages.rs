@@ -317,7 +317,7 @@ fn carousel(cards: impl ExactSizeIterator<Item = gtk::Widget>) -> gtk::Widget {
     let wrap = gtk::Box::new(gtk::Orientation::Vertical, 10);
     let stack = gtk::Stack::new();
     stack.set_transition_type(gtk::StackTransitionType::SlideLeftRight);
-    stack.set_transition_duration(420);
+    stack.set_transition_duration(kit::motion::paced(420) as u32);
     let dots = gtk::Box::new(gtk::Orientation::Horizontal, 6);
     dots.set_halign(gtk::Align::Center);
     let n = cards.len();
@@ -424,7 +424,7 @@ fn tabbed(s: &Rc<Store>, cat: &crate::catalog::Catalog) -> gtk::Widget {
     let tabs = gtk::Box::new(gtk::Orientation::Horizontal, 4);
     let stack = gtk::Stack::new();
     stack.set_transition_type(gtk::StackTransitionType::Crossfade);
-    stack.set_transition_duration(160);
+    stack.set_transition_duration(kit::motion::paced(160) as u32);
     stack.set_vhomogeneous(false);
     let lists = s.lists.borrow().clone();
     let mut updated: Vec<&App> = cat.apps.iter().filter(|a| a.verified && !a.icon.is_empty()).collect();
@@ -783,7 +783,7 @@ fn search_aur(s: &Rc<Store>, query: &str, section: &gtk::Box, otherwise_empty: b
                 }
                 let reveal = gtk::Revealer::new();
                 reveal.set_transition_type(gtk::RevealerTransitionType::SlideDown);
-                reveal.set_transition_duration(200);
+                reveal.set_transition_duration(kit::motion::paced(200) as u32);
                 reveal.set_child(Some(&card));
                 // Closed, it takes no room, not even the width of its rows.
                 reveal.set_visible(false);

@@ -546,7 +546,7 @@ fn window(app: &gtk::Application) -> gtk::ApplicationWindow {
     content.set_size_request(672, -1);
     let stack = gtk::Stack::new();
     stack.set_transition_type(gtk::StackTransitionType::Crossfade);
-    stack.set_transition_duration(160);
+    stack.set_transition_duration(kit::motion::paced(160) as u32);
     stack.set_vexpand(true);
     // The page's title and the window's buttons stay above the page, which scrolls under them.
     let title = ui::text("", "title");

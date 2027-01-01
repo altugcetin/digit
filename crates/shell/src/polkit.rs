@@ -397,7 +397,7 @@ fn show(request: &Request, id: u64) -> Option<Dialog> {
     let app = APP.with(|a| a.borrow().upgrade())?;
     let display = gdk::Display::default()?;
     let provider = gtk::CssProvider::new();
-    provider.load_from_string(&css(&app));
+    provider.load_from_string(&kit::motion::css(css(&app)));
     gtk::style_context_add_provider_for_display(&display, &provider, crate::style::SHEET);
     let window = gtk::Window::new();
     window.init_layer_shell();

@@ -132,7 +132,7 @@ impl Notch {
         match tool {
             Tool::Screenshot => {
                 self.set_open(false);
-                glib::timeout_add_local_once(Duration::from_millis(320), || {
+                glib::timeout_add_local_once(Duration::from_millis(motion::paced(320) as u64), || {
                     glib::spawn_future_local(async {
                         let _ = gtk::gio::spawn_blocking(crate::compositor::screenshot).await;
                     });
@@ -141,7 +141,7 @@ impl Notch {
             Tool::Color => {
                 self.set_open(false);
                 let weak = Rc::downgrade(&app);
-                glib::timeout_add_local_once(Duration::from_millis(320), move || {
+                glib::timeout_add_local_once(Duration::from_millis(motion::paced(320) as u64), move || {
                     let argv: [&std::ffi::OsStr; 2] = ["digit-snap".as_ref(), "pick".as_ref()];
                     if gtk::gio::Subprocess::newv(&argv, gtk::gio::SubprocessFlags::STDOUT_SILENCE | gtk::gio::SubprocessFlags::STDERR_SILENCE).is_ok() {
                         return;

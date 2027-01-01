@@ -218,7 +218,7 @@ fn card(state: &Rc<State>, modes: &Modes, m: &Mode) -> gtk::Box {
 
     let reveal = gtk::Revealer::new();
     reveal.set_transition_type(gtk::RevealerTransitionType::SlideDown);
-    reveal.set_transition_duration(if kit::motion::reduced() { 0 } else { 200 });
+    reveal.set_transition_duration(if kit::motion::reduced() { 0 } else { kit::motion::paced(200) as u32 });
     let content = gtk::Box::new(gtk::Orientation::Vertical, 2);
     reveal.set_child(Some(&content));
     outer.append(&reveal);

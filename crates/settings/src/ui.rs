@@ -19,7 +19,7 @@ thread_local! {
 pub fn activity() -> gtk::Revealer {
     let revealer = gtk::Revealer::new();
     revealer.set_transition_type(gtk::RevealerTransitionType::SlideUp);
-    revealer.set_transition_duration(220);
+    revealer.set_transition_duration(kit::motion::paced(220) as u32);
     let body = gtk::Box::new(gtk::Orientation::Vertical, 8);
     body.add_css_class("activity");
     let label = text("", "name");

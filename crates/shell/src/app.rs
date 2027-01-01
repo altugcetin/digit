@@ -414,7 +414,7 @@ impl App {
             launcher.refresh_palette();
         }
         crate::gamebar::appearance_changed();
-        crate::paint::refresh_palette(if kit::motion::reduced() { now } else { now + PALETTE_FADE_US });
+        crate::paint::refresh_palette(if kit::motion::reduced() { now } else { now + kit::motion::paced_us(PALETTE_FADE_US) });
         let notches: Vec<_> = self.notches.borrow().iter().cloned().collect();
         for n in notches {
             n.refresh();
@@ -433,12 +433,12 @@ impl App {
         if kit::motion::reduced() {
             return self.palette.get();
         }
-        let t = ((now - self.palette_since.get()) as f64 / PALETTE_FADE_US as f64).clamp(0.0, 1.0);
+        let t = (kit::motion::since(self.palette_since.get(), now, PALETTE_FADE_US) as f64 / PALETTE_FADE_US as f64).clamp(0.0, 1.0);
         self.palette_from.get().lerp(&self.palette.get(), kit::motion::IN_OUT_CUBIC.at(t))
     }
 
     pub fn palette_moving(&self, now: i64) -> bool {
-        !kit::motion::reduced() && now - self.palette_since.get() < PALETTE_FADE_US
+        !kit::motion::reduced() && kit::motion::since(self.palette_since.get(), now, PALETTE_FADE_US) < PALETTE_FADE_US
     }
 
     pub fn now() -> i64 {

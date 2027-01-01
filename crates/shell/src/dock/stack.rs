@@ -23,6 +23,7 @@ const CLOSE: f64 = 170.0;
 
 /// The Trash icon's swell `dt` µs after it swallowed something: 0 → 0.14 → 0.
 pub fn gulp(dt: i64) -> f64 {
+    let dt = motion::since(0, dt, GULP);
     if !(0..GULP).contains(&dt) {
         return 0.0;
     }
@@ -252,9 +253,9 @@ impl Stack {
         if motion::reduced() {
             return if self.closing.is_some() { 0.0 } else { 1.0 };
         }
-        let open = ease(((now - self.opened) as f64 / 1000.0 - i as f64 * STAGGER) / OPEN);
+        let open = ease((motion::since(self.opened, now, (OPEN * 1000.0) as i64) as f64 / 1000.0 - i as f64 * STAGGER) / OPEN);
         match self.closing {
-            Some(t) => open * (1.0 - ease((now - t) as f64 / 1000.0 / CLOSE)),
+            Some(t) => open * (1.0 - ease(motion::since(t, now, (CLOSE * 1000.0) as i64) as f64 / 1000.0 / CLOSE)),
             None => open,
         }
     }
@@ -539,8 +540,8 @@ fn show(st: &Shared, monitor: Option<gdk::Monitor>, from: ((f64, f64), f64), sid
         let m = m.borrow();
         let last = m.count().saturating_sub(1);
         let settling = match m.closing {
-            Some(t) => now - t < (CLOSE * 1000.0) as i64,
-            None => (now - m.opened) as f64 / 1000.0 < OPEN + STAGGER * last as f64,
+            Some(t) => motion::since(t, now, (CLOSE * 1000.0) as i64) < (CLOSE * 1000.0) as i64,
+            None => motion::since(m.opened, now, (OPEN * 1000.0) as i64) as f64 / 1000.0 < OPEN + STAGGER * last as f64,
         };
         if settling && !motion::reduced() { glib::ControlFlow::Continue } else { glib::ControlFlow::Break }
     });
@@ -579,7 +580,7 @@ fn fold(m: Rc<RefCell<Stack>>, destroy: bool) {
     }
     paint.add_tick_callback(move |w, _| {
         w.queue_draw();
-        let done = m.borrow().closing.is_some_and(|t| glib::monotonic_time() - t >= (CLOSE * 1000.0) as i64);
+        let done = m.borrow().closing.is_some_and(|t| motion::since(t, glib::monotonic_time(), (CLOSE * 1000.0) as i64) >= (CLOSE * 1000.0) as i64);
         if done {
             if destroy {
                 window.destroy();
@@ -695,12 +696,12 @@ fn step(fx: &Rc<RefCell<Fx>>) -> glib::ControlFlow {
         let mut f = fx.borrow_mut();
         let mut landed = false;
         for q in f.flights.iter_mut() {
-            if !q.landed && now - q.start >= FLY {
+            if !q.landed && motion::since(q.start, now, FLY) >= FLY {
                 q.landed = true;
                 landed = true;
             }
         }
-        f.flights.retain(|q| now - q.start < FLY + 16_000);
+        f.flights.retain(|q| motion::since(q.start, now, FLY) < FLY + 16_000);
         (f.dock.upgrade(), landed, f.flights.is_empty(), f.window.clone())
     };
     if landed && let Some(st) = &dock {
@@ -725,7 +726,7 @@ fn hide_later(st: &Shared) {
         return;
     }
     let weak = Rc::downgrade(st);
-    glib::timeout_add_local_once(std::time::Duration::from_millis((GULP / 1000) as u64 + 450), move || {
+    glib::timeout_add_local_once(std::time::Duration::from_millis(motion::paced(GULP / 1000) as u64 + 450), move || {
         let Some(st) = weak.upgrade() else { return };
         let busy = FX.with(|f| f.borrow().is_some());
         {
@@ -751,7 +752,7 @@ impl Fx {
         let Some(index) = dock.items.iter().position(|i| i.kind == Kind::Trash) else { return };
         let Some((to, trash)) = point(&dock, index, now) else { return };
         for q in &self.flights {
-            let t = ((now - q.start) as f64 / FLY as f64).clamp(0.0, 1.0);
+            let t = (motion::since(q.start, now, FLY) as f64 / FLY as f64).clamp(0.0, 1.0);
             if now < q.start {
                 continue;
             }

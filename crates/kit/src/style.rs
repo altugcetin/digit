@@ -219,7 +219,7 @@ fn live_at(display: &gtk::gdk::Display, build: fn() -> String, changed: fn(), pr
         crate::motion::refresh();
         refresh_glyphs();
         crate::appearance::apply_gtk();
-        let css = build();
+        let css = crate::motion::css(build());
         let different = *loaded.borrow() != css;
         if different {
             *loaded.borrow_mut() = css.clone();

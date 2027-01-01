@@ -295,7 +295,7 @@ pub fn open(app: &gtk::Application) {
     root.append(&top);
     let stack = gtk::Stack::new();
     stack.set_transition_type(gtk::StackTransitionType::SlideLeftRight);
-    stack.set_transition_duration(280);
+    stack.set_transition_duration(kit::motion::paced(280) as u32);
     stack.set_vexpand(true);
     for i in 0..STEPS {
         stack.add_named(&step(i, &t), Some(&i.to_string()));

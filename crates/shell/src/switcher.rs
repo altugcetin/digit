@@ -60,7 +60,7 @@ impl Item {
     fn arrived(&self, now: i64) -> f64 {
         match &self.picture {
             Some(_) if motion::reduced() => 1.0,
-            Some((_, at)) => motion::STANDARD.at(((now - at) as f64 / ARRIVE as f64).clamp(0.0, 1.0)),
+            Some((_, at)) => motion::STANDARD.at((motion::since(*at, now, ARRIVE) as f64 / ARRIVE as f64).clamp(0.0, 1.0)),
             None => 0.0,
         }
     }

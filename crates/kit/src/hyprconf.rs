@@ -514,18 +514,18 @@ fn compositor_with(t: &toml::Table, motion: bool, reduced: bool) -> String {
     // "none" turns that one animation off and leaves the rest moving. The curves and springs are
     // digit-decorations.lua's.
     if springs {
-        out.push_str(&format!("hl.animation({{ leaf = \"windows\", enabled = {enabled}, speed = 3, spring = \"spring280\" }})\n"));
+        out.push_str(&format!("hl.animation({{ leaf = \"windows\", enabled = {enabled}, speed = 3 * pace, spring = \"spring280\" }})\n"));
     }
     if let Some(w) = windows {
         let on = enabled && w != "none";
         let style = if w == "slide" { "slide" } else { "popin 85%" };
-        out.push_str(&format!("hl.animation({{ leaf = \"windowsIn\", enabled = {on}, speed = 3, {opens}, style = \"{style}\" }})\n"));
-        out.push_str(&format!("hl.animation({{ leaf = \"windowsOut\", enabled = {on}, speed = 3, bezier = \"md3_accel\", style = \"{style}\" }})\n"));
+        out.push_str(&format!("hl.animation({{ leaf = \"windowsIn\", enabled = {on}, speed = 3 * pace, {opens}, style = \"{style}\" }})\n"));
+        out.push_str(&format!("hl.animation({{ leaf = \"windowsOut\", enabled = {on}, speed = 3 * pace, bezier = \"md3_accel\", style = \"{style}\" }})\n"));
     }
     if let Some(sp) = spaces {
         let on = enabled && sp != "none";
         let style = workspace_style(&sp);
-        out.push_str(&format!("hl.animation({{ leaf = \"workspaces\", enabled = {on}, speed = 3, {switches}, style = \"{style}\" }})\n"));
+        out.push_str(&format!("hl.animation({{ leaf = \"workspaces\", enabled = {on}, speed = 3 * pace, {switches}, style = \"{style}\" }})\n"));
     }
     if flag("gesture", true) == Some(true) {
         out.push_str("-- Three fingers sideways switch workspaces.\nhl.gesture({ fingers = 3, direction = \"horizontal\", action = \"workspace\" })\n");
@@ -546,7 +546,9 @@ fn workspace_style(choice: &str) -> &'static str {
 /// digit-decorations.lua: gaps, borders, corners, shadows and motion of windows. The corner
 /// radius follows digit's Corners setting.
 fn decorations() -> String {
-    fill(DECORATIONS, &[("rounding", &rounding().to_string()), ("settings", &compositor())])
+    // Everything in the file takes about 300 ms.
+    let pace = format!("{:.3}", crate::motion::Speed::read(&crate::prefs::read()).takes(300.0) / 300.0);
+    fill(DECORATIONS, &[("rounding", &rounding().to_string()), ("pace", &pace), ("settings", &compositor())])
 }
 
 pub(crate) fn write_if_changed(path: &Path, body: &str) -> std::io::Result<bool> {
@@ -686,7 +688,7 @@ mod tests {
         let leaf = |s: &str, leaf: &str| s.lines().find(|l| l.contains(&format!("leaf = \"{leaf}\""))).unwrap().to_string();
         for (choice, style) in [("vertical", "slidevert"), ("horizontal", "slide"), ("vertical_fade", "slidefadevert 20%"), ("horizontal_fade", "slidefade 20%")] {
             let out = compositor_with(&format!("hypr_workspace_anim = '{choice}'").parse().unwrap(), false, false);
-            assert!(leaf(&out, "workspaces").contains(&format!("enabled = true, speed = 3, bezier = \"md3_standard\", style = \"{style}\"")));
+            assert!(leaf(&out, "workspaces").contains(&format!("enabled = true, speed = 3 * pace, bezier = \"md3_standard\", style = \"{style}\"")));
         }
         let out = compositor_with(&"hypr_workspace_anim = 'none'".parse().unwrap(), false, false);
         assert!(leaf(&out, "workspaces").contains("enabled = false"));
@@ -703,7 +705,7 @@ mod tests {
         let (curves, springs) = (with(""), with("hypr_springs = true"));
         assert!(!curves.contains("spring = ") && springs.matches("spring = ").count() == 3, "springs are a choice");
         assert!(with("hypr_springs = true\ncompositor_motion = false").lines().filter(|l| l.starts_with("hl.animation(")).all(|l| l.contains("enabled = false")));
-        let full = fill(DECORATIONS, &[("rounding", "20"), ("settings", &(curves + &springs))]);
+        let full = fill(DECORATIONS, &[("rounding", "20"), ("pace", "1"), ("settings", &(curves + &springs))]);
         let quoted = |line: &str, after: &str| line.split_once(after).and_then(|(_, rest)| rest.split('"').next()).map(str::to_string);
         let mut made = vec!["default".to_string()];
         for line in full.lines() {
@@ -711,6 +713,7 @@ mod tests {
             if line.starts_with("hl.animation(") {
                 let name = quoted(line, "bezier = \"").or_else(|| quoted(line, "spring = \"")).unwrap();
                 assert!(made.contains(&name), "{line}");
+                assert!(line.contains(" * pace, "), "at the chosen speed: {line}");
             }
         }
     }
@@ -757,7 +760,7 @@ mod tests {
                 assert_eq!(rendered.lines().filter(|l| l.starts_with("hl.animation(")).count(), 3);
                 assert!(rendered.lines().filter(|l| l.starts_with("hl.animation(")).all(|l| l.contains("enabled = false")));
                 // The master follows the template defaults, including layers and fades.
-                let full = fill(DECORATIONS, &[("rounding", "20"), ("settings", &rendered)]);
+                let full = fill(DECORATIONS, &[("rounding", "20"), ("pace", "1"), ("settings", &rendered)]);
                 assert!(!full.contains("{{"));
                 assert!(full.rfind("animations = { enabled = false }").unwrap() > full.rfind("leaf = \"layersOut\"").unwrap());
                 let restored = compositor_with(&t, false, false);

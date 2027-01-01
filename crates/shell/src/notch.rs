@@ -1595,7 +1595,7 @@ impl View {
         if self.fade.target() == 0.0 && self.fade.settled(now) {
             self.head = self.want.clone();
             let shape_left = self.w.left_ms(now).max(self.depth.left_ms(now));
-            self.fade.after(1.0, now, shape_left * 2 / 5, 200, motion::STANDARD);
+            self.fade.at(1.0, now, now + shape_left * 400, 200, motion::STANDARD);
         }
         if self.above {
             let slides = self.over_slides();
@@ -1642,7 +1642,7 @@ impl View {
         }
         let tweens = [&self.w, &self.depth, &self.r, &self.fade, &self.sheet, &self.back, &self.meter, &self.art_scale, &self.fill, &self.tune, &self.hush, &self.page, &self.flip, &self.float, &self.widen, &self.menu, &self.glass, &self.shadow, &self.over_in, &self.notch_away];
         let moving = self.feel.busy(now) || self.land.busy(now) || self.tiles.step(now) || tweens.into_iter().chain(&self.bar_away).chain(&self.card).chain(self.glow.iter()).chain(self.lights.iter()).any(|t| !t.settled(now));
-        let rolling = !motion::reduced() && self.roll.iter().flatten().any(|t| now < t + ROLL);
+        let rolling = !motion::reduced() && self.roll.iter().flatten().any(|t| motion::since(*t, now, ROLL) < ROLL);
         let showing = self.pill.showing();
         let pill = self.pill.step(now);
         if showing != self.pill.showing() && !self.open {

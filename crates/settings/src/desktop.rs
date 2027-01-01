@@ -1,6 +1,6 @@
 use crate::{prefs, ui};
 use gtk::{gio, glib, prelude::*};
-use kit::motion::Part;
+use kit::motion::{Part, Speed};
 use std::cell::Cell;
 use std::rc::Rc;
 use std::time::Duration;
@@ -36,14 +36,14 @@ pub(crate) fn save_many(values: &[(&str, toml::Value)]) -> bool {
         kit::effects::invalidate();
         // Rebuild after the switch callback finishes; cached child pages must also be dropped.
         glib::idle_add_local_once(crate::reload_reductions);
-    } else if values.iter().any(|(key, _)| Part::ALL.iter().any(|p| p.key() == *key)) {
+    } else if values.iter().any(|(key, _)| *key == Speed::KEY || Part::ALL.iter().any(|p| p.key() == *key)) {
         kit::motion::refresh();
     } else if values.iter().any(|(key, _)| *key == "compositor_motion" || *key == "intro") {
         glib::idle_add_local_once(refresh_controlled);
     }
     // Compositor settings (and the accent, which colors niri's window border) go straight into
     // digit's part of the compositor config.
-    if values.iter().any(|(key, _)| key.starts_with("hypr_") || key.starts_with("niri_") || matches!(*key, "spaces_always" | "window_rules" | "ui_accent" | "border_color" | "reduce_motion" | "reduced_effects" | "compositor_motion" | "terminal" | "theme_qt" | "nvidia_env" | "cursor_theme" | "cursor_size" | "hdr_fullscreen" | "switcher_pictures")) {
+    if values.iter().any(|(key, _)| key.starts_with("hypr_") || key.starts_with("niri_") || matches!(*key, "spaces_always" | "window_rules" | "ui_accent" | "border_color" | "reduce_motion" | "reduced_effects" | "compositor_motion" | "animation_speed" | "terminal" | "theme_qt" | "nvidia_env" | "cursor_theme" | "cursor_size" | "hdr_fullscreen" | "switcher_pictures")) {
         apply_compositor();
     }
     if values.iter().any(|(key, _)| matches!(*key, "button_maximize" | "button_close")) {
@@ -130,7 +130,7 @@ pub(crate) fn controlled(key: &str) -> Option<&'static str> {
 /// `still`: Compositor animations is off, which stops the compositor's animations on its own.
 fn controlled_in(key: &str, motion: bool, effects: bool, still: bool) -> Option<&'static str> {
     match key {
-        "smooth_scroll" | "smooth_caret" | "intro" | "intro_sound" | "compositor_motion" | "hypr_window_anim" | "hypr_workspace_anim" | "hypr_springs" | "niri_motion" | "desktop_motion" | "desktop_lyrics_beat" | "desktop_glow" | "desktop_snow" | "lock_motion" if motion => Some("Off while Reduce motion is on"),
+        "animation_speed" | "smooth_scroll" | "smooth_caret" | "intro" | "intro_sound" | "compositor_motion" | "hypr_window_anim" | "hypr_workspace_anim" | "hypr_springs" | "niri_motion" | "desktop_motion" | "desktop_lyrics_beat" | "desktop_glow" | "desktop_snow" | "lock_motion" if motion => Some("Off while Reduce motion is on"),
         key if motion && Part::ALL.iter().any(|p| p.key() == key) => Some("Off while Reduce motion is on"),
         "hypr_window_anim" | "hypr_workspace_anim" | "hypr_springs" | "niri_motion" if still => Some("Off while Compositor animations is off"),
         "hypr_blur" | "hypr_shadow" | "menubar_look" | "desktop_glow" | "desktop_snow" if effects => Some("Off while Reduce effects is on"),
@@ -454,7 +454,7 @@ fn advanced_rows(card: &gtk::Box) -> gtk::Box {
     card.append(&row);
     let reveal = gtk::Revealer::new();
     reveal.set_transition_type(gtk::RevealerTransitionType::SlideDown);
-    reveal.set_transition_duration(200);
+    reveal.set_transition_duration(kit::motion::paced(200) as u32);
     let rows = ui::group();
     reveal.set_child(Some(&rows));
     card.append(&reveal);
@@ -517,7 +517,7 @@ pub(crate) fn slider(card: &gtk::Box, icon: &str, title: &str, sub: &str, key: &
     value_slot.set_hhomogeneous(true);
     value_slot.set_vhomogeneous(true);
     value_slot.set_transition_type(gtk::StackTransitionType::Crossfade);
-    value_slot.set_transition_duration(160);
+    value_slot.set_transition_duration(kit::motion::paced(160) as u32);
     value_slot.add_named(&label, Some("value"));
     value_slot.add_named(&entry, Some("entry"));
     value_slot.set_visible_child_name("value");
@@ -1058,6 +1058,7 @@ fn effects(body: &gtk::Box, t: &toml::Table) {
     let look = section(body, "Motion and effects");
     kit::motion::refresh();
     let motion_detail = if kit::motion::automatic() { "On automatically for software rendering" } else { "" };
+    choice(&look, "slow_motion_video", "Animation speed", "", Speed::KEY, &Speed::ALL, Speed::read(t).value());
     toggle(&look, "motion_photos_off", "Reduce motion", motion_detail, "reduce_motion", kit::motion::reduced());
     // The motion Reduce motion turns off, one by one.
     let mut rows: Vec<gtk::Box> = Part::ALL.into_iter().map(|part| {
@@ -2894,7 +2895,7 @@ mod reduction_tests {
 
     #[test]
     fn each_child_is_controlled_only_by_its_own_master() {
-        for (key, motion) in [("smooth_scroll", true), ("smooth_caret", true), ("intro", true), ("intro_sound", true), ("compositor_motion", true), ("hypr_window_anim", true), ("hypr_workspace_anim", true), ("niri_motion", true), ("desktop_lyrics_beat", true), ("button_motion", true), ("dock_glide_motion", true), ("snap_motion", true), ("hypr_shadow", false), ("hypr_blur", false), ("menubar_look", false)] {
+        for (key, motion) in [("animation_speed", true), ("smooth_scroll", true), ("smooth_caret", true), ("intro", true), ("intro_sound", true), ("compositor_motion", true), ("hypr_window_anim", true), ("hypr_workspace_anim", true), ("niri_motion", true), ("desktop_lyrics_beat", true), ("button_motion", true), ("dock_glide_motion", true), ("snap_motion", true), ("hypr_shadow", false), ("hypr_blur", false), ("menubar_look", false)] {
             assert_eq!(controlled_in(key, false, false, false), None);
             assert_eq!(controlled_in(key, !motion, motion, false), None);
             assert_eq!(controlled_in(key, motion, !motion, false), Some(if motion { "Off while Reduce motion is on" } else { "Off while Reduce effects is on" }));

@@ -18,7 +18,7 @@ pub(super) struct Bounce {
 
 impl Bounce {
     fn new(key: String, now: i64) -> Self {
-        Self { key, start: now, end: now + HOPS * HOP }
+        Self { key, start: now, end: now + HOPS * motion::paced_us(HOP) }
     }
 
     /// How high it is, up to 1. Each hop is lower than the one before.
@@ -27,18 +27,20 @@ impl Bounce {
         if dt < 0 || now >= self.end {
             return 0.0;
         }
+        let dt = motion::since(self.start, now, HOP);
         let (n, p) = (dt / HOP, (dt % HOP) as f64 / HOP as f64);
         (p * std::f64::consts::PI).sin() * (1.0 - n as f64 / HOPS as f64)
     }
 
     /// Ends with the hop it's in, so it comes down rather than dropping.
     fn finish(&mut self, now: i64) {
-        self.end = self.end.min(self.start + ((now - self.start).max(0) / HOP + 1) * HOP);
+        self.end = self.end.min(self.start + (motion::since(self.start, now, HOP).max(0) / HOP + 1) * motion::paced_us(HOP));
     }
 }
 
 /// A short swell `dt` µs after it began: up quickly, down slowly.
 fn swell(dt: i64) -> f64 {
+    let dt = motion::since(0, dt, PULSE);
     if !(0..PULSE).contains(&dt) {
         return 0.0;
     }

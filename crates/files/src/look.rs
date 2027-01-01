@@ -299,7 +299,7 @@ fn spot() -> Option<(gtk::graphene::Rect, gtk::Widget)> {
 /// Quick Look growing out of the file it shows (`opening`), or back into it, then `done`.
 fn grow(look: &Look, opening: bool, done: impl FnOnce() + 'static) {
     let now = glib::monotonic_time();
-    look.calm.set(now + 360_000);
+    look.calm.set(now + kit::motion::paced_us(360_000));
     // Closed while it still opens, it goes back from where it is.
     let (turn, mut t) = look.grown.get();
     let turn = turn + 1;
@@ -339,7 +339,7 @@ fn slide_in(look: &Look, ahead: bool) {
     let n = look.moves.get() + 1;
     look.moves.set(n);
     let now = glib::monotonic_time();
-    look.calm.set(look.calm.get().max(now + 220_000));
+    look.calm.set(look.calm.get().max(now + kit::motion::paced_us(220_000)));
     let mut t = Tween::still(0.0);
     t.go(1.0, now, 220, kit::motion::STANDARD);
     let reach = if ahead { 28.0 } else { -28.0 };

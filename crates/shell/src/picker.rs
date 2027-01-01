@@ -1407,7 +1407,7 @@ impl State {
     }
 
     fn step(&mut self, now: i64) -> bool {
-        self.born.retain(|_, t| !motion::reduced() && now - *t < BORN);
+        self.born.retain(|_, t| !motion::reduced() && motion::since(*t, now, BORN) < BORN);
         let moving = [&self.fade, &self.focus, &self.rise, &self.scroll, &self.ring_at.0, &self.ring_at.1, &self.search].iter().any(|t| !t.settled(now)) || !self.born.is_empty() || self.feel.busy(now);
         if !moving && !self.open {
             self.thumbs.clear();
@@ -1427,7 +1427,7 @@ impl State {
         if motion::reduced() {
             return 1.0;
         }
-        self.born.get(&format!("{kind}:{path}")).map_or(1.0, |t| motion::STANDARD.at(((now - t) as f64 / BORN as f64).clamp(0.0, 1.0)))
+        self.born.get(&format!("{kind}:{path}")).map_or(1.0, |t| motion::STANDARD.at((motion::since(*t, now, BORN) as f64 / BORN as f64).clamp(0.0, 1.0)))
     }
 
     fn texture(&self, s: &gtk::Snapshot, path: &str, x: f64, y: f64, w: f64, h: f64, now: i64) {

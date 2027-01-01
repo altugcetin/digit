@@ -114,7 +114,7 @@ fn ends(from: f64, to: f64, t: f64) -> (f64, f64) {
 
 impl Spaces {
     fn at(&self, now: i64) -> (f64, f64) {
-        let t = if kit::motion::reduced() { 1.0 } else { (now - self.moved) as f64 / MORPH as f64 };
+        let t = if kit::motion::reduced() { 1.0 } else { kit::motion::since(self.moved, now, MORPH) as f64 / MORPH as f64 };
         ends(self.from, self.active as f64, t)
     }
 
@@ -134,7 +134,7 @@ impl Spaces {
             self.until = now + HOLD;
         } else if first {
             self.from = active as f64;
-            self.moved = now - MORPH;
+            self.moved = now - kit::motion::paced_us(MORPH);
         }
         self.always = always;
         let want = always || (moved || self.shown) && now < self.until;
@@ -165,7 +165,7 @@ impl Spaces {
             self.open.go(0.0, now, 380, kit::motion::STANDARD);
             self.shown = false;
         }
-        (self.shown && !self.always) || !self.open.settled(now) || !self.span.settled(now) || now - self.moved < MORPH
+        (self.shown && !self.always) || !self.open.settled(now) || !self.span.settled(now) || kit::motion::since(self.moved, now, MORPH) < MORPH
     }
 
     /// Whether the pill is shown or opening (not folding away).

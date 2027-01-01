@@ -53,6 +53,7 @@ thread_local! {
     /// The parts that are turned off.
     static OFF: Cell<u32> = const { Cell::new(0) };
     static LOADED: Cell<bool> = const { Cell::new(false) };
+    static SPEED: Cell<Speed> = const { Cell::new(Speed::Normal) };
     static POLICY: Cell<(bool, u64)> = const { Cell::new((false, 0)) };
 }
 
@@ -66,10 +67,92 @@ pub fn reduced() -> bool {
 pub fn refresh() -> bool {
     let prefs = crate::prefs::read();
     OFF.set(off(&prefs));
+    SPEED.set(Speed::read(&prefs));
     let on = crate::effects::effective(&prefs, "reduce_motion", crate::effects::software());
     let changed = POLICY.get().0 != on;
     apply(on);
     changed
+}
+
+/// How fast everything moves: Settings > Appearance > Animation speed.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Speed {
+    Relaxed,
+    Normal,
+    Fast,
+}
+
+impl Speed {
+    pub const KEY: &str = "animation_speed";
+    /// The setting's values and their names, in order.
+    pub const ALL: [(&str, &str); 3] = [("relaxed", "Relaxed"), ("normal", "Normal"), ("fast", "Fast")];
+
+    pub fn read(prefs: &toml::Table) -> Self {
+        match crate::prefs::text(prefs, Self::KEY, "normal").as_str() {
+            "relaxed" => Self::Relaxed,
+            "fast" => Self::Fast,
+            _ => Self::Normal,
+        }
+    }
+
+    /// The setting's value.
+    pub fn value(self) -> &'static str {
+        Self::ALL[self as usize].0
+    }
+
+    /// How long motion takes that usually takes `ms`. What answers the hand, like a button that
+    /// lights up, keeps its time: slower it would only feel late, and it's hardly seen faster.
+    /// From there on up to what opens and moves it's more and more relaxed or fast, and what is
+    /// long already doesn't get much longer.
+    pub fn takes(self, ms: f64) -> f64 {
+        let on_the_way = |from: f64, to: f64| ((ms - from) / (to - from)).clamp(0.0, 1.0);
+        match self {
+            Self::Relaxed => ms + (ms * 0.25 * on_the_way(160.0, 320.0)).min(170.0),
+            Self::Normal => ms,
+            Self::Fast => ms * (1.0 - 0.3 * on_the_way(90.0, 200.0)),
+        }
+    }
+}
+
+fn speed() -> Speed {
+    if !LOADED.get() { refresh(); }
+    SPEED.get()
+}
+
+/// How many ms something takes at the chosen speed that usually takes `ms`. Tweens see to it
+/// themselves; this is for other motion, and for what waits until motion is over.
+pub fn paced(ms: i64) -> i64 {
+    speed().takes(ms as f64).round() as i64
+}
+
+/// The same in µs.
+pub fn paced_us(us: i64) -> i64 {
+    (speed().takes(us as f64 / 1000.0) * 1000.0).round() as i64
+}
+
+/// How far motion that usually takes `span` µs and began at `start` is by `now`, in its usual
+/// time.
+pub fn since(start: i64, now: i64, span: i64) -> i64 {
+    ((now - start) as f64 * span as f64 / paced_us(span) as f64).round() as i64
+}
+
+/// A style sheet with its transitions at the chosen speed.
+pub fn css(sheet: String) -> String {
+    if speed() == Speed::Normal { return sheet; }
+    let mut out = String::with_capacity(sheet.len());
+    let mut rest = sheet.as_str();
+    while let Some(at) = rest.find("ms") {
+        let digits = rest[..at].bytes().rev().take_while(u8::is_ascii_digit).count();
+        let (before, number) = rest[..at].split_at(at - digits);
+        out.push_str(before);
+        match number.parse() {
+            Ok(ms) => out.push_str(&paced(ms).to_string()),
+            Err(_) => out.push_str(number),
+        }
+        out.push_str("ms");
+        rest = &rest[at + 2..];
+    }
+    out + rest
 }
 
 pub fn automatic() -> bool {
@@ -235,21 +318,27 @@ impl Tween {
             return;
         }
         let from = self.value(now);
+        let span = paced_us(ms * 1000);
         // Sample only when retargeting, never per frame. Keep this short enough
         // to carry momentum across very different outgoing and incoming durations.
         self.velocity = if matches!(curve, Curve::Spring { .. }) && !self.settled(now) && now > self.start {
             let dt = (now - self.start).min(100);
-            (from - self.value(now - dt)) * (ms * 1000) as f64 / dt as f64
+            (from - self.value(now - dt)) * span as f64 / dt as f64
         } else { 0.0 };
         self.from = from;
         self.to = to;
         self.start = now;
-        self.span = ms * 1000;
+        self.span = span;
         self.curve = curve;
         self.generation = POLICY.get().1;
     }
 
     pub fn after(&mut self, to: f64, now: i64, delay_ms: i64, ms: i64, curve: Curve) {
+        self.at(to, now, now + paced_us(delay_ms * 1000), ms, curve);
+    }
+
+    /// Sets off at `start`, which is the time itself, not a usual one.
+    pub fn at(&mut self, to: f64, now: i64, start: i64, ms: i64, curve: Curve) {
         if reduced() {
             self.set(to);
             return;
@@ -257,8 +346,8 @@ impl Tween {
         self.from = self.value(now);
         self.to = to;
         self.velocity = 0.0;
-        self.start = now + delay_ms * 1000;
-        self.span = ms * 1000;
+        self.start = start;
+        self.span = paced_us(ms * 1000);
         self.curve = curve;
         self.generation = POLICY.get().1;
     }
@@ -288,6 +377,40 @@ mod tests {
             assert!(t.value(509_999).abs() < 1e-6);
             assert_eq!(t.value(510_000), 0.0);
         }
+    }
+
+    #[test]
+    fn the_speed_leaves_answers_alone_and_long_motion_bearable() {
+        let of = |value: &str| Speed::read(&format!("animation_speed = '{value}'").parse().unwrap());
+        for (value, _) in Speed::ALL { assert_eq!(of(value).value(), value); }
+        assert_eq!((of("sideways"), Speed::read(&toml::Table::new())), (Speed::Normal, Speed::Normal));
+        assert_eq!([90.0, HOVER_IN_MS as f64, 420.0, 1400.0].map(|ms| Speed::Relaxed.takes(ms)), [90.0, 160.0, 525.0, 1570.0]);
+        assert_eq!([90.0, 200.0, 420.0, 1400.0].map(|ms| Speed::Fast.takes(ms).round()), [90.0, 140.0, 294.0, 980.0]);
+        for speed in [Speed::Relaxed, Speed::Normal, Speed::Fast] {
+            for ms in 1..3000 {
+                assert!(speed.takes(ms as f64) < speed.takes(ms as f64 + 1.0), "what takes longer still does: {speed:?} {ms}");
+            }
+        }
+    }
+
+    #[test]
+    fn everything_takes_its_time_at_the_chosen_speed() {
+        apply(false);
+        let sheet = || "a { transition: color 400ms ease, margin 90ms; } .items { margin: 4px; } b { opacity: 1; }".to_string();
+        assert_eq!(css(sheet()), sheet());
+        for (speed, ms) in [(Speed::Relaxed, 500), (Speed::Fast, 280)] {
+            SPEED.set(speed);
+            let (mut t, mut later, mut at) = (Tween::still(0.0), Tween::still(0.0), Tween::still(0.0));
+            t.go(1.0, 0, 400, STANDARD);
+            later.after(1.0, 0, 400, 400, STANDARD);
+            at.at(1.0, 0, 400_000, 400, STANDARD);
+            assert!(!t.settled(ms * 1000 - 1) && t.settled(ms * 1000) && later.value(ms * 1000) == 0.0 && later.settled(2 * ms * 1000));
+            assert!(at.value(400_000) == 0.0 && at.settled(400_000 + ms * 1000), "a time that is given is kept");
+            assert!((t.value(ms * 500) - STANDARD.at(0.5)).abs() < 0.01, "the same way, only slower or faster");
+            assert_eq!((paced(400), paced_us(400_000), since(1_000, 1_000 + ms * 500, 400_000)), (ms, ms * 1000, 200_000));
+            assert!(css(sheet()).contains(&format!("color {ms}ms ease, margin 90ms")) && css(sheet()).ends_with("} .items { margin: 4px; } b { opacity: 1; }"));
+        }
+        SPEED.set(Speed::Normal);
     }
 
     #[test]

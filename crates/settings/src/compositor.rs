@@ -67,7 +67,13 @@ pub fn build() -> gtk::Widget {
         body.append(&ui::heading("Overview and motion"));
         let more = ui::card();
         choice(&more, "zoom_out_map", "Overview size", "", "niri_overview_zoom", &[("small", "Small"), ("medium", "Medium"), ("large", "Large")], &s("niri_overview_zoom", "medium"));
-        choice(&more, "animation", "Animations", "", "niri_motion", &[("normal", "Normal"), ("slow", "Slow"), ("off", "Off")], &s("niri_motion", "normal"));
+        let (row, end) = ui::row(Some("animation"), "Animations", controlled("niri_motion").unwrap_or(""));
+        crate::desktop::controlled_row(&row, "niri_motion", "");
+        let sw = ui::Switch::new();
+        sw.set_valign(gtk::Align::Center);
+        ui::bind_switch(&sw, controlled("niri_motion").is_none() && s("niri_motion", "normal") != "off", |on| save("niri_motion", toml::Value::String(if on { "normal" } else { "off" }.into())));
+        end.append(&sw);
+        more.append(&row);
         body.append(&more);
     }
 

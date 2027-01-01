@@ -61,7 +61,7 @@ impl View {
         let y = (mid - line / 2.0).round();
         for (i, (l, w)) in cells.iter().enumerate() {
             let e = match self.roll.get(i).copied().flatten() {
-                Some(t) if !motion::reduced() && now < t + ROLL => motion::IN_OUT_CUBIC.at(((now - t).max(0)) as f64 / ROLL as f64),
+                Some(t) if !motion::reduced() && motion::since(t, now, ROLL) < ROLL => motion::IN_OUT_CUBIC.at(motion::since(t, now, ROLL).max(0) as f64 / ROLL as f64),
                 _ => 1.0,
             };
             if e < 1.0 {

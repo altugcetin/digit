@@ -88,7 +88,7 @@ fn show(app: &Rc<App>, receiver: &Receiver) -> Option<gtk::Window> {
     let provider = gtk::CssProvider::new();
     let pal = app.palette.get();
     let c = crate::draw::css;
-    provider.load_from_string(&format!(r#"
+    provider.load_from_string(&kit::motion::css(format!(r#"
         window.device-support {{ background: rgba(0,0,0,0.48); }}
         .device-support .overlay-card {{ background: {}; color: {}; padding: 24px; border-radius: {}px; font: 14px "{}"; }}
         .device-support .title {{ font-size: 20px; font-weight: 650; }}
@@ -99,7 +99,7 @@ fn show(app: &Rc<App>, receiver: &Receiver) -> Option<gtk::Window> {
         .device-support button.pill.accent {{ background: {}; color: {}; }}
         .device-support button.pill:hover {{ filter: brightness(1.15); }}
     "#, c(pal.body), c(pal.ink_main), 26.0 * app.round(), app.cfg.font, c(pal.ink_sec), c(pal.ink_meta),
-        c(pal.tile(0.09)), c(pal.ink_main), c(pal.accent.alpha(0.7)), c(pal.accent), c(pal.on_accent)));
+        c(pal.tile(0.09)), c(pal.ink_main), c(pal.accent.alpha(0.7)), c(pal.accent), c(pal.on_accent))));
     gtk::style_context_add_provider_for_display(&display, &provider, crate::style::SHEET);
     window.connect_hide(move |_| gtk::style_context_remove_provider_for_display(&display, &provider));
     for (button, choice) in [(yes, Some(true)), (never, Some(false)), (no.clone(), None)] {

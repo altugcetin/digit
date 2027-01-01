@@ -188,6 +188,7 @@ pub fn drop_off(canvas: &Canvas, going: &[gtk::Widget]) {
 fn run(widget: &gtk::Widget, key: &'static str, ms: i64, curve: Curve, step: impl Fn(f64) + 'static, done: impl FnOnce() + 'static) {
     let generation = kit::tag::get::<u64>(widget, key).unwrap_or(0) + 1;
     kit::tag::set(widget, key, generation);
+    let ms = kit::motion::paced(ms);
     let start = Cell::new(None::<i64>);
     let done = RefCell::new(Some(done));
     widget.add_tick_callback(move |w, clock| {

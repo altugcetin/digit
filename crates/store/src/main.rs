@@ -793,7 +793,7 @@ fn build(app: &gtk::Application) -> Rc<Store> {
     let (head, back, tabs, search, search_button) = header(&window);
     let stack = gtk::Stack::new();
     stack.set_transition_type(gtk::StackTransitionType::Crossfade);
-    stack.set_transition_duration(160);
+    stack.set_transition_duration(kit::motion::paced(160) as u32);
     stack.set_vexpand(true);
     let bar = gtk::Revealer::new();
     bar.set_transition_type(gtk::RevealerTransitionType::SlideUp);

@@ -187,7 +187,7 @@ impl Card {
             self.tick();
         }
         let weak = Rc::downgrade(self);
-        self.timer.replace(Some(glib::timeout_add_local_once(Duration::from_millis(300), move || {
+        self.timer.replace(Some(glib::timeout_add_local_once(Duration::from_millis((motion::paced(150) + motion::paced(motion::DIALOG_CLOSE_MS)) as u64), move || {
             let Some(card) = weak.upgrade() else { return };
             card.timer.take();
             if let Some(d) = card.desktop.upgrade() {

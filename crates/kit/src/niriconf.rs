@@ -401,10 +401,13 @@ fn compositor_with(t: &toml::Table, motion: bool, reduced: bool) -> String {
         let zoom = match z.as_str() { "small" => "0.35", "large" => "0.65", _ => "0.5" };
         out.push_str(&format!("overview {{\n    zoom {zoom}\n}}\n\n"));
     }
-    match if motion { Some("off".to_string()) } else { niri_text("motion", "normal") }.as_deref() {
-        Some("slow") => out.push_str("animations {\n    slowdown 2.0\n}\n\n"),
-        Some("off") => out.push_str("animations {\n    off\n}\n\n"),
-        _ => {}
+    let moves = niri_text("motion", "normal").unwrap_or_default();
+    // "slow" is from before there was one speed for everything.
+    let pace = crate::motion::Speed::read(t).takes(300.0) / 300.0 * if moves == "slow" { 2.0 } else { 1.0 };
+    if motion || moves == "off" {
+        out.push_str("animations {\n    off\n}\n\n");
+    } else if pace != 1.0 {
+        out.push_str(&format!("animations {{\n    slowdown {:?}\n}}\n\n", (pace * 1000.0).round() / 1000.0));
     }
     if flag("blur", false) == Some(true) {
         let (passes, offset) = match text("blur_strength", "medium").as_deref() {
@@ -545,6 +548,14 @@ mod tests {
         assert!(two.contains("layout \"us,tr\"") && two.contains("variant \",f\"") && two.contains("grp:caps_toggle"), "{two}");
         let one = compositor_with(&"hypr_layout_switch = 'caps'".parse().unwrap(), false, false);
         assert!(!one.contains("grp:") && !one.contains("variant"), "{one}");
+    }
+
+    #[test]
+    fn niri_moves_at_the_speed_of_everything_else() {
+        let of = |s: &str| compositor_with(&s.parse().unwrap(), false, false);
+        assert!(!of("").contains("animations {"));
+        assert!(of("animation_speed = 'relaxed'").contains("slowdown 1.219\n") && of("animation_speed = 'fast'").contains("slowdown 0.7\n"));
+        assert!(of("animation_speed = 'fast'\nniri_motion = 'off'").contains("animations {\n    off\n}"));
     }
 
     #[test]

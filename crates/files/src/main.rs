@@ -594,7 +594,7 @@ fn close_tab(page: &gtk::Widget) {
     c.strip.remove(&gone.label);
     // Its folder goes once it has slid away.
     let (pages, root) = (c.pages.clone(), gone.pane.root.clone());
-    let wait = if kit::motion::reduced() || i != here { 0 } else { tabs::MOVE_MS as u64 + 40 };
+    let wait = if kit::motion::reduced() || i != here { 0 } else { kit::motion::paced(tabs::MOVE_MS) as u64 + 40 };
     glib::timeout_add_local_once(std::time::Duration::from_millis(wait), move || pages.remove(&root));
     kit::app::trim_later(800);
     sync();
@@ -610,7 +610,7 @@ fn pick(c: &Rc<Column>) {
 
 fn new_column() -> Rc<Column> {
     let pages = gtk::Stack::new();
-    pages.set_transition_duration(tabs::MOVE_MS as u32);
+    pages.set_transition_duration(kit::motion::paced(tabs::MOVE_MS) as u32);
     pages.set_hexpand(true);
     pages.set_vexpand(true);
     let root = gtk::Box::new(gtk::Orientation::Vertical, 0);
@@ -1422,7 +1422,7 @@ fn header(window: &gtk::ApplicationWindow) -> (gtk::Widget, gtk::Box, gtk::Stack
     let stack = gtk::Stack::new();
     stack.set_hexpand(true);
     stack.set_transition_type(gtk::StackTransitionType::Crossfade);
-    stack.set_transition_duration(120);
+    stack.set_transition_duration(kit::motion::paced(120) as u32);
     let path = gtk::Overlay::new();
     path.set_child(Some(&cs));
     let layer = fx::Canvas::new();
@@ -1690,7 +1690,7 @@ fn build(app: &gtk::Application, start: &gio::File) -> Rc<Files> {
     side_grip(&side_wrap, &side_box);
     let side_rev = gtk::Revealer::new();
     side_rev.set_transition_type(gtk::RevealerTransitionType::SlideRight);
-    side_rev.set_transition_duration(160);
+    side_rev.set_transition_duration(kit::motion::paced(160) as u32);
     side_rev.set_child(Some(&side_wrap));
     side_rev.set_reveal_child(true);
     let first = new_column();
@@ -1704,7 +1704,7 @@ fn build(app: &gtk::Application, start: &gio::File) -> Rc<Files> {
     let info = info::Info::new();
     let info_rev = gtk::Revealer::new();
     info_rev.set_transition_type(gtk::RevealerTransitionType::SlideLeft);
-    info_rev.set_transition_duration(160);
+    info_rev.set_transition_duration(kit::motion::paced(160) as u32);
     info_rev.set_child(Some(&info.root));
     info_rev.set_reveal_child(kit::prefs::flag(&kit::prefs::read(), "files_info", false));
     // Their buttons light up while they're open, as Control Center's do.

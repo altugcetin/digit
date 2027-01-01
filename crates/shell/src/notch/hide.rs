@@ -372,7 +372,7 @@ impl Notch {
         self.0.borrow_mut().near = Some(SIDES[zone.side()]);
         self.settle_away();
         let weak = Rc::downgrade(&self.0);
-        glib::timeout_add_local_once(Duration::from_millis(motion::PANEL_OPEN_MS as u64), move || {
+        glib::timeout_add_local_once(Duration::from_millis(motion::paced(motion::PANEL_OPEN_MS) as u64), move || {
             let Some(v) = weak.upgrade() else { return };
             f();
             // From here on it stays for what was opened, as it does for a click.

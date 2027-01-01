@@ -196,7 +196,7 @@ fn present(host: &gtk::Widget, items: Vec<Item>, at: gdk::Rectangle, align: gtk:
     pop.set_parent(&host);
     let stack = gtk::Stack::new();
     stack.set_transition_type(gtk::StackTransitionType::SlideLeftRight);
-    stack.set_transition_duration(160);
+    stack.set_transition_duration(kit::motion::paced(160) as u32);
     stack.set_vhomogeneous(false);
     stack.set_interpolate_size(true);
     let mut depth = 0;

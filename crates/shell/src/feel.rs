@@ -149,7 +149,7 @@ pub fn run(w: &impl IsA<gtk::Widget>, ticking: &Rc<Cell<bool>>, busy: impl Fn(i6
 }
 
 fn swelling(dt: i64) -> bool {
-    motion::on(Part::Buttons) && (0..SWELL).contains(&dt)
+    motion::on(Part::Buttons) && (0..SWELL).contains(&motion::since(0, dt, SWELL))
 }
 
 /// A short swell `dt` µs after it began, up to 1: up quickly, down slowly.
@@ -157,7 +157,7 @@ fn swell(dt: i64) -> f64 {
     if !swelling(dt) {
         return 0.0;
     }
-    let left = 1.0 - dt as f64 / SWELL as f64;
+    let left = 1.0 - motion::since(0, dt, SWELL) as f64 / SWELL as f64;
     (std::f64::consts::PI * (1.0 - left * left)).sin()
 }
 

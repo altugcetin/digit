@@ -346,7 +346,7 @@ fn choose(m: &Rc<RefCell<Menu>>, i: usize) {
         m.borrow_mut().pending = None;
         close();
         let app = app.clone();
-        glib::timeout_add_local_once(std::time::Duration::from_millis(180), move || run(&app, act));
+        glib::timeout_add_local_once(std::time::Duration::from_millis(motion::paced(180) as u64), move || run(&app, act));
         return;
     }
     m.borrow_mut().pending = Some((i, glib::monotonic_time()));
@@ -435,7 +435,7 @@ pub fn toggle(app: &Rc<App>) {
             Some(i) => choose(&m, i),
             None if shell => {
                 close();
-                glib::timeout_add_local_once(std::time::Duration::from_millis(180), crate::restart);
+                glib::timeout_add_local_once(std::time::Duration::from_millis(motion::paced(180) as u64), crate::restart);
             }
             None => close(),
         }

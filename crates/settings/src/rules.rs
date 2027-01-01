@@ -164,7 +164,7 @@ fn card(list: &gtk::Box, rules: &Rules, open: &Open, i: usize) -> gtk::Box {
     outer.append(&head);
     let reveal = gtk::Revealer::new();
     reveal.set_transition_type(gtk::RevealerTransitionType::SlideDown);
-    reveal.set_transition_duration(200);
+    reveal.set_transition_duration(kit::motion::paced(200) as u32);
     let card = gtk::Box::new(gtk::Orientation::Vertical, 0);
     reveal.set_child(Some(&card));
     outer.append(&reveal);

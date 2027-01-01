@@ -20,7 +20,6 @@ mod cards;
 use cards::{Hit, Rec};
 
 /// Long enough for the close motion to finish, so the overlay is never in the first frames.
-const CLEAR_MS: u64 = motion::PANEL_CLOSE_MS as u64 + 40;
 const HEAD: f64 = 46.0;
 const PAD: f64 = 16.0;
 const BAR_TOP: f64 = 16.0;
@@ -269,7 +268,7 @@ pub fn after_close(then: impl FnOnce() + 'static) {
     match current() {
         Some(st) if st.borrow().open => {
             close(&st);
-            glib::timeout_add_local_once(Duration::from_millis(CLEAR_MS), then);
+            glib::timeout_add_local_once(Duration::from_millis(motion::paced(motion::PANEL_CLOSE_MS) as u64 + 40), then);
         }
         _ => then(),
     }

@@ -504,7 +504,7 @@ fn record(anchor: &gtk::Widget, current: &str, clear: Option<&str>, done: impl F
     pop.set_position(gtk::PositionType::Bottom);
     let stack = gtk::Stack::new();
     stack.set_transition_type(gtk::StackTransitionType::Crossfade);
-    stack.set_transition_duration(160);
+    stack.set_transition_duration(kit::motion::paced(160) as u32);
     stack.set_hhomogeneous(false);
     stack.set_vhomogeneous(false);
     stack.set_interpolate_size(true);
