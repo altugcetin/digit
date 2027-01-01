@@ -71,6 +71,26 @@ pub(crate) fn ring(s: &gtk::Snapshot, cx: f64, cy: f64, r: f64, frac: f64, width
     s.append_stroke(&path(frac.clamp(0.02, 1.0)), &stroke, &tint.rgba());
 }
 
+/// How much of its limits an agent has used, around (`cx`, `cy`): the shortest is the ring, the
+/// next a thinner one inside it. Under it how much, and its name; once a limit is nearly used up
+/// that one, and how long until it starts over. `w` wide.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn meter(s: &gtk::Snapshot, widget: &impl IsA<gtk::Widget>, cfg: &crate::config::Config, c: &crate::agents::Meter, ink: Rgb, meta: Rgb, track: Rgb, cx: f64, cy: f64, w: f64) {
+    let tint = |used: f64, ink: Rgb| if used >= 0.9 { RED } else { ink };
+    for (l, (r, width, ink)) in c.limits.iter().zip([(23.0, 3.5, ink), (17.5, 2.5, meta)]) {
+        ring(s, cx, cy, r, l.used, width, track, tint(l.used, ink));
+    }
+    draw::icon(s, widget, cfg, c.glyph, 16.0, false, ink, cx, cy);
+    let tight = c.tight();
+    let Some(shown) = tight.or(c.limits.first()) else { return };
+    let name = if tight.is_some_and(|t| Some(t) != c.limits.first()) { format!("{} {}", c.name, shown.name) } else { c.name.clone() };
+    for (text, px, face, color, at) in [(format!("{}%", (shown.used * 100.0).round()).as_str(), 13.0, Face::Number(560), ink, 39.0), (&name, 11.5, Face::Text(450), meta, 56.0), (tight.map_or("", |t| &t.left), 11.0, Face::Number(430), meta, 71.0)] {
+        if !text.is_empty() {
+            draw::text(s, widget, cfg, text, px, face, color, cx - w / 2.0 + 2.0, cy + at, w - 4.0, pango::Alignment::Center);
+        }
+    }
+}
+
 #[derive(Clone, Copy, PartialEq)]
 enum Hit {
     Tile(Tile),
@@ -88,6 +108,7 @@ enum Hit {
     AppLevel(usize),
     /// A battery ring, which shows that device's history; the history's span (true: a week).
     Battery(usize),
+    Agent(usize),
     Span(bool),
     /// A System ring, which shows its history; the history's span (true: an hour).
     Usage(usize),
@@ -154,6 +175,16 @@ impl Glide {
 }
 const CELL: f64 = 96.0;
 const PER_ROW: usize = 4;
+/// The agent whose limits show under the rings, and how far they are out.
+struct Agents {
+    open: Option<String>,
+    reveal: Tween,
+}
+
+/// How tall a cell of Agent usage is: a line taller while one tells when a limit starts over.
+fn meter_height(cells: &[crate::agents::Meter]) -> f64 {
+    if cells.iter().any(|c| c.tight().is_some()) { CELL + 12.0 } else { CELL }
+}
 
 struct State {
     app: Rc<App>,
@@ -199,6 +230,7 @@ struct State {
     sound: sound::Sound,
     charge: charge::Charge,
     usage: usage::Usage,
+    agents: Agents,
     ticking: bool,
     polling: bool,
     scrim: Option<gtk::Window>,
@@ -433,6 +465,7 @@ impl Control {
             sound: sound::Sound::default(),
             charge: charge::Charge::default(),
             usage: usage::Usage::default(),
+            agents: Agents { open: None, reveal: Tween::still(0.0) },
             ticking: false,
             polling: false,
             scrim: None,
@@ -708,6 +741,7 @@ impl Control {
     fn sample(&self) {
         let app = self.0.borrow().app.clone();
         crate::sysmon::watch(&app, crate::sysmon::Watcher::Control, true);
+        crate::agents::opened(&app, self.0.borrow().layout.sections.shows("agents"));
         if std::mem::replace(&mut self.0.borrow_mut().sampling, true) {
             return;
         }
@@ -723,6 +757,41 @@ impl Control {
                 Control(s).read_kbd();
             }
         });
+    }
+
+    /// Opens the limits of agent `i`, closes them when they show already, or shows them instead of
+    /// another's.
+    fn agent(&self, i: usize) {
+        let Some(name) = crate::agents::cells().get(i).map(|c| c.name.clone()) else { return };
+        let now = glib::monotonic_time();
+        let (ms, curve) = {
+            let mut s = self.0.borrow_mut();
+            let shown = s.agents.reveal.target() > 0.0;
+            if shown && s.agents.open.as_ref() == Some(&name) {
+                s.agents.reveal.go(0.0, now, motion::PANEL_CLOSE_MS, motion::LEAVE);
+                (motion::PANEL_CLOSE_MS, motion::LEAVE)
+            } else {
+                s.agents.open = Some(name);
+                if shown {
+                    (260, motion::SETTLE)
+                } else {
+                    s.agents.reveal.go(1.0, now, motion::PANEL_OPEN_MS, motion::SETTLE);
+                    (motion::PANEL_OPEN_MS, motion::SETTLE)
+                }
+            }
+        };
+        self.resize_with(ms, curve);
+        self.kick();
+    }
+
+    /// How much the coding agents have used was read anew.
+    pub fn agents(&self) {
+        {
+            let Ok(s) = self.0.try_borrow() else { return };
+            if !s.open { return; }
+            s.canvas.queue_draw();
+        }
+        self.resize();
     }
 
     /// A new reading of the system's load.
@@ -940,6 +1009,7 @@ impl Control {
                 app.request(crate::app::Peek::Volume { level, muted: !muted });
                 self.0.borrow().canvas.queue_draw();
             }
+            Some(Hit::Agent(i)) => self.agent(i),
             Some(Hit::Clear) => {
                 let ids: Vec<u32> = app.history.borrow().iter().map(|n| n.id).collect();
                 app.history.borrow_mut().clear();
@@ -1047,7 +1117,7 @@ fn detail_row(tiles: &[Tile], expanded: Option<Tile>) -> usize {
 /// The space under a part of the panel, before the next.
 fn gap(section: Section) -> f64 {
     match section {
-        Section::System | Section::Batteries => 6.0,
+        Section::System | Section::Batteries | Section::Agents => 6.0,
         Section::Volume => 16.0,
         Section::Weather | Section::Buttons | Section::Notes => 14.0,
     }
@@ -1169,6 +1239,7 @@ impl State {
         match section {
             Section::Weather => self.app.weather.borrow().is_some(),
             Section::Batteries => !crate::batteries::list(&self.app).is_empty(),
+            Section::Agents => crate::agents::any(),
             _ => true,
         }
     }
@@ -1200,6 +1271,8 @@ impl State {
         self.charge.reveal.set(0.0);
         self.usage.open = None;
         self.usage.reveal.set(0.0);
+        self.agents.open = None;
+        self.agents.reveal.set(0.0);
     }
 
     fn notes_height(&self) -> f64 {
@@ -1216,6 +1289,11 @@ impl State {
             }
             Section::System => HEAD + CELL + self.usage_height() * self.usage.reveal.target(),
             Section::Batteries => HEAD + crate::batteries::list(&self.app).len().div_ceil(PER_ROW) as f64 * CELL + self.charge_height() * self.charge.reveal.target(),
+            Section::Agents => {
+                let cells = crate::agents::cells();
+                let card = cells.iter().find(|c| self.agents.open.as_deref() == Some(c.name.as_str())).map_or(0.0, |c| crate::agents::card_height(c.limits.len()));
+                HEAD + cells.len().div_ceil(PER_ROW) as f64 * meter_height(&cells) + card * self.agents.reveal.target()
+            }
             Section::Volume => SOUND + self.sound_height() * self.sound.reveal.target(),
             Section::Notes => HEAD + self.room.target(),
         }
@@ -1237,6 +1315,9 @@ impl State {
         }
         if self.charge.reveal.target() == 0.0 && self.charge.reveal.settled(now) {
             self.charge.open = None;
+        }
+        if self.agents.reveal.target() == 0.0 && self.agents.reveal.settled(now) {
+            self.agents.open = None;
         }
         if self.usage.reveal.target() == 0.0 && self.usage.reveal.settled(now) {
             self.usage.open = None;
@@ -1268,7 +1349,7 @@ impl State {
             self.scroll_by(0.0);
         }
         self.edit_step(now);
-        let moving = self.feel.busy(now) || self.notes.busy(now) || self.edit.busy(now) || [&self.room, &self.rise, &self.fade, &self.height, &self.reveal, &self.sound.reveal, &self.charge.reveal, &self.charge.drawn, &self.usage.reveal, &self.usage.drawn].iter().any(|t| !t.settled(now)) || self.glide.left != 0.0 || self.app.palette_moving(now);
+        let moving = self.feel.busy(now) || self.notes.busy(now) || self.edit.busy(now) || [&self.room, &self.rise, &self.fade, &self.height, &self.reveal, &self.sound.reveal, &self.charge.reveal, &self.charge.drawn, &self.usage.reveal, &self.usage.drawn, &self.agents.reveal].iter().any(|t| !t.settled(now)) || self.glide.left != 0.0 || self.app.palette_moving(now);
         if !moving && !self.open && self.window.is_visible() {
             let window = self.window.clone();
             glib::idle_add_local_once(move || window.set_visible(false));
@@ -1519,6 +1600,28 @@ impl State {
                     }
                     y += gadgets.len().div_ceil(PER_ROW) as f64 * CELL;
                     y += self.draw_charge(s, now, x0, y, inner, shift, &mut hits);
+                }
+                Section::Agents => {
+                    draw::text(s, &canvas, cfg, "Agent usage", 14.0, Face::Text(600), pal.ink_main, x0, y + HEAD / 2.0, 220.0, pango::Alignment::Left);
+                    y += HEAD;
+                    let cells = crate::agents::cells();
+                    let (cw, tall) = (inner / PER_ROW as f64, meter_height(&cells));
+                    for (i, c) in cells.iter().enumerate() {
+                        let (cx, row) = (x0 + cw * ((i % PER_ROW) as f64 + 0.5), y + (i / PER_ROW) as f64 * tall);
+                        let (cy, key) = (row + 28.0, Hit::Agent(i));
+                        let chosen = self.agents.reveal.target() > 0.0 && self.agents.open.as_deref() == Some(c.name.as_str());
+                        let lit = 0.10 * self.feel.on(key, chosen, now) + 0.07 * self.feel.glow(key, now);
+                        feel::scaled(s, self.feel.scale(key, feel::SMALL, now), cx, cy, || {
+                            fill(s, &rounded(cx - 27.0, cy - 27.0, 54.0, 54.0, 27.0), pal.tile(0.05));
+                            fill(s, &rounded(cx - 27.0, cy - 27.0, 54.0, 54.0, 27.0), pal.ink_main.alpha(lit));
+                            meter(s, &canvas, cfg, c, pal.ink_main, pal.ink_meta, pal.ink_main.alpha(0.12), cx, cy, cw);
+                        });
+                        hits.push((key, cx - cw / 2.0, row + shift, cw, tall));
+                    }
+                    y += cells.len().div_ceil(PER_ROW) as f64 * tall;
+                    if let Some(c) = cells.iter().find(|c| self.agents.open.as_deref() == Some(c.name.as_str())) {
+                        y += crate::agents::card(s, &canvas, cfg, crate::chart::Colors::panel(&pal), self.app.round(), c, x0, y, inner, self.agents.reveal.value(now).clamp(0.0, 1.0));
+                    }
                 }
                 Section::Volume => {
                     let (level, muted) = self.app.volume.get().unwrap_or((0.0, false));

@@ -1888,7 +1888,7 @@ struct DeskWidget {
 /// The four corners, each stored under its own name.
 const CORNERS_ONLY: &[(&str, &str)] = &[("top_left", "top_left"), ("top_right", "top_right"), ("bottom_left", "bottom_left"), ("bottom_right", "bottom_right")];
 
-const WIDGETS: [DeskWidget; 7] = [
+const WIDGETS: [DeskWidget; 8] = [
     DeskWidget {
         id: "clock",
         name: "Clock",
@@ -1916,6 +1916,7 @@ const WIDGETS: [DeskWidget; 7] = [
     DeskWidget { id: "weather", name: "Weather", places: CORNERS_ONLY, draw: draw_weather, options: &[("desktop_weather_bg", "Background", false)], ink: "weather" },
     DeskWidget { id: "system", name: "System", places: CORNERS_ONLY, draw: draw_system, options: &[("desktop_system_cpu", "CPU", true), ("desktop_system_memory", "Memory", true), ("desktop_system_gpu", "GPU", true), ("desktop_system_temp", "Temperature", true), ("desktop_system_net", "Network", false), ("desktop_system_bg", "Background", false)], ink: "system" },
     DeskWidget { id: "screentime", name: "Screen Time", places: CORNERS_ONLY, draw: draw_screentime, options: &[("desktop_screentime_bg", "Background", false)], ink: "screentime" },
+    DeskWidget { id: "agents", name: "Agent usage", places: CORNERS_ONLY, draw: draw_agents, options: &[("desktop_agents_bg", "Background", false)], ink: "agents" },
     // Large in the middle of the screen, compact in a corner.
     DeskWidget {
         id: "lyrics",
@@ -1934,7 +1935,7 @@ fn cards(t: &toml::Table) -> Vec<bool> {
 
 /// Each widget's place as stored ("left", "top_right", "off"…) turned into its spot, or None
 /// when it's off; `places` in `kit::deskwidget::WIDGETS` order.
-fn placed(places: &[String; 7]) -> Vec<Option<&'static str>> {
+fn placed(places: &[String; 8]) -> Vec<Option<&'static str>> {
     WIDGETS.iter().map(|w| {
         let i = kit::deskwidget::WIDGETS.iter().position(|n| *n == w.ink).unwrap_or(0);
         w.places.iter().find(|(_, v)| *v == places[i]).map(|(spot, _)| *spot)
@@ -1995,7 +1996,7 @@ struct Pull {
 /// same everywhere, so those actions are shared by every map.
 pub(crate) struct DeskWidgets {
     primary: String,
-    places: Rc<std::cell::RefCell<std::collections::BTreeMap<String, [String; 7]>>>,
+    places: Rc<std::cell::RefCell<std::collections::BTreeMap<String, [String; 8]>>>,
     backed: Rc<std::cell::RefCell<Vec<bool>>>,
     /// Each widget's size, the same on every screen.
     sized: Rc<std::cell::RefCell<Vec<f64>>>,
@@ -2377,11 +2378,19 @@ fn draw_screentime(cr: &gtk::cairo::Context, (x, y, rw, rh): Rect, alpha: f64) {
     }
 }
 
-fn draw_system(cr: &gtk::cairo::Context, (x, y, rw, rh): Rect, alpha: f64) {
+fn draw_system(cr: &gtk::cairo::Context, r: Rect, alpha: f64) {
+    draw_rings(cr, r, alpha, &[0.46, 0.62, 0.3, 0.55]);
+}
+
+fn draw_agents(cr: &gtk::cairo::Context, r: Rect, alpha: f64) {
+    draw_rings(cr, r, alpha, &[0.3, 0.12]);
+}
+
+fn draw_rings(cr: &gtk::cairo::Context, (x, y, rw, rh): Rect, alpha: f64, levels: &[f64]) {
     let rad = rh * 0.2;
     cr.set_line_width(rh * 0.07);
-    for (i, level) in [0.46, 0.62, 0.3, 0.55].iter().enumerate() {
-        let (cx, cy) = (ring_x(x, rw, rad, 4, i), y + rh * 0.42);
+    for (i, level) in levels.iter().enumerate() {
+        let (cx, cy) = (ring_x(x, rw, rad, levels.len(), i), y + rh * 0.42);
         cr.set_source_rgba(1.0, 1.0, 1.0, 0.25 * alpha);
         cr.arc(cx, cy, rad, 0.0, std::f64::consts::TAU);
         let _ = cr.stroke();

@@ -22,12 +22,13 @@ pub(super) enum Section {
     Buttons,
     System,
     Batteries,
+    Agents,
     Volume,
     Notes,
 }
 
 impl Section {
-    const ALL: [Section; 6] = [Section::Weather, Section::Buttons, Section::System, Section::Batteries, Section::Volume, Section::Notes];
+    const ALL: [Section; 7] = [Section::Weather, Section::Buttons, Section::System, Section::Batteries, Section::Agents, Section::Volume, Section::Notes];
 
     /// Its name in the settings (see `kit::control`).
     pub(super) fn name(self) -> &'static str {
@@ -44,6 +45,7 @@ impl Section {
             Section::Buttons => ("toggle_on", "Buttons"),
             Section::System => ("memory", "System"),
             Section::Batteries => ("battery_full", "Batteries"),
+            Section::Agents => ("terminal", "Agent usage"),
             Section::Volume => ("volume_up", "Volume"),
             Section::Notes => ("notifications", "Notifications"),
         }

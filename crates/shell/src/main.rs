@@ -1,3 +1,4 @@
+mod agents;
 mod alone;
 mod app;
 mod appgrid;
@@ -436,6 +437,7 @@ fn run(supervised: bool) {
     glib::spawn_future_local(brightness::restore_keyboard(false));
     screentime::start(&app);
     sysmon::start(&app);
+    agents::start(&app);
     night::start(&app);
     sni::start(&app);
     weather::start(&app);

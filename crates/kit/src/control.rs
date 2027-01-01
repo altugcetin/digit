@@ -8,7 +8,7 @@ use crate::prefs;
 /// The buttons, as they are by default.
 pub const BUTTONS: [&str; 8] = ["network", "bluetooth", "quiet", "awake", "night", "keyboard", "power", "modes"];
 /// The parts of the panel from its top, as they are by default.
-pub const SECTIONS: [&str; 6] = ["weather", "buttons", "system", "batteries", "volume", "notifications"];
+pub const SECTIONS: [&str; 7] = ["weather", "buttons", "system", "batteries", "agents", "volume", "notifications"];
 
 /// One list: everything there is in its order, and which of it is hidden.
 #[derive(Clone, Debug, PartialEq)]
@@ -83,6 +83,10 @@ impl Order {
     }
 }
 
+/// The parts that are hidden until they're asked for. They came after others had been hidden and
+/// stored, so one that shows is stored too, as "+name".
+const ASKED: [&str; 1] = ["agents"];
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct Layout {
     pub buttons: Order,
@@ -98,7 +102,12 @@ impl Default for Layout {
 const KEYS: [[&str; 2]; 2] = [["control_buttons", "control_buttons_hidden"], ["control_sections", "control_sections_hidden"]];
 
 pub fn read(t: &toml::Table) -> Layout {
-    Layout { buttons: Order::read(t, KEYS[0], &BUTTONS, &[]), sections: Order::read(t, KEYS[1], &SECTIONS, &[]) }
+    let mut sections = Order::read(t, KEYS[1], &SECTIONS, &ASKED);
+    let stored = crate::hidden::list(t, KEYS[1][1]);
+    for name in ASKED {
+        if sections.shows(name) && !stored.contains(&format!("+{name}")) { sections.toggle(name); }
+    }
+    Layout { buttons: Order::read(t, KEYS[0], &BUTTONS, &[]), sections }
 }
 
 /// Stores the layout; one that is as it comes leaves nothing behind.
@@ -112,7 +121,10 @@ pub fn save(layout: &Layout) -> Result<(), String> {
 
 fn put(t: &mut toml::Table, layout: &Layout) {
     layout.buttons.put(t, KEYS[0], &BUTTONS, &[]);
-    layout.sections.put(t, KEYS[1], &SECTIONS, &[]);
+    layout.sections.put(t, KEYS[1], &SECTIONS, &ASKED);
+    if let Some(hidden) = t.get_mut(KEYS[1][1]).and_then(toml::Value::as_array_mut) {
+        hidden.extend(ASKED.iter().filter(|n| layout.sections.shows(n)).map(|n| toml::Value::String(format!("+{n}"))));
+    }
 }
 
 #[cfg(test)]
@@ -138,6 +150,26 @@ mod tests {
         // Back to how it comes, the file is as it was.
         put(&mut t, &Layout::default());
         assert_eq!(t, table("font = 'Own'"));
+    }
+
+    #[test]
+    fn a_part_that_has_to_be_asked_for_stays_hidden_until_then() {
+        let mut layout = Layout::default();
+        assert!(!layout.sections.shows("agents"));
+        // Also for who hid another part before there was this one.
+        let mut old = table("control_sections_hidden = ['weather']");
+        let read_old = read(&old);
+        assert!(!read_old.sections.shows("agents") && !read_old.sections.shows("weather") && read_old.sections.shows("system"));
+        put(&mut old, &read_old);
+        assert_eq!(read(&old), read_old);
+        layout.sections.toggle("agents");
+        for hide in [None, Some("weather")] {
+            if let Some(name) = hide { layout.sections.toggle(name); }
+            let mut t = toml::Table::new();
+            put(&mut t, &layout);
+            assert_eq!(read(&t), layout);
+            assert!(layout.sections.shows("agents"));
+        }
     }
 
     #[test]

@@ -83,6 +83,7 @@ pub struct Prefs {
     pub desktop_weather: String,
     pub desktop_system: String,
     pub desktop_screentime: String,
+    pub desktop_agents: String,
     pub desktop_lyrics: String,
     pub desktop_screens: toml::Table,
     /// What each desktop widget shows: the clock's date and weather, the batteries' levels and
@@ -116,6 +117,7 @@ pub struct Prefs {
     pub desktop_system_temp: bool,
     pub desktop_system_net: bool,
     pub desktop_screentime_bg: bool,
+    pub desktop_agents_bg: bool,
     /// Looks each song's lyrics up on lrc.red, unless they're in a file beside it. On unless turned off.
     pub desktop_lyrics_online: bool,
     pub desktop_lyrics_beat: bool,
@@ -130,6 +132,7 @@ pub struct Prefs {
     pub desktop_weather_ink: String,
     pub desktop_system_ink: String,
     pub desktop_screentime_ink: String,
+    pub desktop_agents_ink: String,
     pub desktop_sizes: toml::Table,
     pub desktop_fonts: toml::Table,
     pub desktop_cards: toml::Table,
@@ -235,6 +238,7 @@ impl From<&Config> for Prefs {
             desktop_weather: c.desktop_weather.clone(),
             desktop_system: c.desktop_system.clone(),
             desktop_screentime: c.desktop_screentime.clone(),
+            desktop_agents: c.desktop_agents.clone(),
             desktop_lyrics: c.desktop_lyrics.clone(),
             desktop_screens: c.desktop_screens.clone(),
             desktop_clock_date: c.desktop_clock_date,
@@ -258,6 +262,7 @@ impl From<&Config> for Prefs {
             desktop_system_temp: c.desktop_system_temp,
             desktop_system_net: c.desktop_system_net,
             desktop_screentime_bg: c.desktop_screentime_bg,
+            desktop_agents_bg: c.desktop_agents_bg,
             desktop_lyrics_online: c.desktop_lyrics_online,
             desktop_lyrics_beat: c.desktop_lyrics_beat,
             desktop_lyrics_alone: c.desktop_lyrics_alone,
@@ -271,6 +276,7 @@ impl From<&Config> for Prefs {
             desktop_weather_ink: c.desktop_weather_ink.clone(),
             desktop_system_ink: c.desktop_system_ink.clone(),
             desktop_screentime_ink: c.desktop_screentime_ink.clone(),
+            desktop_agents_ink: c.desktop_agents_ink.clone(),
             desktop_sizes: c.desktop_sizes.clone(),
             desktop_fonts: c.desktop_fonts.clone(),
             desktop_cards: c.desktop_cards.clone(),
@@ -309,8 +315,8 @@ impl Prefs {
     }
 
     /// Where each desktop widget sits on the screen `output` (see `kit::deskwidget::places`).
-    pub fn places_on(&self, output: &str, primary: bool) -> [String; 7] {
-        let main = [&self.desktop_widget, &self.desktop_battery, &self.desktop_media, &self.desktop_weather, &self.desktop_system, &self.desktop_screentime, &self.desktop_lyrics].map(|p| p.clone());
+    pub fn places_on(&self, output: &str, primary: bool) -> [String; 8] {
+        let main = [&self.desktop_widget, &self.desktop_battery, &self.desktop_media, &self.desktop_weather, &self.desktop_system, &self.desktop_screentime, &self.desktop_lyrics, &self.desktop_agents].map(|p| p.clone());
         kit::deskwidget::places_from(&main, &self.desktop_screens, output, primary)
     }
 

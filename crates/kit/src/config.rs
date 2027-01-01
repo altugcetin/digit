@@ -125,6 +125,7 @@ pub struct Config {
     pub desktop_weather: String,
     pub desktop_system: String,
     pub desktop_screentime: String,
+    pub desktop_agents: String,
     pub desktop_lyrics: String,
     /// Widget places on screens other than the main one (see `crate::deskwidget`).
     pub desktop_screens: toml::Table,
@@ -159,6 +160,7 @@ pub struct Config {
     pub desktop_system_temp: bool,
     pub desktop_system_net: bool,
     pub desktop_screentime_bg: bool,
+    pub desktop_agents_bg: bool,
     /// Looks each song's lyrics up on lrc.red, unless they're in a file beside it. On unless turned off.
     pub desktop_lyrics_online: bool,
     /// The words move with the music.
@@ -179,6 +181,7 @@ pub struct Config {
     pub desktop_weather_ink: String,
     pub desktop_system_ink: String,
     pub desktop_screentime_ink: String,
+    pub desktop_agents_ink: String,
     /// Each widget's size against as designed, by widget (see `crate::deskwidget::SIZES`).
     pub desktop_sizes: toml::Table,
     /// Each widget's font family and card tone, by widget (see `crate::deskwidget`).
@@ -297,6 +300,7 @@ impl Default for Config {
             desktop_weather: "off".into(),
             desktop_system: "off".into(),
             desktop_screentime: "off".into(),
+            desktop_agents: "off".into(),
             desktop_lyrics: "off".into(),
             desktop_screens: toml::Table::new(),
             desktop_clock_date: true,
@@ -320,6 +324,7 @@ impl Default for Config {
             desktop_system_temp: true,
             desktop_system_net: false,
             desktop_screentime_bg: false,
+            desktop_agents_bg: false,
             desktop_lyrics_online: true,
             desktop_lyrics_beat: true,
             desktop_lyrics_alone: true,
@@ -333,6 +338,7 @@ impl Default for Config {
             desktop_weather_ink: "auto".into(),
             desktop_system_ink: "auto".into(),
             desktop_screentime_ink: "auto".into(),
+            desktop_agents_ink: "auto".into(),
             desktop_sizes: toml::Table::new(),
             desktop_fonts: toml::Table::new(),
             desktop_cards: toml::Table::new(),

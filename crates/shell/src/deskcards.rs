@@ -41,6 +41,7 @@ fn ink_of(app: &App, widget: &str) -> Ink {
         "weather" => &p.desktop_weather_ink,
         "system" => &p.desktop_system_ink,
         "screentime" => &p.desktop_screentime_ink,
+        "agents" => &p.desktop_agents_ink,
         _ => "auto",
     })
 }
@@ -120,10 +121,11 @@ pub enum Kind {
     Weather,
     System,
     ScreenTime,
+    Agents,
 }
 
 impl Kind {
-    const ALL: [Kind; 4] = [Kind::Media, Kind::Weather, Kind::System, Kind::ScreenTime];
+    const ALL: [Kind; 5] = [Kind::Media, Kind::Weather, Kind::System, Kind::ScreenTime, Kind::Agents];
 
     /// Whether it has a card.
     fn backed(self, p: &crate::config::Prefs) -> bool {
@@ -132,6 +134,7 @@ impl Kind {
             Kind::Weather => p.desktop_weather_bg,
             Kind::System => p.desktop_system_bg,
             Kind::ScreenTime => p.desktop_screentime_bg,
+            Kind::Agents => p.desktop_agents_bg,
         }
     }
 
@@ -148,6 +151,7 @@ impl Kind {
             Kind::Weather => "weather",
             Kind::System => "system",
             Kind::ScreenTime => "screentime",
+            Kind::Agents => "agents",
         }
     }
 
@@ -156,10 +160,19 @@ impl Kind {
         p.size_of(self.name())
     }
 
-    /// The room it keeps for its history to open into, under it at the top of the screen and
+    /// The room it keeps for its history, or the limits, to open into, under it at the top of the screen and
     /// over it at the bottom.
     fn reach(self) -> f64 {
-        if self == Kind::System { chart::height(true) } else { 0.0 }
+        match self {
+            Kind::System => chart::height(true),
+            Kind::Agents => crate::agents::card_height(2),
+            _ => 0.0,
+        }
+    }
+
+    /// Whether its rings open what there is to tell of them.
+    fn opens(self) -> bool {
+        matches!(self, Kind::System | Kind::Agents)
     }
 
     /// The size of what it draws, without the air around it, as designed.
@@ -169,6 +182,7 @@ impl Kind {
             Kind::Weather => (300.0, 64.0),
             Kind::System => (MOST_RINGS as f64 * CELL, 100.0),
             Kind::ScreenTime => (SHOT_W, 150.0),
+            Kind::Agents => (crate::agents::SHOWN as f64 * AGENT_CELL, 90.0),
         }
     }
 }
@@ -178,6 +192,10 @@ const MEDIA_W: f64 = 380.0;
 const CELL: f64 = 92.0;
 /// The System widget's rings with the network's, which its surface has room for.
 const MOST_RINGS: usize = crate::syschart::RINGS.len() + 1;
+const AGENT_CELL: f64 = 96.0;
+
+/// How wide the Agent usage widget is with an agent's limits open.
+const AGENT_OPEN: f64 = 300.0;
 
 /// How wide the System widget is with its history open under `rings`.
 fn open_width(rings: usize) -> f64 {
@@ -220,14 +238,14 @@ impl Live {
     }
 }
 
-/// A ring of the System widget, or one of its history's spans (true: the hour).
+/// A ring of the System or the Agent usage widget, or one of its history's spans (true: the hour).
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Spot {
     Ring(usize),
     Span(bool),
 }
 
-/// The System widget's history: the ring it shows, how far it's open, its line drawn in, and
+/// The System widget's history, or the limits of an agent: the ring it shows, how far it's open, its line drawn in, and
 /// whether it shows the last hour rather than ten minutes.
 struct Usage {
     ring: Option<usize>,
@@ -328,10 +346,10 @@ thread_local! {
     static APP: RefCell<Weak<App>> = const { RefCell::new(Weak::new()) };
     /// The screens where the Now playing buttons showed when last drawn.
     static BUTTONS_ON: RefCell<Vec<String>> = const { RefCell::new(Vec::new()) };
-    /// The screens where the System widget's history is open.
-    static OPENED: RefCell<Vec<String>> = const { RefCell::new(Vec::new()) };
-    /// The System widget's rings and buttons on each screen, in its surface, as last drawn.
-    static SPOTS: RefCell<Vec<(String, Vec<Rect>)>> = const { RefCell::new(Vec::new()) };
+    /// The widgets that are open, and on which screens.
+    static OPENED: RefCell<Vec<(Kind, String)>> = const { RefCell::new(Vec::new()) };
+    /// Their rings and buttons on each screen, in their surface, as last drawn.
+    static SPOTS: RefCell<Vec<Spots>> = const { RefCell::new(Vec::new()) };
 }
 
 /// Glows the Now playing button at `at` (an index into `buttons`) of the widget `paint` and
@@ -371,6 +389,11 @@ pub fn media_changed() {
 /// Redraws the System widget, after a new reading.
 pub fn system_changed() {
     CARDS.with(|c| c.borrow().iter().filter(|c| c.kind == Kind::System).for_each(|c| crate::alone::redraw(&c.paint)));
+}
+
+/// Redraws the Agent usage widget, after it was read anew.
+pub fn agents_changed() {
+    CARDS.with(|c| c.borrow().iter().filter(|c| c.kind == Kind::Agents).for_each(|c| crate::alone::redraw(&c.paint)));
 }
 
 /// Redraws the Screen Time widget, after time was counted.
@@ -424,13 +447,13 @@ pub(crate) fn named_rects(app: &App, output: &str, screen: (i32, i32)) -> Vec<(&
             }
             let (top, left) = (place.starts_with("top"), place.ends_with("left"));
             let scale = k.scale(&prefs);
-            let open = *k == Kind::System && OPENED.with(|o| o.borrow().iter().any(|o| o == output));
+            let open = OPENED.with(|o| o.borrow().iter().any(|(kind, o)| kind == k && o == output));
             // The System widget is as wide as the rings it shows, and all its width while open.
             let rings = prefs.system_rings().len();
             if *k == Kind::System && rings == 0 {
                 return None;
             }
-            let wide = if *k != Kind::System { k.size().0 } else if open { open_width(rings) } else { rings as f64 * CELL };
+            let wide = if *k == Kind::Agents { agents_width().max(if open { AGENT_OPEN } else { 0.0 }) } else if *k != Kind::System { k.size().0 } else if open { open_width(rings) } else { rings as f64 * CELL };
             let (w, h) = (wide * scale, (k.size().1 + if open { k.reach() } else { 0.0 }) * scale);
             let (side, bottom) = dock_margins(output, top, left);
             let x = if left { side as f64 + AIR } else { screen.0 as f64 - side as f64 - AIR - w };
@@ -482,18 +505,14 @@ pub(crate) fn media_buttons(app: &App, output: &str, screen: (i32, i32)) -> Vec<
     media_buttons_at(screen, (top, left), k, (side, bottom), top_at)
 }
 
-/// Where the System widget's rings and its history's buttons sit on a screen `screen` big, in
+/// Where the System and Agent usage widgets' rings and the history's buttons sit on a screen `screen` big, in
 /// its coordinates: the desktop icons' surface leaves these to it, as it does the Now playing
 /// buttons.
 pub(crate) fn system_buttons(app: &App, output: &str, screen: (i32, i32)) -> Vec<CardRect> {
-    let kind = Kind::System;
-    let place = kind.place_on(app, output);
-    if matches!(place.as_str(), "" | "off") {
-        return Vec::new();
-    }
-    let Some(spots) = SPOTS.with(|s| s.borrow().iter().find(|(o, _)| o == output).map(|(_, r)| r.clone())) else { return Vec::new() };
-    let Some((x, y)) = origin(app, kind, output, screen) else { return Vec::new() };
-    spots.into_iter().map(|(rx, ry, rw, rh)| CardRect { x: x + rx, y: y + ry, w: rw, h: rh }).collect()
+    let spots: Vec<(Kind, Vec<Rect>)> = SPOTS.with(|s| s.borrow().iter().filter(|((_, o), _)| o == output).map(|((k, _), r)| (*k, r.clone())).collect());
+    spots.into_iter().filter_map(|(kind, rects)| Some((origin(app, kind, output, screen)?, rects))).flat_map(|((x, y), rects)| {
+        rects.into_iter().map(move |(rx, ry, rw, rh)| CardRect { x: x + rx, y: y + ry, w: rw, h: rh })
+    }).collect()
 }
 
 /// Where the surface of widget `kind` starts on a screen `screen` big, in its coordinates.
@@ -641,8 +660,8 @@ pub fn apply(app: &Rc<App>) {
             });
             paint.add_controller(motion);
         }
-        if kind == Kind::System {
-            system_input(app, &paint, &live, &output, k);
+        if kind.opens() {
+            rings_input(app, kind, &paint, &live, &output, k);
         }
         menu_on_right_click(app, &paint, &output, kind.name());
         crate::alone::join(&paint, &output);
@@ -657,14 +676,15 @@ pub fn apply(app: &Rc<App>) {
     }
     let system = CARDS.with(|c| c.borrow().iter().any(|c| c.kind == Kind::System));
     crate::sysmon::desk(app, system);
+    crate::agents::desk(app, CARDS.with(|c| c.borrow().iter().any(|c| c.kind == Kind::Agents)));
     if CARDS.with(|c| !c.borrow().is_empty()) {
         tick(Rc::downgrade(app), 0);
     }
 }
 
-/// The System widget's rings open their history and close it again, and its spans switch; they
+/// The rings of `kind` open their history or limits and close them again, and the spans switch; they
 /// glow under the pointer. `k`: the size it's drawn at.
-fn system_input(app: &Rc<App>, paint: &Paint, live: &Rc<RefCell<Live>>, output: &str, k: f64) {
+fn rings_input(app: &Rc<App>, kind: Kind, paint: &Paint, live: &Rc<RefCell<Live>>, output: &str, k: f64) {
     let at = move |x: f64, y: f64| (AIR + (x - AIR) / k, AIR + (y - AIR) / k);
     let spot = |live: &Live, (x, y): (f64, f64)| live.targets.iter().find(|(_, r)| contains(*r, x, y)).map(|(s, _)| *s);
     let click = gtk::GestureClick::new();
@@ -709,9 +729,9 @@ fn system_input(app: &Rc<App>, paint: &Paint, live: &Rc<RefCell<Live>>, output: 
         if let Some(open) = opened {
             OPENED.with(|o| {
                 let mut o = o.borrow_mut();
-                o.retain(|x| *x != out);
+                o.retain(|(k, x)| (*k, x) != (kind, &out));
                 if open {
-                    o.push(out.clone());
+                    o.push((kind, out.clone()));
                 }
             });
             // The icons make way for the history, or take its room back.
@@ -763,6 +783,8 @@ fn tick(app: Weak<App>, beat: u32) {
 }
 
 type Rect = (f64, f64, f64, f64);
+/// The places that take clicks of a widget on a screen.
+type Spots = ((Kind, String), Vec<Rect>);
 
 fn contains((x, y, w, h): Rect, px: f64, py: f64) -> bool {
     px >= x && px <= x + w && py >= y && py <= y + h
@@ -796,14 +818,14 @@ fn draw(s: &gtk::Snapshot, p: &Paint, app: &App, kind: Kind, output: &str, top: 
         Kind::Media => app.media.borrow().present(glib::monotonic_time()),
         Kind::Weather => app.weather.borrow().is_some(),
         Kind::System => !rings.is_empty(),
-        Kind::ScreenTime => true,
+        Kind::ScreenTime | Kind::Agents => true,
     };
     if kind == Kind::Media {
         buttons_shown(output, drawn && controls);
     }
     // Only the media buttons take clicks, and only while they're there; the System widget's
     // rings and buttons take theirs once drawn.
-    if kind != Kind::System && let Some(surface) = p.root().and_then(|r| r.surface()) {
+    if !kind.opens() && let Some(surface) = p.root().and_then(|r| r.surface()) {
         let region = cairo::Region::create();
         if kind == Kind::Media && drawn && controls && !crate::alone::away(output) {
             for (_, (x, y, w, h)) in buttons() {
@@ -814,9 +836,9 @@ fn draw(s: &gtk::Snapshot, p: &Paint, app: &App, kind: Kind, output: &str, top: 
         surface.set_input_region(Some(&region));
     }
     if !drawn {
-        if kind == Kind::System {
+        if kind.opens() {
             live.targets.clear();
-            take_clicks(p, output, &[], k);
+            take_clicks(p, kind, output, &[], k);
         }
         return;
     }
@@ -825,8 +847,13 @@ fn draw(s: &gtk::Snapshot, p: &Paint, app: &App, kind: Kind, output: &str, top: 
         let u = &live.usage;
         u.ring.filter(|r| rings.contains(r) && u.reveal.value(glib::monotonic_time()) > 0.001).map(|ring| crate::syschart::shown(ring, u.hour))
     }).flatten();
+    let limits = (kind == Kind::Agents).then(|| {
+        let u = &live.usage;
+        u.ring.filter(|_| u.reveal.value(glib::monotonic_time()) > 0.001).and_then(|i| crate::agents::cells().into_iter().nth(i))
+    }).flatten();
+    let open = history.as_deref().map(|v| chart::height(v.note.is_some())).or(limits.as_ref().map(|c| crate::agents::card_height(c.limits.len()).min(kind.reach())));
     if let Some(fill) = look.card {
-        let (x, y, w, h) = area(kind, top, live, history.as_deref(), rings.len());
+        let (x, y, w, h) = area(kind, top, live, open, rings.len());
         card(s, app, (x - CARD_PAD, y - CARD_PAD, w + 2.0 * CARD_PAD, h + 2.0 * CARD_PAD), fill);
     }
     // Under the shadow, which must keep still while the glow comes and goes.
@@ -841,41 +868,43 @@ fn draw(s: &gtk::Snapshot, p: &Paint, app: &App, kind: Kind, output: &str, top: 
         Kind::Weather => weather(s, p, app, look.ink),
         Kind::System => system(s, p, app, look.ink, live, top, history.as_deref(), &rings),
         Kind::ScreenTime => screentime(s, p, app, look.ink, look.card.is_some(), k),
+        Kind::Agents => agents(s, p, app, look.ink, live, top, limits.as_ref()),
     }
     if look.shade.is_some() {
         s.pop();
     }
-    if kind == Kind::System {
-        take_clicks(p, output, &live.targets, k);
+    if kind.opens() {
+        take_clicks(p, kind, output, &live.targets, k);
     }
 }
 
 /// What a widget draws, as designed: the System widget's rings sit at the edge of the screen
-/// they're near, and their history opens away from it, `history` showing.
+/// they're near, and their history opens away from it, `open` tall when it's all out; the Agent
+/// usage's limits do the same.
 /// `shown`: how many rings the System widget shows; it's as wide as they are, keeping to its
 /// corner, and widens to all its width as its history opens.
-fn area(kind: Kind, top: bool, live: &Live, history: Option<&chart::View>, shown: usize) -> Rect {
+fn area(kind: Kind, top: bool, live: &Live, open: Option<f64>, shown: usize) -> Rect {
     let (w, h) = kind.size();
-    if kind != Kind::System {
+    if !kind.opens() {
         return (AIR, AIR, w, h);
     }
-    let rings = rings_top(top);
-    let reveal = if history.is_some() { live.usage.reveal.value(glib::monotonic_time()).clamp(0.0, 1.0) } else { 0.0 };
-    let open = history.map_or(0.0, |v| chart::height(v.note.is_some()) * reveal);
-    let narrow = shown as f64 * CELL;
-    let cw = narrow + (open_width(shown) - narrow) * reveal;
+    let rings = rings_top(kind, top);
+    let reveal = if open.is_some() { live.usage.reveal.value(glib::monotonic_time()).clamp(0.0, 1.0) } else { 0.0 };
+    let open = open.unwrap_or(0.0) * reveal;
+    let (narrow, wide) = if kind == Kind::Agents { (agents_width(), agents_width().max(AGENT_OPEN)) } else { (shown as f64 * CELL, open_width(shown)) };
+    let cw = narrow + (wide - narrow) * reveal;
     (if live.left { AIR } else { AIR + w - cw }, if top { rings } else { rings - open }, cw, h + open)
 }
 
-/// Where the System widget's rings start: under its room for the history at the bottom of the
+/// Where the rings of `kind` start: under its room for what they open at the bottom of the
 /// screen, at the top of its surface at the top of it.
-fn rings_top(top: bool) -> f64 {
-    if top { AIR } else { AIR + Kind::System.reach() }
+fn rings_top(kind: Kind, top: bool) -> f64 {
+    if top { AIR } else { AIR + kind.reach() }
 }
 
-/// The System widget's rings and buttons take clicks, `k` times as big as designed; the
+/// The rings and buttons of `kind` take clicks, `k` times as big as designed; the
 /// icons are told when they moved.
-fn take_clicks(p: &Paint, output: &str, targets: &[(Spot, Rect)], k: f64) {
+fn take_clicks(p: &Paint, kind: Kind, output: &str, targets: &[(Spot, Rect)], k: f64) {
     let rects: Vec<Rect> = targets.iter().map(|(_, (x, y, w, h))| (AIR + (x - AIR) * k, AIR + (y - AIR) * k, w * k, h * k)).collect();
     if let Some(surface) = p.root().and_then(|r| r.surface()) {
         let region = cairo::Region::create();
@@ -886,14 +915,14 @@ fn take_clicks(p: &Paint, output: &str, targets: &[(Spot, Rect)], k: f64) {
     }
     let moved = SPOTS.with(|s| {
         let mut s = s.borrow_mut();
-        match s.iter_mut().find(|(o, _)| o == output) {
+        match s.iter_mut().find(|((k, o), _)| *k == kind && o == output) {
             Some((_, old)) if *old == rects => false,
             Some((_, old)) => {
                 *old = rects;
                 true
             }
             None => {
-                s.push((output.to_string(), rects));
+                s.push(((kind, output.to_string()), rects));
                 true
             }
         }
@@ -1055,7 +1084,7 @@ fn system(s: &gtk::Snapshot, p: &Paint, app: &App, ink: Rgb, live: &mut Live, to
         ((st.temp.unwrap_or(0.0) / 100.0).clamp(0.0, 1.0), st.temp.map(|t| format!("{}°", t.round())).unwrap_or_else(|| "–".into()), hot(st.temp.unwrap_or(0.0) / 100.0, 0.85)),
         (if shown.contains(&crate::syschart::NET) { crate::syschart::net_share(st.down.unwrap_or(0.0)) } else { 0.0 }, net(st.down, "↓"), ink),
     ];
-    let ry = rings_top(top);
+    let ry = rings_top(Kind::System, top);
     let (w, h) = Kind::System.size();
     let x0 = if live.left { AIR } else { AIR + w - shown.len() as f64 * CELL };
     let mut targets = Vec::new();
@@ -1094,6 +1123,50 @@ fn system(s: &gtk::Snapshot, p: &Paint, app: &App, ink: Rgb, live: &mut Live, to
         targets.extend(hits.into_iter().map(|(k, x, y, w, h)| (k, (x, y, w, h))));
     }
     live.targets = targets;
+}
+
+/// How wide the Agent usage widget is with what there is to show.
+fn agents_width() -> f64 {
+    match crate::agents::cells().len().min(crate::agents::SHOWN) {
+        0 => 2.0 * AGENT_CELL,
+        n => n as f64 * AGENT_CELL,
+    }
+}
+
+/// How much of their limits the coding agents have used, a ring each, keeping to the corner, and
+/// the limits of the one that is open (`limits`), away from the edge of the screen it's near.
+fn agents(s: &gtk::Snapshot, p: &Paint, app: &App, ink: Rgb, live: &mut Live, top: bool, limits: Option<&crate::agents::Meter>) {
+    let cfg = &app.cfg;
+    let (w, h) = Kind::Agents.size();
+    let now = glib::monotonic_time();
+    let y0 = rings_top(Kind::Agents, top);
+    let cells = crate::agents::cells();
+    live.targets.clear();
+    if cells.is_empty() {
+        draw::text(s, p, cfg, "No agent usage yet", 14.0, Face::Text(500), ink.alpha(0.78), AIR, y0 + h / 2.0, w, if live.left { pango::Alignment::Left } else { pango::Alignment::Right });
+        return;
+    }
+    let shown = cells.len().min(crate::agents::SHOWN);
+    let x0 = if live.left { AIR } else { AIR + w - shown as f64 * AGENT_CELL };
+    let u = &live.usage;
+    for (i, c) in cells.iter().take(shown).enumerate() {
+        let (cx, cy, key) = (x0 + AGENT_CELL * (i as f64 + 0.5), y0 + 26.0, Spot::Ring(i));
+        let chosen = u.ring == Some(i) && u.reveal.target() > 0.0;
+        let lit = 0.10 * live.spots.on(key, chosen, now) + 0.08 * live.spots.glow(key, now);
+        feel::scaled(s, live.spots.scale(key, feel::SMALL, now), cx, cy, || {
+            if lit > 0.001 {
+                draw::fill(s, &draw::round(cx - 28.0, cy - 28.0, 56.0, 56.0, 28.0), ink.alpha(lit));
+            }
+            crate::control::meter(s, p, cfg, c, ink, ink.alpha(0.72), ink.alpha(0.2), cx, cy, AGENT_CELL);
+        });
+        live.targets.push((key, (cx - AGENT_CELL / 2.0, y0, AGENT_CELL, h)));
+    }
+    if let Some(c) = limits {
+        let reveal = u.reveal.value(now).clamp(0.0, 1.0);
+        let wide = agents_width().max(AGENT_OPEN);
+        let y = if top { y0 + h } else { y0 - crate::agents::card_height(c.limits.len()) * reveal };
+        crate::agents::card(s, p, cfg, Colors::ink(ink), app.round(), c, if live.left { AIR } else { AIR + w - wide }, y, wide, reveal);
+    }
 }
 
 /// The widget's width, and how much of it the list of apps takes at the right.
