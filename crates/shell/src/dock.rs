@@ -902,7 +902,12 @@ fn build(app: &Rc<App>, geo: Geo, monitor: Option<&gdk::Monitor>, output: String
     keep.set_monitor(monitor);
     keep.add_css_class("digit");
     keep.set_default_size(1, 1);
-    keep.set_child(Some(&Paint::new(1, 1)));
+    // With nothing drawn GTK never gives the surface a buffer, and Hyprland then answers every
+    // commit with another configure, for as long as the dock is there. A speck nobody can see
+    // ends that.
+    let speck = Paint::new(1, 1);
+    speck.on_draw(|s| s.append_color(&gdk::RGBA::new(0.0, 0.0, 0.0, 0.004), &graphene::Rect::new(0.0, 0.0, 1.0, 1.0)));
+    keep.set_child(Some(&speck));
     keep.connect_map(|w| {
         if let Some(surface) = w.surface() {
             surface.set_input_region(Some(&cairo::Region::create()));
