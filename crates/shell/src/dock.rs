@@ -1302,7 +1302,7 @@ fn paint_art(st: &Shared) {
     let mut art = HashMap::new();
     for (key, name, icon) in wanted {
         if key == APPS {
-            // Drawn by digit: a tile of colored squares, like Launchpad's.
+            // Drawn by digit: a tile of colored squares.
             if let Some(t) = kit::folder::grid_texture((px * paint.scale_factor().max(1) as f64).round() as i32) {
                 art.insert(key, t);
             }

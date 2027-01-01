@@ -110,16 +110,18 @@ pub fn shade(color: &str) -> Option<&'static str> {
 }
 
 /// Draws the folder for an accent color ("#rrggbb"). Callers keep their own cache.
-/// The dock's Apps button: a dark tile holding a grid of colored squares, as Launchpad's.
+/// The dock's Apps button: a dark tile holding a grid of colored squares, drawn in the blocks
+/// Digit's own icons are.
 pub fn grid_texture(size: i32) -> Option<gdk::Texture> {
     let size = size.clamp(16, 512);
     let mut surface = cairo::ImageSurface::create(cairo::Format::ARgb32, size, size).ok()?;
     {
         let cr = cairo::Context::new(&surface).ok()?;
         let s = size as f64;
-        let (x, w) = (s * 0.06, s * 0.88);
-        rounded(&cr, x, x, w, w, w * 0.235);
-        let g = cairo::LinearGradient::new(0.0, x, 0.0, x + w);
+        // The tile the other icons sit on (see `crate::art`).
+        let (x, y, w) = (s * 0.08, s * 0.055, s * 0.84);
+        rounded(&cr, x, y, w, w, w * 0.225);
+        let g = cairo::LinearGradient::new(0.0, y, 0.0, y + w);
         g.add_color_stop_rgb(0.0, 0.25, 0.26, 0.3);
         g.add_color_stop_rgb(1.0, 0.11, 0.11, 0.13);
         cr.set_source(&g).ok()?;
@@ -129,11 +131,14 @@ pub fn grid_texture(size: i32) -> Option<gdk::Texture> {
             [0.3, 0.82, 0.45], [0.22, 0.75, 0.9], [0.28, 0.52, 1.0],
             [0.62, 0.42, 1.0], [0.95, 0.4, 0.75], [0.85, 0.85, 0.88],
         ];
-        let cell = w * 0.2;
-        let gap = (w - 3.0 * cell) / 4.0;
+        // Two blocks a square and one between them, each in whole pixels so the edges stay sharp.
+        let cell = (w * 20.0 / 128.0).round();
+        let gap = (w * 10.0 / 128.0).round().max(1.0);
+        let inset = (w - cell * 3.0 - gap * 2.0) / 2.0;
+        let (left, top) = ((x + inset).round(), (y + inset).round());
         for (k, c) in COLORS.iter().enumerate() {
             let (cx, cy) = ((k % 3) as f64, (k / 3) as f64);
-            rounded(&cr, x + gap + cx * (cell + gap), x + gap + cy * (cell + gap), cell, cell, cell * 0.28);
+            cr.rectangle(left + cx * (cell + gap), top + cy * (cell + gap), cell, cell);
             cr.set_source_rgb(c[0], c[1], c[2]);
             cr.fill().ok()?;
         }
