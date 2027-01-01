@@ -29,6 +29,7 @@ mod preview;
 mod rename;
 mod render;
 mod state;
+mod thumbs;
 use self::{drag::*, grid::*, import::*, menu::*, ops::*, rename::*, render::*, state::*};
 pub use self::menu::file_rows;
 
@@ -41,6 +42,9 @@ struct FileData {
     directory: bool,
     /// The color and glyph a folder is drawn with.
     folder: Option<kit::folder::Look>,
+    /// Its type, for a picture or a video, which shows a thumbnail.
+    media: Option<String>,
+    stamp: thumbs::Stamp,
     launcher: bool,
     trusted: bool,
     /// The file itself, whatever it's called, as its device, inode and birth (seconds, then
@@ -70,7 +74,7 @@ fn scan(path: &Path) -> Result<Vec<FileData>, String> {
 }
 fn visit_files(path: &Path, cancel: Option<&gio::Cancellable>, mut visit: impl FnMut(FileData)) -> Result<(), String> {
     let folder = gio::File::for_path(path);
-    let files = folder.enumerate_children("standard::name,standard::display-name,standard::is-hidden,standard::type,standard::icon,unix::device,unix::inode,time::created,time::created-usec", gio::FileQueryInfoFlags::NONE, cancel).map_err(|e| e.to_string())?;
+    let files = folder.enumerate_children("standard::name,standard::display-name,standard::is-hidden,standard::type,standard::icon,standard::size,standard::fast-content-type,time::modified,time::modified-usec,unix::device,unix::inode,time::created,time::created-usec", gio::FileQueryInfoFlags::NONE, cancel).map_err(|e| e.to_string())?;
     while let Some(info) = files.next_file(cancel).map_err(|e| e.to_string())? {
         if info.is_hidden() || info.name().as_os_str().as_encoded_bytes().starts_with(b".") {
             continue;
@@ -83,6 +87,8 @@ fn visit_files(path: &Path, cancel: Option<&gio::Cancellable>, mut visit: impl F
             .flatten();
         let directory = info.file_type() == gio::FileType::Directory;
         visit(FileData {
+            media: if directory { None } else { thumbs::kind(&info) },
+            stamp: (info.attribute_uint64("time::modified"), info.attribute_uint32("time::modified-usec"), info.size()),
             folder: directory.then(|| kit::folder::Look::of(&gio::File::for_path(&file), kit::foldericon::read(&file).as_deref())),
             name: name_key(info.name().as_os_str()),
             path: file,
@@ -1480,6 +1486,7 @@ async fn materialize(d: Rc<RefCell<Desktop>>, files: Vec<FileData>) {
     let scale = paint.scale_factor().max(1);
     let theme = gtk::IconTheme::for_display(&paint.display());
     let accent = kit::style::ink().accent;
+    let pictures = app.prefs.borrow().desktop_thumbnails;
     let mut folders: HashMap<kit::folder::Look, gdk::Texture> = HashMap::new();
     let mut items = Vec::with_capacity(files.len());
     for (n, data) in files.into_iter().enumerate() {
@@ -1502,6 +1509,7 @@ async fn materialize(d: Rc<RefCell<Desktop>>, files: Vec<FileData>) {
             }
             folders.get(&look).cloned()
         });
+        let drawn = drawn.or_else(|| thumbs::have(&data, ICON * scale).filter(|_| pictures));
         let icon: gdk::Paintable = match drawn {
             Some(texture) => texture.upcast(),
             None => theme
@@ -1584,14 +1592,15 @@ async fn materialize(d: Rc<RefCell<Desktop>>, files: Vec<FileData>) {
             let shown: BTreeMap<_, _> = state
                 .items
                 .iter()
-                .map(|i| (i.data.name.clone(), (i.data.icon.clone(), i.data.directory, i.icon.clone())))
+                .map(|i| (i.data.name.clone(), (i.data.icon.clone(), i.data.directory, i.data.stamp, i.icon.clone())))
                 .collect();
             let same_look = std::mem::replace(&mut state.icon_look, ICON_LOOK.get()) == ICON_LOOK.get();
             for item in items.iter_mut().filter(|_| same_look) {
-                if let Some((icon, directory, paintable)) = shown.get(&item.data.name)
+                if let Some((icon, directory, stamp, paintable)) = shown.get(&item.data.name)
                     && *icon == item.data.icon
                     && *directory == item.data.directory
                     && !item.data.directory
+                    && (item.data.media.is_none() || *stamp == item.data.stamp)
                 {
                     item.icon = paintable.clone();
                 }
@@ -1624,6 +1633,11 @@ async fn materialize(d: Rc<RefCell<Desktop>>, files: Vec<FileData>) {
         }
     };
     drop(previous);
+    if pictures {
+        // Only now that the files are on the desktop to take theirs.
+        let files: Vec<FileData> = d.borrow().items.iter().map(|i| i.data.clone()).collect();
+        thumbs::want(&files, ICON * scale);
+    }
     preview::validate(&d);
     save(&d);
     animate(&d);

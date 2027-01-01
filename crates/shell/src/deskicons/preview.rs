@@ -311,13 +311,10 @@ fn show(d: &Rc<RefCell<Desktop>>, files: Vec<FileData>, more: usize) {
     card.window.present();
     card.light(None);
     for (i, tile) in card.tiles.iter().enumerate() {
-        if tile.file.directory || !gio::content_type_guess(Some(&tile.file.path), None).0.starts_with("image/") {
-            continue;
-        }
-        let Some(path) = tile.file.path.to_str().map(str::to_owned) else { continue };
-        let weak = Rc::downgrade(&card);
+        let Some(kind) = tile.file.media.clone().filter(|kind| kit::thumbs::wanted(kind)) else { continue };
+        let (weak, path, stamp) = (Rc::downgrade(&card), tile.file.path.clone(), tile.file.stamp);
         glib::spawn_future_local(async move {
-            let Some(texture) = crate::sni::file_icon(path, SIZE as i32 * scale).await else { return };
+            let Some(texture) = thumbs::made(&path, &kind, stamp, SIZE as i32 * scale).await else { return };
             if let Some(card) = weak.upgrade() {
                 card.tiles[i].icon.replace(texture.upcast());
                 card.paint.queue_draw();

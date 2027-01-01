@@ -1282,3 +1282,23 @@ fn desktop_import_records_only_actual_moves_for_undo() {
     assert_eq!(std::fs::read(&original).unwrap(), b"hello");
     std::fs::remove_dir_all(dir).unwrap();
 }
+
+#[test]
+fn only_pictures_and_videos_have_a_thumbnail_and_a_change_makes_it_another() {
+    let dir = std::env::temp_dir().join(format!("digit-desktop-media-{}", std::process::id()));
+    std::fs::create_dir_all(dir.join("folder.png")).unwrap();
+    for name in ["a.png", "b.mkv", "c.pdf", "d.txt"] {
+        std::fs::write(dir.join(name), "x").unwrap();
+    }
+    let read = || scan(&dir).unwrap();
+    let files = read();
+    let media = |name: &str| files.iter().find(|f| f.name == name).unwrap().media.clone();
+    assert_eq!(media("a.png").as_deref(), Some("image/png"));
+    assert!(media("b.mkv").is_some_and(|m| m.starts_with("video/")));
+    assert!(media("c.pdf").is_none() && media("d.txt").is_none() && media("folder.png").is_none());
+    let stamp = |files: &[FileData]| files.iter().find(|f| f.name == "a.png").unwrap().stamp;
+    assert_eq!(stamp(&files), stamp(&read()), "read again, it's the same");
+    std::fs::write(dir.join("a.png"), "other").unwrap();
+    assert_ne!(stamp(&files), stamp(&read()));
+    std::fs::remove_dir_all(&dir).unwrap();
+}

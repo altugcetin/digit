@@ -51,7 +51,7 @@ pub(super) fn trash(d: &Rc<RefCell<Desktop>>, paths: Vec<PathBuf>) {
             let item = state.items.iter().find(|i| &i.data.path == path)?;
             let at = (geometry.x() as f64 + item.x.value(now).round() + CELL_W as f64 / 2.0,
                 geometry.y() as f64 + item.y.value(now).round() + ICON as f64 / 2.0);
-            Some((path.clone(), at, item.data.icon.clone(), item.data.folder))
+            Some((path.clone(), at, item.data.icon.clone(), item.data.folder, thumbs::shown(item)))
         }).collect()
     };
     let app = d.borrow().app.clone();
@@ -83,11 +83,11 @@ pub(super) fn trash(d: &Rc<RefCell<Desktop>>, paths: Vec<PathBuf>) {
                     }
                     if gone.len() < 3
                         && let Some(app) = app.upgrade()
-                        && let Some((_, at, icon, folder)) = flights.iter().find(|(p, ..)| p == &entry.path)
+                        && let Some((_, at, icon, folder, picture)) = flights.iter().find(|(p, ..)| p == &entry.path)
                     {
                         // Folders fly as the desktop draws them.
                         let drawn = folder.and_then(|look| crate::dock::folder_icon(look.glyph, look.color, ICON as f64));
-                        let icon = drawn.or_else(|| icon.as_deref().and_then(|i| gio::Icon::for_string(i).ok())).unwrap_or_else(|| {
+                        let icon = picture.clone().map(|t| t.upcast()).or(drawn).or_else(|| icon.as_deref().and_then(|i| gio::Icon::for_string(i).ok())).unwrap_or_else(|| {
                             let content_type = if folder.is_some() { "inode/directory".into() } else { gio::content_type_guess(Some(&entry.path), None).0 };
                             gio::content_type_get_icon(&content_type)
                         });

@@ -89,6 +89,11 @@ fn render(renderer: &gsk::Renderer, size: f64, draw: impl FnOnce(&gtk::Snapshot)
     Some(renderer.render_texture(&node, Some(&graphene::Rect::new(0.0, 0.0, size as f32, size as f32))))
 }
 
+/// Draws `draw` into a picture `size` pixels big, without the graphics card: for small ones.
+pub fn drawn(size: f64, draw: impl FnOnce(&gtk::Snapshot)) -> Option<gdk::Texture> {
+    render(&cpu()?, size, draw)
+}
+
 fn analyze(renderer: &gsk::Renderer, icon: &gdk::Paintable) -> Look {
     const N: usize = 64;
     let Some(tex) = render(renderer, N as f64, |s| icon.snapshot(s, N as f64, N as f64)) else { return Look { shape: Shape::Free, color: None, bbox: (0.0, 0.0, 1.0, 1.0) } };

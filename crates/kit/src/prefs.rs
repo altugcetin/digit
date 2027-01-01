@@ -118,6 +118,7 @@ pub fn flag(t: &toml::Table, key: &str, fallback: bool) -> bool {
 }
 
 pub const DESKTOP_FOLDER_PREVIEW: (&str, bool) = ("desktop_folder_preview", true);
+pub const DESKTOP_THUMBNAILS: (&str, bool) = ("desktop_thumbnails", true);
 
 pub fn number(t: &toml::Table, key: &str, fallback: f64) -> f64 {
     t.get(key).and_then(|v| v.as_float().or_else(|| v.as_integer().map(|i| i as f64))).unwrap_or(fallback)

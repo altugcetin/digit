@@ -118,6 +118,7 @@ pub struct Config {
     pub desktop_widget: String,
     pub desktop_icons: bool,
     pub desktop_folder_preview: bool,
+    pub desktop_thumbnails: bool,
     pub desktop_battery: String,
     /// The corner ("top_left"…) of the Now playing, Weather and System desktop widgets, or "off".
     pub desktop_media: String,
@@ -289,6 +290,7 @@ impl Default for Config {
             desktop_widget: "off".into(),
             desktop_icons: true,
             desktop_folder_preview: crate::prefs::DESKTOP_FOLDER_PREVIEW.1,
+            desktop_thumbnails: crate::prefs::DESKTOP_THUMBNAILS.1,
             desktop_battery: "off".into(),
             desktop_media: "off".into(),
             desktop_weather: "off".into(),

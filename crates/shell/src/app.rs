@@ -784,6 +784,9 @@ impl App {
         if (&before.weather_city, &before.weather_unit) != (&next.weather_city, &next.weather_unit) {
             crate::weather::start(self);
         }
+        if before.desktop_thumbnails != next.desktop_thumbnails {
+            crate::deskicons::restyle();
+        }
         if before.desktop_raster != next.desktop_raster {
             crate::draw::set_raster(next.desktop_raster);
         }

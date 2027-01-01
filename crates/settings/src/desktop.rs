@@ -1807,6 +1807,10 @@ fn desktop(body: &gtk::Box, t: &toml::Table) {
     let previews = toggle(&desk, "folder_open", "Folder previews", "While the pointer rests on one", key, prefs::get_bool(t, key, default));
     previews.add_css_class("nested");
     when_on(&icons, &previews);
+    let (key, default) = kit::prefs::DESKTOP_THUMBNAILS;
+    let thumbnails = toggle(&desk, "image", "Thumbnails", "Pictures and videos show what's in them", key, prefs::get_bool(t, key, default));
+    thumbnails.add_css_class("nested");
+    when_on(&icons, &thumbnails);
     toggle(&desk, "text_fields", "Draw widget text another way", "Can fix text that now and then disappears. Leave it off otherwise", "desktop_raster", prefs::get_bool(t, "desktop_raster", false));
 }
 
