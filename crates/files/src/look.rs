@@ -16,6 +16,8 @@ struct Look {
     card: gtk::Box,
     /// The card, grown out of the file it shows as it opens and back into it as it closes.
     zoom: Moved,
+    /// How far it's grown. The one that set off last is the one that moves it.
+    grown: std::rc::Rc<Cell<(u64, Tween)>>,
     stage: gtk::Box,
     /// The preview, coming in from the side of the file it moved to.
     shift: Moved,
@@ -298,12 +300,16 @@ fn spot() -> Option<(gtk::graphene::Rect, gtk::Widget)> {
 fn grow(look: &Look, opening: bool, done: impl FnOnce() + 'static) {
     let now = glib::monotonic_time();
     look.calm.set(now + 360_000);
-    let mut t = Tween::still(if opening { 0.0 } else { 1.0 });
+    // Closed while it still opens, it goes back from where it is.
+    let (turn, mut t) = look.grown.get();
+    let turn = turn + 1;
     if opening {
         t.go(1.0, now, 360, kit::motion::SETTLE);
     } else {
         t.go(0.0, now, 240, kit::motion::LEAVE);
     }
+    look.grown.set((turn, t));
+    let grown = look.grown.clone();
     let (zoom, done) = (look.zoom.downgrade(), Cell::new(Some(done)));
     let step = move |root: &gtk::Widget, now: i64| {
         let v = t.value(now);
@@ -316,6 +322,7 @@ fn grow(look: &Look, opening: bool, done: impl FnOnce() + 'static) {
     };
     step(look.root.upcast_ref(), now);
     look.root.add_tick_callback(move |root, clock| {
+        if grown.get().0 != turn { return glib::ControlFlow::Break; }
         if !step(root.upcast_ref(), clock.frame_time()) {
             return glib::ControlFlow::Continue;
         }
@@ -438,7 +445,7 @@ fn show() {
     });
     root.add_controller(click);
     root.set_opacity(0.0);
-    let look = std::rc::Rc::new(Look { root: root.clone(), card: card.clone(), zoom, stage, shift, at: Cell::new(None), moves: std::rc::Rc::default(), calm: Cell::new(0), tools, title, sub, shown: RefCell::new(None), busy: RefCell::new(None) });
+    let look = std::rc::Rc::new(Look { root: root.clone(), card: card.clone(), zoom, grown: std::rc::Rc::new(Cell::new((0, Tween::still(0.0)))), stage, shift, at: Cell::new(None), moves: std::rc::Rc::default(), calm: Cell::new(0), tools, title, sub, shown: RefCell::new(None), busy: RefCell::new(None) });
     LOOK.with(|l| *l.borrow_mut() = Some(look.clone()));
     match handed() {
         Some(h) => h.layer.add_overlay(&root),
