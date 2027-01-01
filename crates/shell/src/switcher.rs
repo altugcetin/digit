@@ -1,5 +1,5 @@
 //! Switching windows with a key held down (Alt+Tab): all of them or one app's, latest used first,
-//! as pictures where the compositor gives them and as app icons elsewhere.
+//! as live pictures where the compositor gives them and as app icons elsewhere.
 
 use crate::app::App;
 use crate::compositor;
@@ -21,6 +21,8 @@ const ICON: f64 = 60.0;
 /// The box a picture fits in, and the icon on its lower edge that says whose window it is.
 const PICTURE: (f64, f64) = (208.0, 118.0);
 const BADGE: f64 = 34.0;
+/// How often a window is pictured while the switcher is open.
+const AGAIN: std::time::Duration = std::time::Duration::from_millis(50);
 /// How long a picture takes to come in over its app's icon, in µs.
 const ARRIVE: i64 = 140_000;
 
@@ -78,6 +80,8 @@ struct State {
     pick: Tween,
     shift: Tween,
     ticking: bool,
+    /// What pictures the windows while it's open.
+    live: Option<winshot::Live>,
 }
 
 type Shared = Rc<RefCell<State>>;
@@ -119,6 +123,7 @@ fn build(app: &Rc<App>) -> Shared {
         pick: Tween::still(0.0),
         shift: Tween::still(0.0),
         ticking: false,
+        live: None,
     }));
     let weak = Rc::downgrade(&st);
     paint.on_draw(move |s| {
@@ -218,7 +223,7 @@ fn show(st: &Shared, by: i32, same: bool) {
         let (w, h) = s.look.size();
         s.paint.set_size_request(w as i32, h as i32);
         s.window.set_default_size(w as i32, h as i32);
-        let wants = if pictures { windows.iter().filter(|w| !w.private).map(|w| winshot::Want { id: w.id, app_id: w.app_id.clone(), title: w.title.clone() }).collect() } else { Vec::new() };
+        let wants = if pictures { windows.iter().filter(|w| !w.private).map(|w| winshot::Want { id: w.id, app_id: w.app_id.clone(), title: w.title.clone(), gap: AGAIN, small: true }).collect() } else { Vec::new() };
         let apps = s.app.apps.clone();
         s.items = windows
             .into_iter()
@@ -274,7 +279,9 @@ fn picture(st: &Shared, wants: Vec<winshot::Want>, scale: i32) {
         return;
     }
     // Twice what is drawn: scaled down by whole steps, it stays sharp.
-    let pictures = winshot::capture(wants, (PICTURE.0 * 2.0) as usize * scale as usize);
+    let live = winshot::Live::new(wants, (PICTURE.0 * 2.0) as usize * scale as usize);
+    let pictures = live.pictures.clone();
+    st.borrow_mut().live = Some(live);
     let weak = Rc::downgrade(st);
     glib::spawn_future_local(async move {
         while let Ok(p) = pictures.recv().await {
@@ -282,9 +289,10 @@ fn picture(st: &Shared, wants: Vec<winshot::Want>, scale: i32) {
             {
                 let mut s = st.borrow_mut();
                 let Some(item) = s.items.iter_mut().find(|i| i.id == p.id) else { continue };
-                let texture = gdk::MemoryTexture::new(p.w, p.h, p.format, &glib::Bytes::from_owned(p.data), p.w as usize * 4);
-                item.aspect = p.w as f64 / p.h as f64;
-                item.picture = Some((texture.upcast(), glib::monotonic_time()));
+                let Some(texture) = p.texture() else { continue };
+                item.aspect = texture.width() as f64 / texture.height() as f64;
+                let came = item.picture.as_ref().map_or_else(glib::monotonic_time, |p| p.1);
+                item.picture = Some((texture, came));
             }
             kick(&st);
         }
@@ -363,6 +371,7 @@ fn close(st: &Shared) {
             return;
         }
         s.open = false;
+        s.live = None;
         s.fade.go(0.0, glib::monotonic_time(), 130, motion::FAST_EFFECTS);
         s.window.set_keyboard_mode(KeyboardMode::None);
     }

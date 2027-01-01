@@ -498,7 +498,8 @@ fn hypr_events(tx: async_channel::Sender<Feed>) {
                         }
                     }
                     "screencast" => {
-                        let n = usize::from(data.starts_with('1'));
+                        // Digit's own pictures of windows come as sharing too.
+                        let n = usize::from(if crate::winshot::busy() { crate::privacy::shared() } else { data.starts_with('1') });
                         if n > casts && capture_tool_running() {
                             continue;
                         }

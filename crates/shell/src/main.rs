@@ -39,6 +39,7 @@ mod feel;
 mod filemanager;
 mod free;
 mod gamebar;
+mod gbm;
 mod glide;
 mod glow;
 mod gpu;
