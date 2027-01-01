@@ -3,7 +3,17 @@ use std::fs;
 use std::os::unix::{fs::PermissionsExt, net::UnixListener};
 use std::path::PathBuf;
 use std::process::{Child, Command, ExitStatus};
+use std::sync::{Mutex, MutexGuard};
 use std::time::{Duration, Instant};
+
+/// Held while a program is written and while one is started. The tests run at once, and a child
+/// another one starts has the files open here until it is its own program: a program that is
+/// still open for writing there can't be run ("Text file busy").
+static PROGRAMS: Mutex<()> = Mutex::new(());
+
+fn programs() -> MutexGuard<'static, ()> {
+    PROGRAMS.lock().unwrap_or_else(|e| e.into_inner())
+}
 
 struct Session(PathBuf);
 
@@ -12,15 +22,24 @@ impl Session {
         let root = std::env::temp_dir().join(format!("digit-watch-{}-{name}", std::process::id()));
         fs::create_dir(&root).unwrap();
         fs::create_dir(root.join("bin")).unwrap();
-        fs::copy(env!("CARGO_BIN_EXE_digitctl"), root.join("bin/digitctl")).unwrap();
+        {
+            let _alone = programs();
+            fs::copy(env!("CARGO_BIN_EXE_digitctl"), root.join("bin/digitctl")).unwrap();
+        }
         drop(UnixListener::bind(root.join("display")).unwrap());
         Self(root)
     }
 
     fn launch(&self, script: &str) -> Child {
         let shell = self.0.join("bin/digit");
+        let _alone = programs();
         fs::write(&shell, format!("#!/bin/sh\nset -e\ntest \"$1\" = --supervised\n{script}\n")).unwrap();
         fs::set_permissions(shell, fs::Permissions::from_mode(0o700)).unwrap();
+        self.command().spawn().unwrap()
+    }
+
+    fn launch_again(&self) -> Child {
+        let _alone = programs();
         self.command().spawn().unwrap()
     }
 
@@ -84,7 +103,7 @@ fn refuses_duplicates_and_forwards_shutdown_to_the_child() {
         std::thread::sleep(Duration::from_millis(10));
     }
     assert!(session.0.join("ready").exists());
-    assert!(!wait(session.command().spawn().unwrap()).success());
+    assert!(!wait(session.launch_again()).success());
     // SAFETY: the unreaped child belongs to this test.
     assert_eq!(unsafe { libc::kill(child.id() as _, libc::SIGTERM) }, 0);
     assert!(wait(child).success());
