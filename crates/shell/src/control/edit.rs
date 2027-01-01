@@ -4,7 +4,7 @@
 use super::*;
 use kit::palette::Palette;
 
-/// The row at the top with the pencil and the gear, and the space under it.
+/// The row at the top with the pencil, and the space under it.
 pub(super) const TOP: f64 = 34.0;
 pub(super) const TOP_GAP: f64 = 12.0;
 const ROW_H: f64 = 42.0;
@@ -227,13 +227,12 @@ impl State {
         });
     }
 
-    /// The pencil and the gear, their middle at `mid`. `right`: the end of the row.
+    /// The pencil, its middle at `mid`. `right`: the end of the row.
     #[allow(clippy::too_many_arguments)]
-    pub(super) fn draw_buttons(&self, s: &gtk::Snapshot, pal: &Palette, right: f64, mid: f64, shift: f64, now: i64, hits: &mut Vec<(Hit, f64, f64, f64, f64)>) {
-        for (key, icon, cx) in [(Hit::Gear, "settings", right - 16.0), (Hit::Edit, "edit", right - 16.0 - 40.0)] {
-            self.round_button(s, pal, key, icon, cx, mid, now);
-            hits.push((key, cx - 18.0, mid - 18.0 + shift, 36.0, 36.0));
-        }
+    pub(super) fn draw_pencil(&self, s: &gtk::Snapshot, pal: &Palette, right: f64, mid: f64, shift: f64, now: i64, hits: &mut Vec<(Hit, f64, f64, f64, f64)>) {
+        let cx = right - 16.0;
+        self.round_button(s, pal, Hit::Edit, "edit", cx, mid, now);
+        hits.push((Hit::Edit, cx - 18.0, mid - 18.0 + shift, 36.0, 36.0));
     }
 
     /// The edit mode, its top left at (`x0`, `y`).

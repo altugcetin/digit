@@ -92,8 +92,7 @@ enum Hit {
     /// A System ring, which shows its history; the history's span (true: an hour).
     Usage(usize),
     Range(bool),
-    /// At the top: settings, the edit mode, and out of it again; back to the layout it comes with.
-    Gear,
+    /// At the top: the edit mode, and out of it again; back to the layout it comes with.
     Edit,
     Done,
     Reset,
@@ -957,10 +956,6 @@ impl Control {
             Some(h @ (Hit::Usage(_) | Hit::Range(_))) => self.usage_act(h),
             Some(Hit::Close(i)) => self.forget(i, false),
             Some(Hit::Row(i)) => self.forget(i, true),
-            Some(Hit::Gear) => {
-                self.close();
-                crate::config::settings("overview", &app.cfg);
-            }
             Some(Hit::Edit) => self.set_edit(true),
             Some(Hit::Done) => self.set_edit(false),
             Some(Hit::Reset) => self.reset_layout(),
@@ -1429,18 +1424,18 @@ impl State {
         if self.edit.on {
             self.draw_edit(s, &pal, x0, y, shift, now, &mut hits);
         } else if sections.first() == Some(&Section::Weather) {
-            self.draw_buttons(s, &pal, x0 + inner, y + WEATHER / 2.0, shift, now, &mut hits);
+            self.draw_pencil(s, &pal, x0 + inner, y + WEATHER / 2.0, shift, now, &mut hits);
         } else {
             let today = glib::DateTime::now_local().and_then(|d| d.format("%A, %-d %B")).map(|t| t.to_string()).unwrap_or_default();
-            draw::text(s, &canvas, cfg, &today, 17.0, Face::Text(560), pal.ink_main, x0 + 4.0, y + edit::TOP / 2.0, inner - 88.0, pango::Alignment::Left);
-            self.draw_buttons(s, &pal, x0 + inner, y + edit::TOP / 2.0, shift, now, &mut hits);
+            draw::text(s, &canvas, cfg, &today, 17.0, Face::Text(560), pal.ink_main, x0 + 4.0, y + edit::TOP / 2.0, inner - 48.0, pango::Alignment::Left);
+            self.draw_pencil(s, &pal, x0 + inner, y + edit::TOP / 2.0, shift, now, &mut hits);
             y += edit::TOP + edit::TOP_GAP;
         }
         for (k, section) in sections.into_iter().enumerate() {
             match section {
                 Section::Weather => {
                     if let Some(wx) = self.app.weather.borrow().clone() {
-                        let inner = if k == 0 { inner - 84.0 } else { inner };
+                        let inner = if k == 0 { inner - 44.0 } else { inner };
                         let mid = y + 22.0;
                         draw::icon(s, &canvas, cfg, crate::weather::glyph(wx.code, wx.day), 30.0, true, pal.ink_main, x0 + 20.0, mid);
                         let temp = format!("{}°", wx.temp.round());

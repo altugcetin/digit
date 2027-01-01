@@ -555,7 +555,7 @@ impl Notch {
             }
             Some(Hot::Gear) => {
                 self.set_open(false);
-                crate::config::settings("notch", &app.cfg);
+                crate::config::settings("overview", &app.cfg);
                 return;
             }
             Some(Hot::Power) => {
