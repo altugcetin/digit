@@ -369,7 +369,7 @@ impl Side {
             let to = dest.clone();
             drop.connect_drop(move |t, v, _, _| {
                 let Ok(list) = v.get::<gdk::FileList>() else { return false };
-                crate::ops::dropped(list.files(), &to, t.current_event_state().contains(gdk::ModifierType::CONTROL_MASK));
+                crate::ops::dropped(list.files(), &to, t.current_event_state().contains(gdk::ModifierType::CONTROL_MASK) || kit::drag::keeps(t.current_drop()));
                 true
             });
             row.add_controller(drop);

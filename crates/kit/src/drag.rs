@@ -2,6 +2,14 @@
 use gtk::{gdk, glib, prelude::*};
 use std::{cell::Cell, ffi::c_void, rc::Rc};
 
+/// Offered by drags whose files must stay where they are. Digit's own drop targets move files by
+/// default whatever actions a drag offers, so they look for this and copy instead.
+pub const KEEP: &str = "application/x-digit-keep";
+
+pub fn keeps(drop: Option<gdk::Drop>) -> bool {
+    drop.is_some_and(|d| d.formats().contain_mime_type(KEEP))
+}
+
 /// Install before the first frame. No caller may hold a model borrow here.
 pub fn set_icon(drag: &gdk::Drag, paintable: &gdk::Paintable, hotspot: (i32, i32)) -> gtk::Picture {
     let icon = gtk::DragIcon::for_drag(drag);

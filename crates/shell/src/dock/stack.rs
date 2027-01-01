@@ -148,6 +148,64 @@ enum Slot {
     More,
 }
 
+/// The file a drag may take from `at`: not the "Open in Files" row, nor a fan that is folding.
+fn draggable(at: Option<Slot>, folding: bool) -> Option<usize> {
+    match at {
+        Some(Slot::File(k)) if !folding => Some(k),
+        _ => None,
+    }
+}
+
+/// The picture under the pointer while a file is dragged: the entry's own, at tile size.
+fn drag_icon(p: &gdk::Paintable) -> Option<gdk::Paintable> {
+    let s = gtk::Snapshot::new();
+    fit(&s, p, TILE / 2.0, TILE / 2.0, TILE);
+    s.to_paintable(Some(&graphene::Size::new(TILE as f32, TILE as f32)))
+}
+
+/// Dragging a file out. The surface a drag began on has to live until the drag ends, so the fan
+/// folds away and stops blocking the screen but its window is only destroyed afterwards.
+fn wire_drag(stack: &Rc<RefCell<Stack>>, paint: &Paint) {
+    let source = gtk::DragSource::new();
+    source.set_actions(gdk::DragAction::COPY);
+    let picked = Rc::new(std::cell::Cell::new(0));
+    let (weak, file) = (Rc::downgrade(stack), picked.clone());
+    source.connect_prepare(move |_, x, y| {
+        let m = weak.upgrade()?;
+        let m = m.borrow();
+        let k = draggable(m.at(x, y).map(|i| m.slot_kind(i)), m.closing.is_some())?;
+        file.set(k);
+        let uri = m.entries[k].uri.as_str();
+        let list = gdk::FileList::from_array(&[gio::File::for_uri(uri)]);
+        Some(gdk::ContentProvider::new_union(&[
+            gdk::ContentProvider::for_value(&list.to_value()),
+            gdk::ContentProvider::for_bytes("text/uri-list", &glib::Bytes::from_owned(format!("{uri}\r\n").into_bytes())),
+            gdk::ContentProvider::for_bytes(kit::drag::KEEP, &glib::Bytes::from_static(b"1")),
+        ]))
+    });
+    let held: Rc<RefCell<Option<Rc<RefCell<Stack>>>>> = Rc::default();
+    let (weak, keep) = (Rc::downgrade(stack), held.clone());
+    source.connect_drag_begin(move |_, drag| {
+        let Some(m) = weak.upgrade() else { return };
+        let icon = m.borrow().entries.get(picked.get()).and_then(|e| e.icon.as_ref()).and_then(drag_icon);
+        if let Some(icon) = icon {
+            kit::drag::set_icon(drag, &icon, ((TILE / 2.0) as i32, (TILE / 2.0) as i32));
+        }
+        *keep.borrow_mut() = Some(m.clone());
+        // Out of the slot: nothing else can close (and destroy) it now.
+        STACK.with(|s| s.borrow_mut().take_if(|c| Rc::ptr_eq(c, &m)));
+        m.borrow().window.set_keyboard_mode(KeyboardMode::None);
+        fold(m, false);
+    });
+    // Comes after a drop and after a cancel alike.
+    source.connect_drag_end(move |_, _, _| {
+        let Some(m) = held.borrow_mut().take() else { return };
+        let window = m.borrow().window.clone();
+        glib::idle_add_local_once(move || window.destroy());
+    });
+    paint.add_controller(source);
+}
+
 /// Centre of slot `i` of `n` once fully open, and its tilt in degrees (the bottom fan leans right).
 fn slot_at(side: Side, from: (f64, f64), size: f64, screen: (f64, f64), n: usize, i: usize) -> (f64, f64, f64) {
     let (px, py) = from;
@@ -402,6 +460,7 @@ fn show(st: &Shared, monitor: Option<gdk::Monitor>, from: ((f64, f64), f64), sid
         }
     });
     paint.add_controller(motion);
+    wire_drag(&stack, &paint);
     let click = gtk::GestureClick::new();
     let weak = Rc::downgrade(&stack);
     click.connect_pressed(move |_, _, x, y| {
@@ -414,6 +473,10 @@ fn show(st: &Shared, monitor: Option<gdk::Monitor>, from: ((f64, f64), f64), sid
     let weak = Rc::downgrade(&stack);
     click.connect_released(move |_, _, x, y| {
         let Some(m) = weak.upgrade() else { return };
+        // A release that ends a drag is not a click.
+        if m.borrow().closing.is_some() {
+            return;
+        }
         let picked = {
             let m = m.borrow();
             m.at(x, y).map(|i| match m.slot_kind(i) {
@@ -485,7 +548,13 @@ fn show(st: &Shared, monitor: Option<gdk::Monitor>, from: ((f64, f64), f64), sid
 
 /// Folds the stack back into its icon, then removes it.
 pub fn close_stack() {
-    let Some(m) = STACK.with(|s| s.borrow_mut().take()) else { return };
+    if let Some(m) = STACK.with(|s| s.borrow_mut().take()) {
+        fold(m, true);
+    }
+}
+
+/// Lets go of the screen and the dock and plays the fan away; `destroy` also ends its window.
+fn fold(m: Rc<RefCell<Stack>>, destroy: bool) {
     let (window, scrim, paint, dock) = {
         let mut mm = m.borrow_mut();
         mm.closing = Some(glib::monotonic_time());
@@ -501,14 +570,20 @@ pub fn close_stack() {
         super::settle(&st);
     }
     if motion::reduced() {
-        window.destroy();
+        if destroy {
+            window.destroy();
+        } else {
+            paint.queue_draw();
+        }
         return;
     }
     paint.add_tick_callback(move |w, _| {
         w.queue_draw();
         let done = m.borrow().closing.is_some_and(|t| glib::monotonic_time() - t >= (CLOSE * 1000.0) as i64);
         if done {
-            window.destroy();
+            if destroy {
+                window.destroy();
+            }
             glib::ControlFlow::Break
         } else {
             glib::ControlFlow::Continue
@@ -704,6 +779,14 @@ mod tests {
         assert_eq!(gulp(0), 0.0);
         assert!((gulp(GULP / 2) - 0.14).abs() < 1e-9);
         assert_eq!(gulp(GULP), 0.0);
+    }
+
+    #[test]
+    fn only_files_of_an_open_fan_can_be_dragged() {
+        assert_eq!(draggable(Some(Slot::File(2)), false), Some(2));
+        assert_eq!(draggable(Some(Slot::File(2)), true), None);
+        assert_eq!(draggable(Some(Slot::More), false), None);
+        assert_eq!(draggable(None, false), None);
     }
 
     #[test]

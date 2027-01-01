@@ -253,8 +253,8 @@ pub(super) fn move_files(mut uris: Vec<String>, folder: &Path) -> (Vec<(PathBuf,
 }
 
 /// Files dropped on a folder on the desktop go into it. `icons`: those of them that are the
-/// desktop's own, by name, hidden until they're gone.
-pub(super) fn move_into(d: &Rc<RefCell<Desktop>>, uris: Vec<String>, icons: Vec<(String, PathBuf)>, folder: PathBuf) {
+/// desktop's own, by name, hidden until they're gone. `copy`: the originals stay (see kit::drag::KEEP).
+pub(super) fn move_into(d: &Rc<RefCell<Desktop>>, uris: Vec<String>, icons: Vec<(String, PathBuf)>, folder: PathBuf, copy: bool) {
     let (weak, shared, app) = {
         let state = d.borrow();
         (Rc::downgrade(d), state.shared.clone(), state.app.clone())
@@ -265,7 +265,12 @@ pub(super) fn move_into(d: &Rc<RefCell<Desktop>>, uris: Vec<String>, icons: Vec<
         let kept: Vec<String> = icons.iter().map(|(name, _)| name.clone()).collect();
         let own = icons.clone();
         let (moved, errors, left) = gio::spawn_blocking(move || {
-            let (moved, errors) = move_files(uris, &folder);
+            let (moved, errors) = if copy {
+                let plans = plan_imports(uris, &folder, BTreeSet::new(), true, false);
+                (Vec::new(), plans.iter().filter_map(|p| import(&gio::File::for_uri(&p.uri), &p.dest, true, false).err()).collect())
+            } else {
+                move_files(uris, &folder)
+            };
             // Still here: it failed, or was copied to another drive.
             let left = icons.into_iter().filter(|(_, path)| path.symlink_metadata().is_ok()).map(|(name, _)| name).collect();
             (moved, errors, left)
@@ -276,7 +281,7 @@ pub(super) fn move_into(d: &Rc<RefCell<Desktop>>, uris: Vec<String>, icons: Vec<
             eprintln!("digit: desktop move into a folder: {e}");
         }
         if !errors.is_empty() && let Some(app) = app.upgrade() {
-            app.request(crate::app::Peek::Note { text: format!("Couldn't move everything into {name}") });
+            app.request(crate::app::Peek::Note { text: format!("Couldn't {} everything into {name}", if copy { "copy" } else { "move" }) });
         }
         shared.borrow_mut().moved_out.retain(|n| !left.contains(n));
         let external_move = own.is_empty() && !moved.is_empty();

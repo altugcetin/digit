@@ -2190,11 +2190,12 @@ fn controllers(d: &Rc<RefCell<Desktop>>, paint: &Paint) {
         if uris.is_empty() {
             return false;
         }
+        let keep = kit::drag::keeps(target.current_drop());
         if let Some(folder) = folder {
-            move_into(&d, uris, Vec::new(), folder);
+            move_into(&d, uris, Vec::new(), folder, keep);
             return true;
         }
-        import_drop(&d, uris, (x, y), false, false, |_| {});
+        import_drop(&d, uris, (x, y), keep, false, |_| {});
         true
     });
     paint.add_controller(target);

@@ -1133,7 +1133,7 @@ impl Pane {
             if files.is_empty() {
                 return false;
             }
-            ops::dropped(files, &dest, t.current_event_state().contains(gdk::ModifierType::CONTROL_MASK));
+            ops::dropped(files, &dest, t.current_event_state().contains(gdk::ModifierType::CONTROL_MASK) || kit::drag::keeps(t.current_drop()));
             true
         });
         w.add_controller(drop);
@@ -1348,7 +1348,7 @@ impl Pane {
                 if files.is_empty() {
                     return false;
                 }
-                ops::dropped(files, &dest, t.current_event_state().contains(gdk::ModifierType::CONTROL_MASK));
+                ops::dropped(files, &dest, t.current_event_state().contains(gdk::ModifierType::CONTROL_MASK) || kit::drag::keeps(t.current_drop()));
                 true
             });
             w.add_controller(drop);

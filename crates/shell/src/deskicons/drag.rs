@@ -606,7 +606,7 @@ pub(super) fn drop_into(target: &Rc<RefCell<Desktop>>, source: &Rc<RefCell<Deskt
     target.borrow_mut().pointer_down = false;
     clear_drag_surfaces(source);
     let uris = files.iter().map(|(_, path)| gio::File::for_path(path).uri().to_string()).collect();
-    move_into(target, uris, files, folder);
+    move_into(target, uris, files, folder, false);
 }
 
 /// Lets go of `d`'s own icons on it: into the folder there, or to that spot.
