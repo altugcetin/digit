@@ -2632,6 +2632,26 @@ pub(crate) fn needs(body: &gtk::Box, need: &kit::optional::Need, what_for: &str)
     false
 }
 
+/// The video codecs this computer's graphics card can record in, as the recorder lists them.
+/// Blocks for a moment.
+fn recorder_codecs() -> Option<Vec<String>> {
+    let out = std::process::Command::new("gpu-screen-recorder").arg("--info").output().ok()?;
+    codecs_in(&String::from_utf8_lossy(&out.stdout))
+}
+
+fn codecs_in(info: &str) -> Option<Vec<String>> {
+    let codecs: Vec<String> = info.lines().skip_while(|l| *l != "section=video_codecs").skip(1).take_while(|l| !l.starts_with("section=")).map(str::to_string).collect();
+    (!codecs.is_empty()).then_some(codecs)
+}
+
+/// The Video codec row with those of `there`, or all of them while that isn't known. The one
+/// chosen stays even if the card can't do it.
+fn video_codecs(card: &gtk::Box, there: Option<&[String]>, current: &str) {
+    const ALL: [(&str, &str); 4] = [("auto", "Automatic (H.264)"), ("hevc", "HEVC"), ("av1", "AV1"), ("vp9", "VP9")];
+    let options: Vec<_> = ALL.into_iter().filter(|(v, _)| *v == "auto" || *v == current || there.is_none_or(|t| t.iter().any(|c| c == v))).collect();
+    choice(card, "movie", "Video codec", "H.264 plays everywhere; the others make smaller files", "rec_codec", &options, current);
+}
+
 fn recording_capture(body: &gtk::Box, t: &toml::Table) {
     let cap = section(body, "Capture");
     let mut targets = vec![("monitor".to_string(), "The focused screen".to_string())];
@@ -2658,7 +2678,19 @@ fn recording_capture(body: &gtk::Box, t: &toml::Table) {
     let (key, default) = kit::prefs::REC_NOTICE;
     toggle(&cap, "notifications", "Say when it starts", "In the notch, for recordings, replay and streams", key, prefs::get_bool(t, key, default));
     let more = advanced_rows(&cap);
-    choice(&more, "movie", "Codec", "H.264 plays everywhere; HEVC and AV1 are smaller, VP9 suits the web", "rec_codec", &[("auto", "Automatic (H.264)"), ("hevc", "HEVC"), ("av1", "AV1"), ("vp9", "VP9")], &prefs::get_str(t, "rec_codec", "auto"));
+    let holder = ui::group();
+    more.append(&holder);
+    video_codecs(&holder, None, &prefs::get_str(t, "rec_codec", "auto"));
+    if kit::optional::present(&kit::optional::GPU_SCREEN_RECORDER) {
+        let holder = holder.downgrade();
+        glib::spawn_future_local(async move {
+            let Ok(Some(there)) = gio::spawn_blocking(recorder_codecs).await else { return };
+            let Some(holder) = holder.upgrade() else { return };
+            while let Some(row) = holder.first_child() { holder.remove(&row); }
+            video_codecs(&holder, Some(&there), &prefs::get_str(&prefs::read(), "rec_codec", "auto"));
+        });
+    }
+    choice(&more, "graphic_eq", "Sound codec", "Opus sounds better; AAC opens in more editors. MOV files always get AAC", "rec_audio_codec", &[("auto", "Automatic"), ("opus", "Opus"), ("aac", "AAC")], &prefs::get_str(t, "rec_audio_codec", "auto"));
     choice(&more, "video_file", "File type", "", "rec_container", &[("mp4", "MP4"), ("mkv", "MKV"), ("mov", "MOV")], &prefs::get_str(t, "rec_container", "mp4"));
 }
 
@@ -2893,6 +2925,13 @@ mod reduction_tests {
             assert!(kit::deskwidget::WIDGETS.contains(&w.ink), "{}", w.id);
         }
         assert_eq!(WIDGETS.len(), kit::deskwidget::WIDGETS.len());
+    }
+
+    #[test]
+    fn the_codecs_are_read_from_their_own_section() {
+        assert_eq!(codecs_in("section=system_info\nx11|no\nsection=video_codecs\nh264\nhevc\nsection=video_yuv444\nav1\n"), Some(vec!["h264".into(), "hevc".into()]));
+        assert_eq!(codecs_in(""), None);
+        assert_eq!(codecs_in("section=video_codecs\nsection=containers\nmp4\n"), None);
     }
 
     #[test]

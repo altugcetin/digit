@@ -305,6 +305,17 @@ fn screen_target(want: &str, screens: &[String], focused: Option<String>) -> Res
     screens.iter().find(|s| *s == want).cloned().ok_or_else(|| format!("Screen {want} isn't connected. Choose another screen in Settings."))
 }
 
+/// The sound codec to ask the recorder for, where it's left to choose by itself otherwise: a
+/// stream's goes by where it is sent, and a MOV file can't have Opus.
+fn sound_codec<'a>(chosen: &'a str, mode: Mode, container: &str) -> Option<&'a str> {
+    match chosen {
+        _ if mode == Mode::Stream => None,
+        "opus" if container == "mov" => None,
+        "opus" | "aac" => Some(chosen),
+        _ => None,
+    }
+}
+
 fn argv(mode: Mode, target: &str, region: Option<&str>) -> Result<(Vec<String>, u32), String> {
     let t = crate::config::table();
     let text = |k: &str, f: &str| kit::prefs::text(&t, k, f);
@@ -331,10 +342,13 @@ fn argv(mode: Mode, target: &str, region: Option<&str>) -> Result<(Vec<String>, 
     if !audio.is_empty() {
         a.extend(["-a".into(), audio.join("|")]);
     }
+    let container = text("rec_container", "mp4");
+    if let Some(codec) = sound_codec(&text("rec_audio_codec", "auto"), mode, &container) {
+        a.extend(["-ac".into(), codec.into()]);
+    }
     let dir = folder();
     std::fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
     let dir_s = dir.to_string_lossy().into_owned();
-    let container = text("rec_container", "mp4");
     let replay = text("rec_replay", "60").parse::<u32>().unwrap_or(60).clamp(5, 1800);
     match mode {
         Mode::Record => {
@@ -627,6 +641,15 @@ mod identity_tests {
         assert!(screen_target("monitor", &screens, None).is_err());
         assert_eq!(screen_target("monitor", &screens, Some("DP-2".into())).unwrap(), "DP-2");
         assert_eq!(screen_target("DP-1", &screens, None).unwrap(), "DP-1");
+    }
+
+    #[test]
+    fn a_sound_codec_is_only_asked_for_where_it_fits() {
+        assert_eq!(sound_codec("opus", Mode::Record, "mp4"), Some("opus"));
+        assert_eq!(sound_codec("aac", Mode::Replay, "mov"), Some("aac"));
+        for (chosen, mode, container) in [("auto", Mode::Record, "mp4"), ("opus", Mode::Record, "mov"), ("aac", Mode::Stream, "mp4"), ("flac", Mode::Record, "mkv")] {
+            assert_eq!(sound_codec(chosen, mode, container), None);
+        }
     }
 
     #[test]

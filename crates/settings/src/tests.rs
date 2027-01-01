@@ -724,7 +724,7 @@ fn recording_page_tracks_optional_recorder_and_indexes_rows() {
     for bind in kit::keybinds::all().into_iter().filter(|b| b.group == "Recording") {
         assert!(!all.iter().filter_map(|w| w.downcast_ref::<gtk::Label>()).any(|l| l.text() == bind.label));
     }
-    for (title, expected) in [("What to record", "The focused screen"), ("Frame rate", "60 fps"), ("Quality", "Very high"), ("Codec", "Automatic (H.264)"), ("Keep the last", "1 minute")] {
+    for (title, expected) in [("What to record", "The focused screen"), ("Frame rate", "60 fps"), ("Quality", "Very high"), ("Video codec", "Automatic (H.264)"), ("Keep the last", "1 minute")] {
         let row = rows.iter().find(|r| widgets(**r).iter().filter_map(|w| w.downcast_ref::<gtk::Label>()).any(|l| l.text() == title)).unwrap();
         // Low refresh rates leave few enough choices for a segmented control.
         let controls = widgets(*row);
