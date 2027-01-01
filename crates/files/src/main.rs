@@ -1217,6 +1217,14 @@ pub fn menu(p: &Rc<Pane>, at: Option<(f64, f64)>, items: bool) {
                 m.push(act("bookmark_add", "Add to Sidebar", "win.bookmark"));
                 m.push(act("terminal", "Open Terminal Here", "win.terminal"));
             }
+            if let Some(dirs) = ops::paintable(&picked) {
+                let given: Vec<_> = picked.iter().map(art::given).collect();
+                m.push(Item::Sep);
+                m.push(Item::Colors {
+                    now: given.iter().all(|g| *g == given[0]).then(|| given[0].clone()),
+                    pick: Rc::new(move |icon| ops::give_icons(dirs.iter().map(|d| (d.clone(), icon.clone())).collect())),
+                });
+            }
             m.push(Item::Sep);
             m.push(danger("delete", "Move to Trash", "win.trash"));
             m.push(act("info", "Get Info", "win.info"));
@@ -1482,6 +1490,12 @@ fn window_of(w: &impl IsA<gtk::Widget>) -> Option<gtk::Window> {
 fn css() -> String {
     let i = kit::style::ink();
     let (main, meta, accent, on_accent, risk) = (&i.main, &i.meta, &i.accent, &i.on_accent, &i.risk);
+    let dyes = kit::folder::COLORS
+        .iter()
+        .map(|(key, _, shade)| (*key, *shade))
+        .chain([("none", accent.as_str())])
+        .map(|(key, shade)| format!(".pm-colors button.swatch.dye-{key} {{ background: {shade}; }}\n"))
+        .collect::<String>();
     let own = format!(
         r#"
 /* The bar along the top is quiet: only the search has a tile, and what's open is lit. */
@@ -1548,6 +1562,12 @@ button.pm-row .pm-accel {{ font-size: 12px; font-weight: 400; color: {meta}; mar
 button.pm-row .pm-trail {{ font-size: 17px; color: {meta}; margin-left: 8px; }}
 button.pm-row.pm-danger .pm-label, button.pm-row.pm-danger .pm-glyph {{ color: {risk}; }}
 button.pm-row.pm-back .pm-label {{ font-weight: 560; }}
+.pm-colors {{ padding: 5px 9px; }}
+.pm-colors button.swatch {{ min-width: 20px; min-height: 20px; }}
+.pm-colors button.swatch:hover {{ transform: scale(1.12); }}
+.pm-colors button.swatch:active {{ transform: scale(0.94); }}
+.pm-colors button.swatch:checked {{ box-shadow: 0 0 0 2px {main}; }}
+{dyes}
 separator.pm-sep {{ margin: 4px 8px; background: alpha({main}, 0.08); min-height: 1px; }}
 .place-remove {{ opacity: 0; min-width: 22px; min-height: 22px; padding: 0; }}
 list.places row:hover .place-remove {{ opacity: 1; }}

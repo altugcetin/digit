@@ -5,6 +5,9 @@ pub enum Item {
     Act { glyph: &'static str, label: String, action: String, target: Option<glib::Variant>, danger: bool },
     Run { glyph: &'static str, label: String, run: Rc<dyn Fn()>, danger: bool },
     Sub { glyph: &'static str, label: String, items: Vec<Item> },
+    /// A row of colors for folders. `now` is the icon they were all given, None inside when
+    /// that's none; `pick` gets the one chosen the same way.
+    Colors { now: Option<Option<String>>, pick: Rc<dyn Fn(Option<String>)> },
     Sep,
 }
 
@@ -123,6 +126,29 @@ fn page(pop: &gtk::Popover, stack: &gtk::Stack, items: Vec<Item>, back: Option<&
                     glib::idle_add_local_once(move || run());
                 });
                 col.append(&b);
+            }
+            Item::Colors { now, pick } => {
+                let line = gtk::Box::new(gtk::Orientation::Horizontal, 7);
+                line.add_css_class("pm-colors");
+                line.set_halign(gtk::Align::Center);
+                let colors = kit::folder::COLORS.iter().map(|&(key, name, _)| (format!("dye-{key}"), name, Some(format!("folder-{key}"))));
+                for (class, name, icon) in std::iter::once(("dye-none".to_string(), "Default", None)).chain(colors) {
+                    let b = gtk::ToggleButton::new();
+                    b.add_css_class("swatch");
+                    b.add_css_class(&class);
+                    b.set_valign(gtk::Align::Center);
+                    b.set_tooltip_text(Some(name));
+                    b.update_property(&[gtk::accessible::Property::Label(name)]);
+                    b.set_active(now.as_ref() == Some(&icon));
+                    let (p, pick) = (pop.clone(), pick.clone());
+                    b.connect_clicked(move |_| {
+                        p.popdown();
+                        let (pick, icon) = (pick.clone(), icon.clone());
+                        glib::idle_add_local_once(move || pick(icon));
+                    });
+                    line.append(&b);
+                }
+                col.append(&line);
             }
             Item::Sub { glyph, label, items } => {
                 *depth += 1;

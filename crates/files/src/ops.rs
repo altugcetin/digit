@@ -20,6 +20,8 @@ pub enum Undo {
     Moved(Vec<(gio::File, gio::File)>),
     Trashed(Vec<PathBuf>),
     Renamed(gio::File, String),
+    /// The icons folders had been given before.
+    Icons(Vec<(PathBuf, Option<String>)>),
 }
 
 #[derive(Default)]
@@ -906,6 +908,51 @@ fn plainly(said: String) -> String {
     if said.contains("unable to get password") || said.contains("need PK compat") { "This archive needs 7-Zip to open (install 7zip)".into() } else { said }
 }
 
+/// The folders picked, when all of them can be given a color: it's kept inside each.
+pub fn paintable(picked: &[gio::FileInfo]) -> Option<Vec<PathBuf>> {
+    picked
+        .iter()
+        .map(|i| {
+            let dir = target_of(i).filter(|f| i.file_type() == gio::FileType::Directory && f.is_native())?;
+            i.boolean("access::can-write").then(|| dir.path()).flatten()
+        })
+        .collect()
+}
+
+/// Gives folders an icon by name, or their own again.
+pub fn give_icons(wanted: Vec<(PathBuf, Option<String>)>) {
+    paint(wanted, true);
+}
+
+fn paint(wanted: Vec<(PathBuf, Option<String>)>, undoable: bool) {
+    glib::spawn_future_local(async move {
+        let painted = gio::spawn_blocking(move || {
+            let (mut were, mut failed) = (Vec::new(), None);
+            for (dir, icon) in wanted {
+                match kit::foldericon::write(&dir, icon.as_deref()) {
+                    Ok(was) if was != icon => were.push((dir, was)),
+                    Ok(_) => {}
+                    Err(e) => failed = Some(e),
+                }
+            }
+            (were, failed)
+        });
+        let Ok((were, failed)) = painted.await else { return };
+        if let Some(e) = failed {
+            crate::toast(&format!("Couldn't change the color: {e}"));
+        }
+        if were.is_empty() {
+            return;
+        }
+        let dirs: Vec<gio::File> = were.iter().map(|(d, _)| gio::File::for_path(d)).collect();
+        kit::foldericon::announce(&dirs);
+        crate::refresh_icons(dirs);
+        if undoable {
+            push_undo(Undo::Icons(were));
+        }
+    });
+}
+
 pub fn undo() {
     let Some(u) = UNDO.with(|s| s.borrow_mut().pop()) else {
         crate::toast("Nothing to undo");
@@ -918,6 +965,7 @@ pub fn undo() {
             Ok(_) => crate::refresh_all(),
             Err(e) => crate::toast(&e.message().to_string()),
         },
+        Undo::Icons(were) => paint(were, false),
         Undo::Trashed(paths) => {
             let trash = gio::File::for_uri("trash:///");
             let mut pairs = Vec::new();
