@@ -355,12 +355,6 @@ impl Tween {
     pub fn set(&mut self, v: f64) {
         *self = Self::still(v);
     }
-
-    /// Goes on as it was, `by` further along: what it counts from moved.
-    pub fn shift(&mut self, by: f64) {
-        self.from += by;
-        self.to += by;
-    }
 }
 
 #[cfg(test)]

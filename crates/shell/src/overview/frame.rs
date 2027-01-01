@@ -49,6 +49,18 @@ pub fn between(a: Rect, b: Rect, t: f64) -> Rect {
     Rect { x: mix(a.x, b.x, t), y: mix(a.y, b.y, t), w: mix(a.w, b.w, t), h: mix(a.h, b.h, t) }
 }
 
+/// How things stand at a moment.
+#[derive(Clone, Copy, Debug)]
+pub struct Look {
+    /// The card in the middle, which may be between two.
+    pub at: f64,
+    /// How far it's open, and how far it has gone up or down for it.
+    pub t: f64,
+    pub rise: f64,
+    /// Where the ring around the chosen card is, in the grid and the ribbon.
+    pub ring: Rect,
+}
+
 /// Where everything goes on a screen `w` by `h`, with `room` kept free on the left, top, right
 /// and bottom.
 #[derive(Clone, Debug)]
@@ -106,7 +118,8 @@ impl Frame {
         };
         let cols = (1..=n).max_by(|&a, &b| wide(a).total_cmp(&wide(b)).then(b.cmp(&a))).unwrap_or(1);
         let cw = wide(cols).max(1.0).floor();
-        let ch = (cw * h / w).round();
+        // Just the screen's shape: it grows into that.
+        let ch = cw * h / w;
         let rows = n.div_ceil(cols);
         let step = ch + CAPTION + GRID_GAP * 0.5;
         let y = top + CARD_BOTTOM + (ah - rows as f64 * step + GRID_GAP * 0.5) / 2.0;
@@ -135,6 +148,9 @@ impl Frame {
 
     /// The place of the card `at`, which may be between two.
     pub fn cell(&self, at: f64) -> Rect {
+        if self.cells.is_empty() {
+            return self.card;
+        }
         let last = self.cells.len() - 1;
         let at = at.clamp(0.0, last as f64);
         between(self.cells[at.floor() as usize], self.cells[at.ceil() as usize], at.fract())
@@ -145,15 +161,17 @@ impl Frame {
         (1.0 - t) * (self.slab.y + self.slab.h + 30.0)
     }
 
-    /// The card `i` while the card `at` is in the middle, `t` of the way from the screen's size.
-    pub fn card(&self, i: usize, at: f64, t: f64) -> Rect {
+    /// The card `i`, on the way from the screen's size to its own.
+    pub fn card(&self, i: usize, Look { at, t, rise, ring }: Look) -> Rect {
         match self.style {
             Style::Spread => {}
             // All of them grow with the one that becomes the screen.
             Style::Grid => {
-                let (to, from) = (self.cells[i], self.cell(at));
-                let k = self.w / from.w;
-                return between(Rect { x: (to.x - from.x) * k, y: (to.y - from.y) * k, w: to.w * k, h: to.h * k }, to, t);
+                let to = self.cells[i];
+                let k = mix(self.w / ring.w.max(1.0), 1.0, t);
+                let (rx, ry) = (ring.x + ring.w / 2.0, ring.y + ring.h / 2.0);
+                let (x, y) = (mix(self.w / 2.0, rx, t) + (to.x + to.w / 2.0 - rx) * k, mix(self.h / 2.0, ry, rise) + (to.y + to.h / 2.0 - ry) * k);
+                return Rect { x: x - to.w * k / 2.0, y: y - to.h * k / 2.0, w: to.w * k, h: to.h * k };
             }
             Style::Ribbon => return Rect { y: self.cells[i].y - self.up(t), ..self.cells[i] },
         }
@@ -284,6 +302,10 @@ mod tests {
     use super::*;
     const MOST: usize = 10;
 
+    fn look(f: &Frame, at: f64, t: f64) -> Look {
+        Look { at, t, rise: t, ring: f.cell(at) }
+    }
+
     fn rect(x: f64, y: f64, w: f64, h: f64) -> Rect {
         Rect { x, y, w, h }
     }
@@ -293,12 +315,12 @@ mod tests {
         for (w, h) in [(1920.0, 1080.0), (3440.0, 1440.0), (1080.0, 1920.0), (1280.0, 720.0)] {
             for n in 1..=MOST {
                 let f = Frame::new(Style::Spread, w, h, [0.0, 34.0, 0.0, 90.0], n);
-                assert_eq!(f.card(2, 2.0, 0.0), rect(0.0, 0.0, w, h));
-                let c = f.card(2, 2.0, 1.0);
+                assert_eq!(f.card(2, look(&f, 2.0, 0.0)), rect(0.0, 0.0, w, h));
+                let c = f.card(2, look(&f, 2.0, 1.0));
                 assert!((c.w / c.h - w / h).abs() < 0.02, "{w}x{h}: {c:?}");
                 assert!(c.y >= f.strip_y + f.mini.1 && c.y + c.h <= h - 90.0 && c.x > GAP, "{w}x{h}: {c:?}");
                 // Its neighbours are off the screen to begin with, and peek in at the end.
-                assert!(f.card(3, 2.0, 0.0).x >= w && f.card(3, 2.0, 1.0).x < w);
+                assert!(f.card(3, look(&f, 2.0, 0.0)).x >= w && f.card(3, look(&f, 2.0, 1.0)).x < w);
                 assert!(f.mini(0, n).unwrap().x >= 0.0 && f.mini(n - 1, n).unwrap().x + f.mini.0 <= w, "{w}x{h}, {n}");
             }
         }
@@ -348,11 +370,11 @@ mod tests {
         for (w, h) in [(1920.0, 1080.0), (3440.0, 1440.0), (1080.0, 1920.0), (1280.0, 720.0)] {
             for n in 1..=MOST {
                 let f = Frame::new(Style::Grid, w, h, [0.0, 34.0, 0.0, 90.0], n);
-                let all: Vec<Rect> = (0..n).map(|i| f.card(i, 0.0, 1.0)).collect();
+                let all: Vec<Rect> = (0..n).map(|i| f.card(i, look(&f, 0.0, 1.0))).collect();
                 for (i, a) in all.iter().enumerate() {
                     assert!(a.x >= 0.0 && a.y >= 34.0 && a.x + a.w <= w && a.y + a.h + CAPTION <= h - 90.0, "{w}x{h}, {n}: {a:?}");
                     assert!((a.w / a.h - w / h).abs() < 0.03);
-                    let full = f.card(i, i as f64, 0.0);
+                    let full = f.card(i, look(&f, i as f64, 0.0));
                     assert!(full.x.abs() < 1e-6 && full.y.abs() < 1e-6 && (full.w - w).abs() < 1e-6 && (full.h - h).abs() < w * 0.01);
                     for b in &all[i + 1..] {
                         assert!(a.x + a.w < b.x || b.x + b.w < a.x || a.y + a.h + CAPTION < b.y, "{w}x{h}, {n}");
@@ -367,7 +389,7 @@ mod tests {
         for (w, h) in [(1920.0, 1080.0), (3440.0, 1440.0), (1080.0, 1920.0), (1280.0, 720.0)] {
             for n in 1..=MOST {
                 let f = Frame::new(Style::Ribbon, w, h, [0.0, 34.0, 0.0, 0.0], n);
-                let (s, last) = (f.slab, f.card(n - 1, 0.0, 1.0));
+                let (s, last) = (f.slab, f.card(n - 1, look(&f, 0.0, 1.0)));
                 assert!(s.x >= 0.0 && s.x + s.w <= w && last.x + last.w <= s.x + s.w - PAD + 0.01 && last.y + last.h < s.y + s.h);
                 assert!(s.y + s.h - f.up(0.0) < 0.0);
             }
