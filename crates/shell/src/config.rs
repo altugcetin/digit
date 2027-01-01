@@ -159,7 +159,7 @@ pub struct Prefs {
     /// How each panel closes: "leave" when the pointer leaves it, "click" on a click elsewhere.
     pub notch_close: String,
     pub spaces_close: String,
-    /// How workspaces open: in a "panel", or as "spread" over the whole screen.
+    /// How workspaces open: in a "panel", or as `overview::Style` reads it.
     pub spaces_style: String,
     pub spaces_always: i64,
     pub control_close: String,

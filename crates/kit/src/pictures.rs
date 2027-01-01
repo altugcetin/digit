@@ -547,6 +547,80 @@ pub fn wallpapers(layout: &'static str) -> gtk::DrawingArea {
     })
 }
 
+/// How workspaces open: in a "panel" from the corner, as a large one "spread" out with the others
+/// around it, all in a "grid", or in a "ribbon" at the top.
+pub fn workspaces(style: &'static str) -> gtk::DrawingArea {
+    surface_tile(move |_, cr| {
+        // The windows of each, from its corner and as parts of it.
+        const SPACES: [&[[f64; 4]]; 4] = [&[[0.05, 0.08, 0.55, 0.84], [0.64, 0.08, 0.31, 0.38], [0.64, 0.54, 0.31, 0.38]], &[[0.05, 0.08, 0.9, 0.84]], &[[0.05, 0.08, 0.43, 0.84], [0.52, 0.08, 0.43, 0.84]], &[[0.22, 0.2, 0.56, 0.6]]];
+        let fill = |x: f64, y: f64, w: f64, h: f64, r: f64, (shade, a): (f64, f64)| {
+            cr.set_source_rgba(shade, shade, shade, a);
+            rounded(cr, x, y, w, h, r);
+            let _ = cr.fill();
+        };
+        let space = |i: usize, x: f64, y: f64, w: f64, h: f64, r: f64, chosen: bool| {
+            fill(x, y, w, h, r, (1.0, 0.22));
+            for [wx, wy, ww, wh] in SPACES[i % SPACES.len()] {
+                fill(x + wx * w, y + wy * h, ww * w, wh * h, r * 0.5, (1.0, if chosen { 0.92 } else { 0.6 }));
+            }
+            if chosen {
+                cr.set_source_rgb(1.0, 1.0, 1.0);
+                cr.set_line_width(1.2);
+                rounded(cr, x - 1.6, y - 1.6, w + 3.2, h + 3.2, r + 1.6);
+                let _ = cr.stroke();
+            }
+        };
+        let sky = gtk::cairo::LinearGradient::new(0.0, 0.0, 0.0, TH);
+        sky.add_color_stop_rgb(0.0, 0.2, 0.27, 0.42);
+        sky.add_color_stop_rgb(1.0, 0.42, 0.36, 0.45);
+        let _ = cr.set_source(&sky);
+        let _ = cr.paint();
+        match style {
+            "spread" => {
+                let w = TW * 0.62;
+                let (x, y) = ((TW - w) / 2.0, TH - w * 0.5625 - 5.0);
+                for i in 0..4 {
+                    space(i, TW / 2.0 - 27.0 + i as f64 * 14.0, 4.0, 12.0, 6.75, 1.2, i == 0);
+                }
+                for side in [x - w - 4.0, x + w + 4.0] {
+                    space(1, side, y, w, w * 0.5625, 3.0, false);
+                }
+                fill(x, y, w, w * 0.5625, 3.0, (1.0, 0.22));
+                for [wx, wy, ww, wh] in SPACES[0] {
+                    fill(x + wx * w, y + wy * w * 0.5625, ww * w, wh * w * 0.5625, 1.6, (1.0, 0.92));
+                }
+            }
+            "grid" => {
+                let (w, gap) = ((TW - 28.0) / 2.0, 6.0);
+                let h = ((TH - 14.0 - gap) / 2.0).min(w * 0.5625);
+                let w = h / 0.5625;
+                let (x, y) = ((TW - 2.0 * w - gap) / 2.0, (TH - 2.0 * h - gap) / 2.0);
+                for i in 0..4 {
+                    space(i, x + (i % 2) as f64 * (w + gap), y + (i / 2) as f64 * (h + gap), w, h, 2.4, i == 0);
+                }
+            }
+            _ => {
+                // The desktop goes on under these.
+                for [wx, wy, ww, wh] in SPACES[0] {
+                    fill(4.0 + wx * (TW - 8.0), 4.0 + wy * (TH - 6.0), ww * (TW - 8.0), wh * (TH - 6.0), 2.5, (1.0, 0.28));
+                }
+                if style == "ribbon" {
+                    let w = (TW - 30.0) / 4.0;
+                    fill(8.0, 5.0, TW - 16.0, w * 0.5625 + 7.0, 4.0, (0.02, 0.95));
+                    for i in 0..4 {
+                        space(i, 12.0 + i as f64 * (w + 2.0), 8.5, w, w * 0.5625, 1.6, i == 0);
+                    }
+                } else {
+                    fill(-6.0, -6.0, TW * 0.56, TH * 0.72, 6.0, (0.02, 0.95));
+                    for i in 0..4 {
+                        fill(4.0 + (i % 2) as f64 * 22.0, 5.0 + (i / 2) as f64 * 14.0, 20.0, 12.0, 2.0, (1.0, if i == 0 { 0.5 } else { 0.18 }));
+                    }
+                }
+            }
+        }
+    })
+}
+
 /// The wallpaper picker as it looks in each style: a row of "slanted" pictures or "rectangle"s,
 /// a "grid", a "fan" or a "filmstrip" at the bottom of the screen, or a "deck".
 pub fn picker(style: &'static str) -> gtk::DrawingArea {

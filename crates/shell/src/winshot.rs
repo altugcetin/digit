@@ -30,6 +30,8 @@ pub struct Want {
     /// See [`kit::wm::Win::stable`].
     pub stable: String,
     pub gap: Duration,
+    /// The same while what's in it goes on changing, for a small one.
+    pub busy: Duration,
     /// A small picture (see [`Live::new`]), besides the full one or instead of it.
     pub small: bool,
 }
@@ -570,7 +572,9 @@ fn run(wants: &mut Vec<Want>, asked: &std::sync::mpsc::Receiver<Vec<Want>>, smal
                 frame.damage_buffer(0, 0, job.size.0 as i32, job.size.1 as i32);
                 frame.capture();
                 job.frame = Some(frame);
-                job.due = now + job.want.gap;
+                // What changed a moment ago likely goes on.
+                let changing = job.want.small && job.at.is_some_and(|at| now.duration_since(at) < LINGER);
+                job.due = now + if changing { job.want.busy } else { job.want.gap };
                 job.begun = true;
                 if !job.want.small {
                     job.at = Some(now);
@@ -707,7 +711,7 @@ mod tests {
     use super::*;
 
     fn want(id: u64, title: &str) -> Want {
-        Want { id, app_id: "term".into(), title: title.into(), stable: String::new(), gap: Duration::ZERO, small: false }
+        Want { id, app_id: "term".into(), title: title.into(), stable: String::new(), gap: Duration::ZERO, busy: Duration::ZERO, small: false }
     }
 
     #[test]

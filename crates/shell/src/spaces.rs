@@ -155,16 +155,16 @@ fn get(app: &Rc<App>) -> Shared {
     ONE.with(|one| one.borrow_mut().get_or_insert_with(|| build(app)).clone())
 }
 
-/// Whether workspaces open over the whole screen instead of in this panel.
-fn spread(app: &App) -> bool {
-    app.prefs.borrow().spaces_style == "spread" && kit::wm::which() == kit::wm::Wm::Hyprland
+/// How workspaces open instead of in this panel, if they do.
+fn style(app: &App) -> Option<crate::overview::Style> {
+    crate::overview::Style::read(&app.prefs.borrow().spaces_style).filter(|_| kit::wm::which() == kit::wm::Wm::Hyprland)
 }
 
 /// Super+Tab: the first press opens the panel; each press while it is open goes to the next
 /// workspace that is in use, wrapping around to the first.
 pub fn cycle(app: &Rc<App>) {
-    if spread(app) {
-        return crate::overview::toggle(app, compositor::focused_output());
+    if let Some(style) = style(app) {
+        return crate::overview::toggle(app, style, compositor::focused_output());
     }
     let st = get(app);
     if !st.borrow().open {
@@ -218,8 +218,8 @@ pub fn changed(_app: &App) {
 }
 
 pub fn show_on(app: &Rc<App>, output: Option<String>) {
-    if spread(app) {
-        return crate::overview::toggle(app, output);
+    if let Some(style) = style(app) {
+        return crate::overview::toggle(app, style, output);
     }
     let st = get(app);
     if !st.borrow().open {

@@ -1,6 +1,9 @@
-//! Workspaces over the whole screen: the one in front shrinks to a card with its windows side by
-//! side, live, its neighbours peek in beside it, and all of them lie in a strip above. Hyprland
-//! only, as the panel's other style (see `spaces`).
+//! Workspaces with their windows live, in one of the styles of `frame`: the one in front shrinks to
+//! a card with its windows side by side and the others beside it, or to one in a grid of all of
+//! them, or a ribbon with all of them comes down over the desktop. Hyprland only, as the panel's
+//! other styles (see `spaces`).
+
+mod frame;
 
 use crate::app::App;
 use crate::compositor;
@@ -10,6 +13,8 @@ use crate::paint::Paint;
 use crate::panel_corner::Rect;
 use crate::spaces::{self, Target};
 use crate::winshot::{Live, Picture, Want};
+use frame::{CAPTION, Frame, between, mix, spread, toward};
+pub use frame::Style;
 use gtk::{cairo, gdk, gio, glib, graphene, gsk, pango, prelude::*};
 use gtk4_layer_shell::{Edge, KeyboardMode, Layer, LayerShell};
 use kit::corners::{Corner, Panel};
@@ -21,17 +26,10 @@ use std::rc::Rc;
 use std::time::Duration;
 
 const MOST: usize = 10;
-/// The strip's gaps and how far it is from the bar, and the card from the strip and the dock.
-const MINI_GAP: f64 = 14.0;
-const STRIP_TOP: f64 = 16.0;
-const CARD_TOP: f64 = 24.0;
-const CARD_BOTTOM: f64 = 22.0;
-/// Between the cards.
-const GAP: f64 = 44.0;
 const ICON: f64 = 40.0;
 const CLOSE: f64 = 28.0;
 const TITLE: f64 = 30.0;
-/// The small pictures, which the strip is made of.
+/// The small pictures, which the strip is made of; the grid's are as large as its cards.
 const SMALL: usize = 320;
 /// How small a picture is drawn from its large one.
 const LARGE: f64 = 0.2;
@@ -41,11 +39,15 @@ const MIDDLE: Duration = Duration::from_millis(33);
 const BESIDE: Duration = Duration::from_millis(125);
 const ELSEWHERE: Duration = Duration::from_millis(1000);
 const NOT_NOW: Duration = Duration::from_secs(3600);
+/// How often windows that are only seen small are looked at, and while something changes in them.
+const GLANCE: Duration = Duration::from_millis(200);
+const CHANGING: Duration = Duration::from_millis(50);
 /// How long opening waits for the pictures of what's on the screen.
 const WAIT: Duration = Duration::from_millis(70);
 /// How often the windows are read while it's open.
 const AGAIN: Duration = Duration::from_millis(700);
 const OPEN_MS: i64 = 400;
+const RIBBON_MS: i64 = 360;
 /// The compositor goes to another workspace under this in less.
 const CLOSE_MS: i64 = 340;
 const SLIDE_MS: i64 = crate::appgrid::PAGE_MS;
@@ -56,14 +58,6 @@ const WARM: u8 = 2;
 const UNSEEN: f64 = 0.006;
 /// How much of the way in this fades over the desktop, whose widgets it doesn't draw.
 const VEIL: f64 = 0.12;
-
-fn mix(a: f64, b: f64, t: f64) -> f64 {
-    a + (b - a) * t
-}
-
-fn between(a: Rect, b: Rect, t: f64) -> Rect {
-    Rect { x: mix(a.x, b.x, t), y: mix(a.y, b.y, t), w: mix(a.w, b.w, t), h: mix(a.h, b.h, t) }
-}
 
 /// One thing drawn as strong as `a`.
 fn faded(s: &gtk::Snapshot, a: f64, draw: impl FnOnce()) {
@@ -80,139 +74,9 @@ fn gsk_rect(r: Rect) -> graphene::Rect {
     graphene::Rect::new(r.x as f32, r.y as f32, r.w as f32, r.h as f32)
 }
 
-/// Where everything goes on a screen `w` by `h`, with `room` kept free on the left, top, right
-/// and bottom.
-#[derive(Clone, Copy, Debug)]
-struct Frame {
-    w: f64,
-    h: f64,
-    /// The middle card once it's open.
-    card: Rect,
-    strip_y: f64,
-    mini: (f64, f64),
-}
-
-impl Frame {
-    fn new(w: f64, h: f64, [left, top, right, bottom]: [f64; 4], n: usize) -> Self {
-        let n = n.max(1) as f64;
-        let fits = (w - left - right - 2.0 * GAP - (n - 1.0) * MINI_GAP) / n;
-        let mw = (h * 0.082 * w / h).min(fits).max(1.0).round();
-        let mini = (mw, (mw * h / w).round());
-        let strip_y = (top + STRIP_TOP).round();
-        let y = strip_y + mini.1 + CARD_TOP;
-        let ch = (h - bottom - CARD_BOTTOM - y).max(h * 0.2);
-        // Room for the neighbours to peek in.
-        let cw = (ch * w / h).min((w - left - right) * 0.78).round();
-        let fit = (cw * h / w).round();
-        let card = Rect { x: (left + (w - left - right - cw) / 2.0).round(), y: (y + (ch - fit) / 2.0).round(), w: cw, h: fit };
-        Self { w, h, card, strip_y, mini }
-    }
-
-    /// The card `i` while the card `at` is in the middle, `t` of the way from the screen's size.
-    fn card(&self, i: usize, at: f64, t: f64) -> Rect {
-        let off = i as f64 - at;
-        let wide = self.w + GAP * self.w / self.card.w;
-        let full = Rect { x: off * wide, y: 0.0, w: self.w, h: self.h };
-        between(full, Rect { x: self.card.x + off * (self.card.w + GAP), ..self.card }, t)
-    }
-
-    fn mini(&self, i: usize, n: usize) -> Rect {
-        let all = n as f64 * self.mini.0 + n.saturating_sub(1) as f64 * MINI_GAP;
-        let middle = self.card.x + self.card.w / 2.0;
-        Rect { x: (middle - all / 2.0 + i as f64 * (self.mini.0 + MINI_GAP)).round(), y: self.strip_y, w: self.mini.0, h: self.mini.1 }
-    }
-}
-
-/// Windows that lie side by side already, as tiled ones do, all smaller where they are, `gap`
-/// apart at least. None if any lie over each other.
-fn shrunk(at: &[Rect], w: f64, h: f64, (aw, ah): (f64, f64), gap: f64) -> Option<Vec<Rect>> {
-    let apart = |a: &Rect, b: &Rect| (b.x - a.x - a.w).max(a.x - b.x - b.w).max(b.y - a.y - a.h).max(a.y - b.y - b.h);
-    let least = at.iter().enumerate().flat_map(|(i, a)| at[i + 1..].iter().map(move |b| apart(a, b))).fold(f64::INFINITY, f64::min);
-    let (x, y) = (at.iter().map(|r| r.x).fold(f64::INFINITY, f64::min), at.iter().map(|r| r.y).fold(f64::INFINITY, f64::min));
-    let (wide, tall) = (at.iter().map(|r| r.x + r.w).fold(0.0, f64::max) - x, at.iter().map(|r| r.y + r.h).fold(0.0, f64::max) - y);
-    if least < -1.0 || wide <= 1.0 || tall <= 1.0 {
-        return None;
-    }
-    let k = (aw / wide).min(ah / tall).min(1.0);
-    let more = (gap - least.max(0.0) * k).max(0.0);
-    let (ox, oy) = ((w - wide * k) / 2.0, (h - tall * k) / 2.0);
-    let place = |r: &Rect| {
-        let (rw, rh) = (r.w * k, r.h * k);
-        let less = (1.0 - more / rw.min(rh)).max(0.5);
-        Rect { x: ox + (r.x - x) * k + rw * (1.0 - less) / 2.0, y: oy + (r.y - y) * k + rh * (1.0 - less) / 2.0, w: rw * less, h: rh * less }
-    };
-    Some(at.iter().map(place).collect())
-}
-
-/// Places windows that are at `at` on a screen `w` by `h` side by side on it, as large as they
-/// can all be at one scale, near where they were.
-fn spread(at: &[Rect], w: f64, h: f64) -> Vec<Rect> {
-    let n = at.len();
-    let (px, py, gap) = (w * 0.04, h * 0.055, w * 0.024);
-    let (aw, ah) = (w - 2.0 * px, h - 2.0 * py);
-    if let Some(all) = shrunk(at, w, h, (aw, ah), gap * 0.7) {
-        return all;
-    }
-    let size = |i: usize| (at[i].w.clamp(1.0, w), at[i].h.clamp(1.0, h));
-    let mut order: Vec<usize> = (0..n).collect();
-    order.sort_by(|&a, &b| (at[a].y + at[a].h / 2.0).total_cmp(&(at[b].y + at[b].h / 2.0)));
-    let mut best: Option<(f64, Vec<Vec<usize>>)> = None;
-    for count in 1..=n {
-        let share = order.iter().map(|&i| size(i).0).sum::<f64>() / count as f64;
-        let mut rows: Vec<Vec<usize>> = vec![Vec::new()];
-        let mut filled = 0.0;
-        for &i in &order {
-            let wide = size(i).0;
-            let last = rows.len() == count;
-            if !last && !rows[rows.len() - 1].is_empty() && filled + wide / 2.0 > share {
-                rows.push(Vec::new());
-                filled = 0.0;
-            }
-            filled += wide;
-            let end = rows.len() - 1;
-            rows[end].push(i);
-        }
-        let tall: f64 = rows.iter().map(|r| r.iter().map(|&i| size(i).1).fold(0.0, f64::max)).sum();
-        let scale = rows
-            .iter()
-            .map(|r| (aw - gap * (r.len() - 1) as f64) / r.iter().map(|&i| size(i).0).sum::<f64>())
-            .fold((ah - gap * (rows.len() - 1) as f64) / tall, f64::min)
-            .clamp(0.01, 1.0);
-        if best.as_ref().is_none_or(|b| scale > b.0 + 1e-6) {
-            best = Some((scale, rows));
-        }
-    }
-    let mut out = vec![Rect { x: 0.0, y: 0.0, w: 0.0, h: 0.0 }; n];
-    let Some((scale, rows)) = best else { return out };
-    let heights: Vec<f64> = rows.iter().map(|r| r.iter().map(|&i| size(i).1 * scale).fold(0.0, f64::max)).collect();
-    let mut y = (h - heights.iter().sum::<f64>() - gap * (rows.len() - 1) as f64) / 2.0;
-    for (mut row, tall) in rows.into_iter().zip(heights) {
-        row.sort_by(|&a, &b| (at[a].x + at[a].w / 2.0).total_cmp(&(at[b].x + at[b].w / 2.0)));
-        let wide = row.iter().map(|&i| size(i).0 * scale).sum::<f64>() + gap * (row.len() - 1) as f64;
-        let mut x = (w - wide) / 2.0;
-        for i in row {
-            let (ww, wh) = (size(i).0 * scale, size(i).1 * scale);
-            out[i] = Rect { x, y: y + (tall - wh) / 2.0, w: ww, h: wh };
-            x += ww + gap;
-        }
-        y += tall + gap;
-    }
-    out
-}
-
-/// The window of `of` an arrow key goes to from `from`: the nearest in that direction.
-fn toward(from: Rect, of: &[(u64, Rect)], (dx, dy): (f64, f64)) -> Option<u64> {
-    let middle = |r: Rect| (r.x + r.w / 2.0, r.y + r.h / 2.0);
-    let (fx, fy) = middle(from);
-    of.iter()
-        .filter_map(|&(id, r)| {
-            let (x, y) = middle(r);
-            let along = (x - fx) * dx + (y - fy) * dy;
-            let aside = ((x - fx) * dy).abs() + ((y - fy) * dx).abs();
-            (along > 1.0 && along >= aside * 0.35).then_some((id, along + aside * 2.0))
-        })
-        .min_by(|a, b| a.1.total_cmp(&b.1))
-        .map(|f| f.0)
+/// Whether a window drawn at `r` has room for the button that closes it.
+fn closes(r: Rect) -> bool {
+    r.w > 110.0 && r.h > 70.0
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -256,6 +120,7 @@ struct Drag {
 
 struct State {
     app: Rc<App>,
+    style: Style,
     window: gtk::Window,
     paint: Paint,
     output: String,
@@ -309,13 +174,13 @@ fn opened() -> Option<Shared> {
 }
 
 /// Opens it, and closes it again onto the workspace in the middle.
-pub fn toggle(app: &Rc<App>, output: Option<String>) {
+pub fn toggle(app: &Rc<App>, style: Style, output: Option<String>) {
     match opened() {
         Some(st) => {
             let at = st.borrow().middle();
             go(&st, at);
         }
-        None => show(app, output),
+        None => show(app, style, output),
     }
 }
 
@@ -351,7 +216,7 @@ fn refresh(st: &Shared) {
     });
 }
 
-fn show(app: &Rc<App>, output: Option<String>) {
+fn show(app: &Rc<App>, style: Style, output: Option<String>) {
     let Some(monitor) = crate::screens::for_output(output.as_deref()) else { return };
     // One that is still closing makes room.
     if let Some(old) = ONE.with(|one| one.borrow_mut().take()) {
@@ -376,11 +241,13 @@ fn show(app: &Rc<App>, output: Option<String>) {
     paint.set_hexpand(true);
     paint.set_vexpand(true);
     window.set_child(Some(&paint));
-    let st = Rc::new(RefCell::new(State::new(app, window.clone(), paint, output.clone(), screen)));
+    let st = Rc::new(RefCell::new(State::new(app, style, window.clone(), paint, output.clone(), screen)));
     wire(&st);
     ONE.with(|one| *one.borrow_mut() = Some(st.clone()));
     load(&st, kit::wm::windows(), false);
-    crate::dock::sink();
+    if style != Style::Ribbon {
+        crate::dock::sink();
+    }
     window.present();
     keep_corners(&st);
     // Windows that move or change size don't say so.
@@ -416,11 +283,14 @@ fn keep_corners(st: &Shared) {
     surface.set_input_region(Some(&region));
 }
 
-fn lift(app: &App, output: &str, on: bool) {
+/// The notch rises over it, and the dock too where it covers the whole screen.
+fn lift(app: &App, style: Style, output: &str, on: bool) {
     for n in app.notches.borrow().iter().filter(|n| n.output() == output) {
         n.lift(on);
     }
-    crate::dock::lift(on);
+    if style != Style::Ribbon {
+        crate::dock::lift(on);
+    }
 }
 
 /// Sets off once what's on the screen is pictured, or `anyway`.
@@ -471,7 +341,8 @@ fn load(st: &Shared, mut windows: Vec<kit::wm::Win>, keep: bool) {
                 Rect { x: x - s.screen.x, y: y - s.screen.y, w: ww, h: wh }
             })
             .collect();
-        let slots = spread(&rects, sw, sh);
+        // Side by side only where there's one large card: elsewhere they are as on the screen.
+        let slots = if s.style == Style::Spread { spread(&rects, sw, sh) } else { rects.clone() };
         let shots = mine.into_iter().zip(rects).zip(slots).map(|((w, rect), slot)| match old.remove(&w.id) {
             Some(mut shot) => {
                 // From where it is now.
@@ -496,7 +367,7 @@ fn load(st: &Shared, mut windows: Vec<kit::wm::Win>, keep: bool) {
     }
     let top = app.header();
     let [left, right, bottom] = crate::dock::cover(&s.output, (sw, sh));
-    s.frame = Frame::new(sw, sh, [left, top, right, bottom], s.cards.len());
+    s.frame = Frame::new(s.style, sw, sh, if s.style == Style::Ribbon { [0.0, top, 0.0, 0.0] } else { [left, top, right, bottom] }, s.cards.len());
     let last = s.cards.len().saturating_sub(1) as f64;
     if !keep {
         s.at = Tween::still(s.cards.iter().position(|c| c.active).unwrap_or(0) as f64);
@@ -524,7 +395,8 @@ fn load(st: &Shared, mut windows: Vec<kit::wm::Win>, keep: bool) {
     match &s.live {
         Some(live) => live.ask(wants),
         None if crate::winshot::able() => {
-            let live = Live::new(wants, SMALL);
+            let small = if s.style == Style::Spread { SMALL } else { SMALL.max((s.frame.card.w * scale as f64).ceil() as usize) };
+            let live = Live::new(wants, small);
             listen(st, &live);
             s.live = Some(live);
         }
@@ -743,6 +615,16 @@ fn press_key(st: &Shared, key: gdk::Key, mods: gdk::ModifierType) -> glib::Propa
         },
         gdk::Key::Tab | gdk::Key::Page_Down => step(1),
         gdk::Key::ISO_Left_Tab | gdk::Key::Page_Up => step(-1),
+        gdk::Key::Left | gdk::Key::Right | gdk::Key::Up | gdk::Key::Down if st.borrow().style != Style::Spread => {
+            let way = match key {
+                gdk::Key::Left => (-1.0, 0.0),
+                gdk::Key::Right => (1.0, 0.0),
+                gdk::Key::Up => (0.0, -1.0),
+                _ => (0.0, 1.0),
+            };
+            let to = st.borrow().frame.arrow(middle, n, way);
+            slide(st, to);
+        }
         gdk::Key::Left | gdk::Key::Right | gdk::Key::Up | gdk::Key::Down => {
             let way = match key {
                 gdk::Key::Left => (-1.0, 0.0),
@@ -795,9 +677,9 @@ fn press_key(st: &Shared, key: gdk::Key, mods: gdk::ModifierType) -> glib::Propa
 }
 
 fn click(st: &Shared, press: Option<Spot>, (x, y): (f64, f64)) {
-    let (at, middle) = {
+    let (at, middle, all) = {
         let s = st.borrow();
-        (s.spot(x, y), s.middle())
+        (s.spot(x, y), s.middle(), s.style != Style::Spread)
     };
     if at != press {
         return;
@@ -805,7 +687,7 @@ fn click(st: &Shared, press: Option<Spot>, (x, y): (f64, f64)) {
     match at {
         Some(Spot::Window(id)) => pick(st, id),
         Some(Spot::Close(id)) => shut(st, id),
-        Some(Spot::Card(i) | Spot::Mini(i)) if i == middle => go(st, i),
+        Some(Spot::Card(i) | Spot::Mini(i)) if all || i == middle => go(st, i),
         Some(Spot::Card(i) | Spot::Mini(i)) => slide(st, i),
         None => back(st),
     }
@@ -923,12 +805,13 @@ fn close(st: &Shared, onto: usize) {
         s.later.clear();
         s.point(None);
         s.at.go(onto as f64, now, CLOSE_MS - 60, motion::GENTLE);
-        s.t.go(0.0, now, CLOSE_MS, motion::GENTLE);
+        let (ms, curve) = if s.style == Style::Ribbon { (motion::PANEL_CLOSE_MS, motion::LEAVE) } else { (CLOSE_MS, motion::GENTLE) };
+        s.t.go(0.0, now, ms, curve);
         s.window.set_keyboard_mode(KeyboardMode::None);
         // Over a fullscreen app neither shows.
         let full = s.cards.get(onto).is_some_and(|c| c.windows.iter().any(|w| s.fills(w)));
         if full && std::mem::take(&mut s.lifted) {
-            lift(&s.app, &s.output, false);
+            lift(&s.app, s.style, &s.output, false);
         }
         if let Some(surface) = s.window.surface() {
             surface.set_input_region(Some(&cairo::Region::create()));
@@ -946,20 +829,20 @@ fn close(st: &Shared, onto: usize) {
 
 /// Lets go of the window.
 fn end(st: &Shared) {
-    let (window, app, output, lifted) = {
+    let (window, app, style, output, lifted) = {
         let mut s = st.borrow_mut();
         s.open = false;
         s.live = None;
         s.later.clear();
         s.cards.clear();
         draw::forget(&s.paint);
-        (s.window.clone(), s.app.clone(), s.output.clone(), std::mem::take(&mut s.lifted))
+        (s.window.clone(), s.app.clone(), s.style, s.output.clone(), std::mem::take(&mut s.lifted))
     };
     let current = ONE.with(|one| one.borrow_mut().take_if(|o| Rc::ptr_eq(o, st)));
     window.set_visible(false);
     if lifted {
-        lift(&app, &output, false);
-    } else {
+        lift(&app, style, &output, false);
+    } else if style != Style::Ribbon {
         // Closed before they rose.
         crate::dock::lift(false);
     }
@@ -988,12 +871,16 @@ fn kick(st: &Shared) {
             s.warmed += 1;
             if s.warmed == WARM {
                 // It's on the screen by now, still unseen.
-                s.lifted = true;
-                lift(&s.app, &s.output, true);
+                // Over a fullscreen app the ribbon comes alone.
+                s.lifted = s.style != Style::Ribbon || !s.app.covered(&s.output);
+                if s.lifted {
+                    lift(&s.app, s.style, &s.output, true);
+                }
             }
             if s.warmed > WARM {
                 s.waiting = false;
-                s.t.go(1.0, now, OPEN_MS, motion::GENTLE);
+                let (ms, curve) = if s.style == Style::Ribbon { (RIBBON_MS, motion::EMPHASIZED_DECEL) } else { (OPEN_MS, motion::GENTLE) };
+                s.t.go(1.0, now, ms, curve);
             }
             return glib::ControlFlow::Continue;
         }
@@ -1027,15 +914,16 @@ fn kick(st: &Shared) {
 }
 
 impl State {
-    fn new(app: &Rc<App>, window: gtk::Window, paint: Paint, output: String, screen: Rect) -> Self {
+    fn new(app: &Rc<App>, style: Style, window: gtk::Window, paint: Paint, output: String, screen: Rect) -> Self {
         let (wallpaper, blurred) = (app.wallpapers.sharp(&output, screen.w, screen.h), app.wallpapers.blurred(&output));
         Self {
             app: app.clone(),
+            style,
             window,
             paint,
             output,
             screen,
-            frame: Frame::new(screen.w, screen.h, [0.0; 4], 1),
+            frame: Frame::new(style, screen.w, screen.h, [0.0; 4], 1),
             rounding: 14.0 * app.round(),
             wallpaper,
             blurred,
@@ -1105,19 +993,26 @@ impl State {
         let middle = self.middle();
         let mut out: Vec<(usize, Want)> = Vec::new();
         for (i, c) in self.cards.iter().enumerate() {
+            let away = i.abs_diff(middle);
             // And the small one, which tells whether it's worth it.
-            let (gap, glance) = match i.abs_diff(middle) {
+            let (gap, glance) = match (self.style, away) {
                 _ if !self.lively => (NOT_NOW, NOT_NOW),
-                0 => (MIDDLE, MIDDLE * 7),
-                1 => (BESIDE, BESIDE * 4),
-                _ => (ELSEWHERE, ELSEWHERE),
+                (Style::Spread, 0) => (MIDDLE, MIDDLE * 7),
+                (Style::Spread, 1) => (BESIDE, BESIDE * 4),
+                (Style::Spread, _) => (ELSEWHERE, ELSEWHERE),
+                // The large one is for when it's closed onto.
+                _ => (ELSEWHERE, GLANCE),
             };
+            // These are seen small: it's those that follow what goes on.
+            let busy = if self.lively && self.style != Style::Spread { CHANGING } else { glance };
             for w in c.windows.iter().filter(|w| !w.private) {
-                let want = |gap, small| Want { id: w.id, app_id: w.app_id.clone(), title: w.title.clone(), stable: w.stable.clone(), gap, small };
-                out.push((i.abs_diff(middle), want(gap, false)));
-                // The strip has the large ones until it's open.
+                let want = |gap, busy, small| Want { id: w.id, app_id: w.app_id.clone(), title: w.title.clone(), stable: w.stable.clone(), gap, busy, small };
+                if self.style != Style::Ribbon || w.small.is_none() {
+                    out.push((away, want(gap, gap, false)));
+                }
+                // Until it's open the large ones do for all.
                 if self.lively || w.small.is_some() {
-                    out.push((MOST, want(glance, true)));
+                    out.push((MOST, want(glance, busy, true)));
                 }
             }
         }
@@ -1137,39 +1032,48 @@ impl State {
         Rect { x: r.x + r.w - CLOSE * 0.62, y: r.y - CLOSE * 0.38, w: CLOSE, h: CLOSE }
     }
 
+    /// Whether the windows of the card `i` can be reached: where there is one large card, only its.
+    fn near(&self, i: usize) -> bool {
+        self.style != Style::Spread || i == self.middle()
+    }
+
     fn spot(&self, x: f64, y: f64) -> Option<Spot> {
         let now = glib::monotonic_time();
         let at = self.at.value(now);
         let n = self.cards.len();
-        if let Some(i) = (0..n).find(|&i| self.frame.mini(i, n).contains(x, y)) {
+        if let Some(i) = (0..n).find(|&i| self.frame.mini(i, n).is_some_and(|r| r.contains(x, y))) {
             return Some(Spot::Mini(i));
         }
-        let middle = self.middle();
         // The button of the lit window lies over its edge.
         if let Some(id) = self.hot.and_then(Spot::window)
-            && let Some(w) = self.cards.get(middle).and_then(|c| c.windows.iter().find(|w| w.id == id))
-            && self.close_button(self.placed(w, self.frame.card(middle, at, 1.0), 1.0, now)).contains(x, y)
+            && let Some(i) = self.cards.iter().position(|c| c.windows.iter().any(|w| w.id == id)).filter(|&i| self.near(i))
+            && let Some(w) = self.shot(id)
         {
-            return Some(Spot::Close(id));
+            let r = self.placed(w, self.frame.card(i, at, 1.0), 1.0, now);
+            if closes(r) && self.close_button(r).contains(x, y) {
+                return Some(Spot::Close(id));
+            }
         }
         let i = (0..n).find(|&i| self.frame.card(i, at, 1.0).contains(x, y))?;
         let on = self.frame.card(i, at, 1.0);
-        let over = self.cards[i].windows.iter().rev().filter(|_| i == middle).find(|w| self.placed(w, on, 1.0, now).contains(x, y));
+        let over = self.cards[i].windows.iter().rev().filter(|_| self.near(i)).find(|w| self.placed(w, on, 1.0, now).contains(x, y));
         Some(over.map_or(Spot::Card(i), |w| Spot::Window(w.id)))
     }
 
     /// The card a window dropped at a point goes to.
     fn drop_at(&self, (x, y): (f64, f64)) -> Option<usize> {
         let (n, at) = (self.cards.len(), self.at.target());
-        (0..n).find(|&i| self.frame.mini(i, n).contains(x, y)).or_else(|| (0..n).find(|&i| self.frame.card(i, at, 1.0).contains(x, y)))
+        (0..n).find(|&i| self.frame.mini(i, n).is_some_and(|r| r.contains(x, y))).or_else(|| (0..n).find(|&i| self.frame.card(i, at, 1.0).contains(x, y)))
     }
 
-    /// Where the dragged window is: under the pointer, and smaller, to see where it goes.
+    /// Where the dragged window is: under the pointer, and smaller where it's large, to see where
+    /// it goes.
     fn lifted_rect(&self, now: i64) -> Option<Rect> {
         let d = self.drag.as_ref()?;
         let i = self.cards.iter().position(|c| c.windows.iter().any(|w| w.id == d.window))?;
         let r = self.placed(self.shot(d.window)?, self.frame.card(i, self.at.value(now), 1.0), 1.0, now);
-        let k = mix(1.0, (self.frame.mini.0 * 1.5 / r.w).min(1.0), d.grown.value(now));
+        let least = if self.style == Style::Spread { self.frame.mini.0 * 1.5 } else { self.frame.card.w * 0.7 };
+        let k = mix(1.0, (least / r.w).min(1.0), d.grown.value(now));
         // What was under the pointer stays there.
         let (u, v) = ((d.from.0 - r.x) / r.w, (d.from.1 - r.y) / r.h);
         Some(Rect { x: d.at.0 - u * r.w * k, y: d.at.1 - v * r.h * k, w: r.w * k, h: r.h * k })
@@ -1194,7 +1098,13 @@ impl State {
         if veil < 0.003 {
             return;
         }
+        let at = self.at.value(now);
         let all = graphene::Rect::new(0.0, 0.0, self.screen.w as f32, self.screen.h as f32);
+        if self.style == Style::Ribbon {
+            self.ribbon(s, at, t, now, &pal);
+            self.lifted(s, now, &pal);
+            return;
+        }
         faded(s, veil, || match &self.blurred {
             Some(b) => s.append_texture(b, &all),
             None => s.append_color(&pal.body.alpha(1.0).rgba(), &all),
@@ -1202,22 +1112,29 @@ impl State {
         if self.blurred.is_some() {
             s.append_color(&gdk::RGBA::new(0.0, 0.0, 0.0, (0.42 * veil) as f32), &all);
         }
-        let at = self.at.value(now);
         for (i, card) in self.cards.iter().enumerate() {
             let on = self.frame.card(i, at, t);
             if on.x < self.screen.w && on.x + on.w > 0.0 {
                 self.card(s, card, i, on, (t, veil), now, &pal);
             }
         }
-        self.strip(s, at, t, now, &pal);
+        match self.style {
+            Style::Spread => self.strip(s, at, t, now, &pal),
+            _ => self.numbers(s, at, t, &pal),
+        }
+        self.lifted(s, now, &pal);
+    }
+
+    /// The window that's being dragged.
+    fn lifted(&self, s: &gtk::Snapshot, now: i64, pal: &Palette) {
         if let (Some(r), Some(w)) = (self.lifted_rect(now), self.drag.as_ref().and_then(|d| self.shot(d.window))) {
-            self.picture(s, w, r, 1.0, &pal, false);
+            self.picture(s, w, r, 1.0, pal, false);
         }
     }
 
     #[allow(clippy::too_many_arguments)]
     fn card(&self, s: &gtk::Snapshot, card: &Card, i: usize, on: Rect, (t, veil): (f64, f64), now: i64, pal: &Palette) {
-        let shape = draw::round(on.x, on.y, on.w, on.h, 26.0 * self.app.round() * t);
+        let shape = draw::round(on.x, on.y, on.w, on.h, if self.style == Style::Spread { 26.0 } else { 18.0 } * self.app.round() * t);
         s.push_rounded_clip(&shape);
         let k = (on.w / self.screen.w) as f32;
         faded(s, veil, || match &self.wallpaper {
@@ -1250,10 +1167,10 @@ impl State {
         let shown = ((t - 0.5) * 2.0).clamp(0.0, 1.0);
         if glow > 0.003 {
             let round = self.corner(w, r) + 4.0;
-            s.append_border(&draw::round(r.x - 4.0, r.y - 4.0, r.w + 8.0, r.h + 8.0, round), &[3.0; 4], &[pal.ink_main.alpha(glow).rgba(); 4]);
+            s.append_border(&draw::round(r.x - 4.0, r.y - 4.0, r.w + 8.0, r.h + 8.0, round), &[if self.style == Style::Spread { 3.0 } else { 2.0 }; 4], &[pal.ink_main.alpha(glow).rgba(); 4]);
         }
         // Without a picture the icon is in its place.
-        if shown > 0.0 && (w.picture.is_some() || w.small.is_some()) {
+        if self.style == Style::Spread && shown > 0.0 && (w.picture.is_some() || w.small.is_some()) {
             let size = ICON * (0.6 + 0.4 * shown);
             let (x, y) = ((middle - size / 2.0).round(), (r.y + r.h - size * 0.62).round());
             if shown < 1.0 {
@@ -1271,13 +1188,21 @@ impl State {
             s.push_opacity(glow);
             let text = if w.title.is_empty() { &w.name } else { &w.title };
             let wide = draw::width(&self.paint, cfg, text, 13.0, Face::Text(520)).min(r.w.max(220.0) - 28.0).ceil() + 2.0;
-            let (x, y) = ((middle - wide / 2.0).round(), (r.y + r.h + ICON * 0.38 + 8.0).round());
+            let below = match self.style {
+                Style::Spread => r.y + r.h + ICON * 0.38 + 8.0,
+                Style::Grid => r.y + r.h + 10.0,
+                // Under the whole of it: the numbers are in between.
+                Style::Ribbon => self.frame.slab.y + self.frame.slab.h + 8.0,
+            };
+            let (x, y) = ((middle - wide / 2.0).round(), below.round());
             draw::fill(s, &draw::round(x - 14.0, y, wide + 28.0, TITLE, TITLE / 2.0), pal.body);
             draw::text(s, &self.paint, cfg, text, 13.0, Face::Text(520), pal.ink_main, x, y + TITLE / 2.0, wide, pango::Alignment::Center);
-            let c = self.close_button(r);
-            let on = self.feel.glow(Spot::Close(w.id), now);
-            draw::fill(s, &draw::round(c.x, c.y, c.w, c.h, CLOSE / 2.0), pal.risk.mix(pal.body, on));
-            draw::icon(s, &self.paint, cfg, "close", 18.0, false, pal.body.mix(pal.ink_main, on), c.x + CLOSE / 2.0, c.y + CLOSE / 2.0);
+            if closes(r) {
+                let c = self.close_button(r);
+                let on = self.feel.glow(Spot::Close(w.id), now);
+                draw::fill(s, &draw::round(c.x, c.y, c.w, c.h, CLOSE / 2.0), pal.risk.mix(pal.body, on));
+                draw::icon(s, &self.paint, cfg, "close", 18.0, false, pal.body.mix(pal.ink_main, on), c.x + CLOSE / 2.0, c.y + CLOSE / 2.0);
+            }
             s.pop();
         }
     }
@@ -1294,7 +1219,9 @@ impl State {
     /// A window at `r`, `k` its size: its picture, or its app's icon while there is none.
     fn picture(&self, s: &gtk::Snapshot, w: &Shot, r: Rect, k: f64, pal: &Palette, small: bool) {
         let r = Rect { x: r.x + r.w * (1.0 - k) / 2.0, y: r.y + r.h * (1.0 - k) / 2.0, w: r.w * k, h: r.h * k };
-        let small = small || w.picture.as_ref().is_some_and(|p| r.w / f64::from(p.width()) < LARGE);
+        // Outside the spread the small ones are what follows, and large enough.
+        let enough = self.style != Style::Spread && w.small.as_ref().is_some_and(|p| r.w <= f64::from(p.width()) * 1.15);
+        let small = small || enough || w.picture.as_ref().is_some_and(|p| r.w / f64::from(p.width()) < LARGE);
         let (one, other) = if small { (&w.small, &w.picture) } else { (&w.picture, &w.small) };
         let texture = one.as_ref().or(other.as_ref());
         s.push_rounded_clip(&draw::round(r.x, r.y, r.w, r.h, self.corner(w, r)));
@@ -1323,117 +1250,122 @@ let at = gsk_rect(Rect { w: f64::from(t.width()) * k, h: f64::from(t.height()) *
         s.pop();
     }
 
+    /// What an empty card shows: that there's room for a new one, or its number.
+    fn empty(&self, s: &gtk::Snapshot, i: usize, r: Rect, px: f64, pal: &Palette) {
+        let card = &self.cards[i];
+        let (x, y, ink) = (r.x + r.w / 2.0, r.y + r.h / 2.0, pal.ink_main.alpha(0.8));
+        if i + 1 == self.cards.len() && !card.active {
+            draw::icon(s, &self.paint, &self.app.cfg, "add", px * 1.3, false, ink, x, y);
+        } else if self.style == Style::Spread {
+            draw::centered(s, &self.paint, &self.app.cfg, &card.idx.to_string(), px, Face::Number(600), ink, x, y);
+        }
+    }
+
+    /// The card `i`, small, at `r` and as round as `round`.
+    fn mini(&self, s: &gtk::Snapshot, i: usize, (r, round): (Rect, f64), lit: f64, now: i64, pal: &Palette) {
+        let card = &self.cards[i];
+        s.push_rounded_clip(&draw::round(r.x, r.y, r.w, r.h, round));
+        match &self.blurred {
+            Some(b) => s.append_texture(b, &gsk_rect(r)),
+            None => s.append_color(&pal.raised.alpha(1.0).rgba(), &gsk_rect(r)),
+        }
+        let k = r.w / self.screen.w;
+        let dragged = self.drag.as_ref().map(|d| d.window).filter(|_| self.style == Style::Ribbon);
+        for w in card.windows.iter().filter(|w| Some(w.id) != dragged) {
+            let at = if self.style == Style::Ribbon { self.placed(w, r, 1.0, now) } else { Rect { x: r.x + w.rect.x * k, y: r.y + w.rect.y * k, w: w.rect.w * k, h: w.rect.h * k } };
+            self.picture(s, w, at, 1.0, pal, true);
+        }
+        if card.windows.is_empty() {
+            s.append_color(&gdk::RGBA::new(0.0, 0.0, 0.0, 0.3), &gsk_rect(r));
+        }
+        if lit > 0.002 {
+            s.append_color(&gdk::RGBA::new(1.0, 1.0, 1.0, lit as f32), &gsk_rect(r));
+        }
+        s.pop();
+        if card.windows.is_empty() {
+            self.empty(s, i, r, 18.0, pal);
+        }
+    }
+
+    /// A ring around the card at `r`.
+    fn ring(&self, s: &gtk::Snapshot, r: Rect, round: f64, pal: &Palette) {
+        s.append_border(&draw::round(r.x - 4.0, r.y - 4.0, r.w + 8.0, r.h + 8.0, round + 4.0), &[2.0; 4], &[pal.ink_main.rgba(); 4]);
+    }
+
     /// Every workspace in a row, small, with a ring around the one in the middle.
     fn strip(&self, s: &gtk::Snapshot, at: f64, t: f64, now: i64, pal: &Palette) {
         let shown = ((t - 0.35) / 0.65).clamp(0.0, 1.0);
         if shown <= 0.0 {
             return;
         }
-        if shown < 1.0 {
-            s.push_opacity(shown);
-        }
         let n = self.cards.len();
-        let drop = self.drag.as_ref().and_then(|d| (0..n).find(|&i| self.frame.mini(i, n).contains(d.at.0, d.at.1)));
-        let rise = -18.0 * (1.0 - shown);
+        let place = |i: usize| self.frame.mini(i, n).map(|r| Rect { y: r.y - 18.0 * (1.0 - shown), ..r });
+        let Some(first) = place(0) else { return };
+        let drop = self.drag.as_ref().and_then(|d| (0..n).find(|&i| place(i).is_some_and(|r| r.contains(d.at.0, d.at.1))));
         let round = 10.0 * self.app.round();
+        faded(s, shown, || {
+            for (i, r) in (0..n).filter_map(|i| Some((i, place(i)?))) {
+                let lit = if drop == Some(i) { 0.22 } else { 0.12 * self.feel.glow(Spot::Mini(i), now) };
+                self.mini(s, i, (r, round), lit, now, pal);
+            }
+            let next = place(1).map_or(0.0, |r| r.x - first.x);
+            self.ring(s, Rect { x: first.x + at * next, ..first }, round, pal);
+        });
+    }
+
+    /// The number of the card `i` under it, at `r`.
+    fn number(&self, s: &gtk::Snapshot, i: usize, r: Rect, px: f64, pal: &Palette) {
+        let ink = if i == self.middle() { pal.ink_main } else { pal.ink_main.alpha(0.6) };
+        draw::centered(s, &self.paint, &self.app.cfg, &self.cards[i].idx.to_string(), px, Face::Number(600), ink, r.x + r.w / 2.0, r.y + r.h + CAPTION / 2.0 + 2.0);
+    }
+
+    /// What's around the cards of the grid: their numbers, and a ring on the one chosen.
+    fn numbers(&self, s: &gtk::Snapshot, at: f64, t: f64, pal: &Palette) {
+        let shown = ((t - 0.5) * 2.0).clamp(0.0, 1.0);
+        if shown <= 0.0 {
+            return;
+        }
+        faded(s, shown, || {
+            for (i, card) in self.cards.iter().enumerate() {
+                let r = self.frame.card(i, at, t);
+                if card.windows.is_empty() {
+                    self.empty(s, i, r, 26.0, pal);
+                }
+                self.number(s, i, r, 16.0, pal);
+            }
+            if t > 0.999 {
+                self.ring(s, self.frame.cell(at), 18.0 * self.app.round(), pal);
+            } else if let Some(r) = (!self.cards.is_empty()).then(|| self.frame.card(self.middle(), at, t)) {
+                self.ring(s, r, 18.0 * self.app.round(), pal);
+            }
+        });
+    }
+
+    /// The ribbon: every workspace in a row on a slab that comes down from the top.
+    fn ribbon(&self, s: &gtk::Snapshot, at: f64, t: f64, now: i64, pal: &Palette) {
+        let up = self.frame.up(t);
+        let b = Rect { y: self.frame.slab.y - up, ..self.frame.slab };
+        let slab = draw::round(b.x, b.y, b.w, b.h, 26.0 * self.app.round());
+        s.append_outset_shadow(&slab, &gdk::RGBA::new(0.0, 0.0, 0.0, 0.34), 0.0, 10.0, 0.0, 30.0);
+        draw::fill(s, &slab, pal.body);
+        let round = 12.0 * self.app.round();
+        let drop = self.drag.as_ref().and_then(|d| self.drop_at(d.at));
+        for i in 0..self.cards.len() {
+            let r = self.frame.card(i, at, t);
+            let lit = if drop == Some(i) { 0.2 } else { 0.1 * self.feel.glow(Spot::Card(i), now) };
+            self.mini(s, i, (r, round), lit, now, pal);
+            self.number(s, i, r, 13.0, pal);
+        }
+        if !self.cards.is_empty() {
+            let r = self.frame.cell(at);
+            self.ring(s, Rect { y: r.y - up, ..r }, round, pal);
+        }
         for (i, card) in self.cards.iter().enumerate() {
-            let r = Rect { y: self.frame.mini(i, n).y + rise, ..self.frame.mini(i, n) };
-            s.push_rounded_clip(&draw::round(r.x, r.y, r.w, r.h, round));
-            match &self.blurred {
-                Some(b) => s.append_texture(b, &gsk_rect(r)),
-                None => s.append_color(&pal.raised.alpha(1.0).rgba(), &gsk_rect(r)),
-            }
-            let k = r.w / self.screen.w;
-            for w in &card.windows {
-                let w_at = Rect { x: r.x + w.rect.x * k, y: r.y + w.rect.y * k, w: w.rect.w * k, h: w.rect.h * k };
-                self.picture(s, w, w_at, 1.0, pal, true);
-            }
-            if card.windows.is_empty() {
-                s.append_color(&gdk::RGBA::new(0.0, 0.0, 0.0, 0.3), &gsk_rect(r));
-            }
-            let lit = if drop == Some(i) { 0.22 } else { 0.12 * self.feel.glow(Spot::Mini(i), now) };
-            if lit > 0.002 {
-                s.append_color(&gdk::RGBA::new(1.0, 1.0, 1.0, lit as f32), &gsk_rect(r));
-            }
-            s.pop();
-            if card.windows.is_empty() {
-                let (x, y, ink) = (r.x + r.w / 2.0, r.y + r.h / 2.0, pal.ink_main.alpha(0.8));
-                if i + 1 == n && !card.active {
-                    draw::icon(s, &self.paint, &self.app.cfg, "add", 24.0, false, ink, x, y);
-                } else {
-                    draw::centered(s, &self.paint, &self.app.cfg, &card.idx.to_string(), 18.0, Face::Number(600), ink, x, y);
-                }
+            let r = self.frame.card(i, at, t);
+            let dragged = self.drag.as_ref().map(|d| d.window);
+            for w in card.windows.iter().filter(|w| Some(w.id) != dragged) {
+                self.marks(s, w, self.placed(w, r, 1.0, now), t, now, pal);
             }
         }
-        let first = self.frame.mini(0, n);
-        let ring = draw::round(first.x + at * (self.frame.mini.0 + MINI_GAP) - 4.0, first.y + rise - 4.0, first.w + 8.0, first.h + 8.0, round + 4.0);
-        s.append_border(&ring, &[2.0; 4], &[pal.ink_main.rgba(); 4]);
-        if shown < 1.0 {
-            s.pop();
-        }
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn rect(x: f64, y: f64, w: f64, h: f64) -> Rect {
-        Rect { x, y, w, h }
-    }
-
-    #[test]
-    fn the_middle_card_starts_as_the_screen_and_leaves_room_around_it() {
-        for (w, h) in [(1920.0, 1080.0), (3440.0, 1440.0), (1080.0, 1920.0), (1280.0, 720.0)] {
-            for n in 1..=MOST {
-                let f = Frame::new(w, h, [0.0, 34.0, 0.0, 90.0], n);
-                assert_eq!(f.card(2, 2.0, 0.0), rect(0.0, 0.0, w, h));
-                let c = f.card(2, 2.0, 1.0);
-                assert!((c.w / c.h - w / h).abs() < 0.02, "{w}x{h}: {c:?}");
-                assert!(c.y >= f.strip_y + f.mini.1 && c.y + c.h <= h - 90.0 && c.x > GAP, "{w}x{h}: {c:?}");
-                // Its neighbours are off the screen to begin with, and peek in at the end.
-                assert!(f.card(3, 2.0, 0.0).x >= w && f.card(3, 2.0, 1.0).x < w);
-                assert!(f.mini(0, n).x >= 0.0 && f.mini(n - 1, n).x + f.mini.0 <= w, "{w}x{h}, {n}");
-            }
-        }
-    }
-
-    #[test]
-    fn windows_spread_inside_the_card_without_overlapping() {
-        let (w, h) = (1920.0, 1080.0);
-        let sets = [
-            vec![rect(0.0, 0.0, w, h)],
-            vec![rect(10.0, 44.0, 945.0, 1026.0), rect(965.0, 44.0, 945.0, 1026.0)],
-            vec![rect(10.0, 44.0, 1180.0, 1026.0), rect(1200.0, 44.0, 710.0, 508.0), rect(1200.0, 562.0, 710.0, 508.0)],
-            vec![rect(300.0, 200.0, 900.0, 700.0); 7],
-            (0..14).map(|i| rect(i as f64 * 90.0, i as f64 * 40.0, 300.0 + i as f64 * 60.0, 260.0)).collect(),
-        ];
-        for set in sets {
-            let out = spread(&set, w, h);
-            for (i, a) in out.iter().enumerate() {
-                assert!(a.x >= 0.0 && a.y >= 0.0 && a.x + a.w <= w + 0.01 && a.y + a.h <= h + 0.01, "{a:?}");
-                assert!((a.w / a.h - set[i].w / set[i].h).abs() < 0.01 && a.w <= set[i].w + 0.01);
-                for b in &out[i + 1..] {
-                    assert!(a.x + a.w < b.x || b.x + b.w < a.x || a.y + a.h < b.y || b.y + b.h < a.y, "{a:?} {b:?}");
-                }
-            }
-        }
-        assert!(spread(&[], w, h).is_empty());
-        let side = spread(&[rect(965.0, 44.0, 945.0, 1026.0), rect(10.0, 44.0, 945.0, 1026.0)], w, h);
-        assert!(side[1].x < side[0].x, "the left one stays left");
-        // Tiled windows stay as they lie, here two over each other beside a tall one.
-        let tiled = spread(&[rect(10.0, 44.0, 1180.0, 1026.0), rect(1200.0, 44.0, 710.0, 508.0), rect(1200.0, 562.0, 710.0, 508.0)], w, h);
-        assert!((tiled[1].x - tiled[2].x).abs() < 1.0 && tiled[2].y > tiled[1].y + tiled[1].h && tiled[0].w > 900.0);
-    }
-
-    #[test]
-    fn arrows_go_to_the_nearest_window_that_way() {
-        let all = [(1, rect(0.0, 0.0, 600.0, 900.0)), (2, rect(620.0, 0.0, 400.0, 440.0)), (3, rect(620.0, 460.0, 400.0, 440.0))];
-        let from = |id: u64, way| toward(all[id as usize - 1].1, &all, way);
-        assert!(matches!(from(1, (1.0, 0.0)), Some(2 | 3)));
-        assert_eq!(from(2, (0.0, 1.0)), Some(3));
-        assert_eq!(from(3, (0.0, -1.0)), Some(2));
-        assert_eq!(from(3, (-1.0, 0.0)), Some(1));
-        assert_eq!(from(1, (-1.0, 0.0)), None);
     }
 }
