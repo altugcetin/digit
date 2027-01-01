@@ -356,17 +356,42 @@ enum Transition {
     Reveal,
     Blend,
     Fade,
+    /// As Reveal, but quicker and from where the picture was chosen.
+    Open,
+}
+
+/// A picture that was still coming in when the next one did.
+#[derive(Clone)]
+struct Passing {
+    frame: Frame,
+    start: i64,
+    span: i64,
+    from: Option<(f64, f64)>,
+    transition: Transition,
+}
+
+impl Passing {
+    /// More of them than this at once, and the first is simply there.
+    const MOST: usize = 3;
+
+    fn progress(&self, now: i64) -> f64 {
+        ((now - self.start) as f64 / self.span.max(1) as f64).clamp(0.0, 1.0)
+    }
 }
 
 #[derive(Clone, Default)]
 struct Scene {
     reveal: Option<secret::Reveal>,
     old: Option<Frame>,
+    /// What goes on coming in between the two, the first one lowest.
+    passing: Vec<Passing>,
     new: Option<Frame>,
     prime: Option<Frame>,
     warmed: bool,
     start: i64,
     span: i64,
+    /// The middle of the circle it opens in, unless that's the screen's.
+    from: Option<(f64, f64)>,
     transition: Transition,
     ticking: bool,
 }
@@ -376,8 +401,34 @@ impl Scene {
         if motion::reduced() || self.old.is_none() || self.start == 0 {
             return 1.0;
         }
-        let span = if self.transition != Transition::Reveal { self.span.max(1) } else { SPAN };
-        ((now - self.start) as f64 / span as f64).clamp(0.0, 1.0)
+        ((now - self.start) as f64 / self.length() as f64).clamp(0.0, 1.0)
+    }
+
+    fn length(&self) -> i64 {
+        if self.transition != Transition::Reveal { self.span.max(1) } else { SPAN }
+    }
+
+    /// Makes `frame` the one that comes in. What was still on its way goes on under it, so going
+    /// through pictures quickly never makes one jump.
+    fn follow(&mut self, frame: Frame, now: i64) {
+        self.arrive(now);
+        let moving = self.progress(now) < 1.0;
+        let (start, span, from, transition) = (self.start, self.length(), self.from, self.transition);
+        let before = self.new.replace(frame);
+        if !moving {
+            self.passing.clear();
+            self.old = before;
+            return;
+        }
+        self.passing.extend(before.map(|frame| Passing { frame, start, span, from, transition }));
+        if self.passing.len() > Passing::MOST { self.old = Some(self.passing.remove(0).frame); }
+    }
+
+    /// Lets go of everything under one that is all there.
+    fn arrive(&mut self, now: i64) {
+        if let Some(i) = self.passing.iter().rposition(|p| p.progress(now) >= 1.0) {
+            self.old = self.passing.drain(..=i).next_back().map(|p| p.frame);
+        }
     }
 
     fn moving(&self, now: i64) -> bool {
@@ -388,57 +439,39 @@ impl Scene {
         if self.reveal.as_ref().is_some_and(|r| !r.active(now)) { self.reveal = None; }
         if self.prime.is_some() {
             if self.warmed {
-                self.old = self.new.take();
-                self.new = self.prime.take();
+                if let Some(prime) = self.prime.take() { self.follow(prime, now); }
                 self.warmed = false;
                 self.transition = Transition::Reveal;
+                self.from = None;
                 self.start = now;
             } else {
                 self.warmed = true;
             }
         } else if self.progress(now) >= 1.0 {
             self.old = None;
+            self.passing.clear();
+        } else {
+            self.arrive(now);
         }
     }
 
     fn draw(&self, s: &gtk::Snapshot, w: f64, h: f64, now: i64) {
         let bounds = graphene::Rect::new(0.0, 0.0, w as f32, h as f32);
         let t = self.progress(now);
-        let p = motion::REVEAL.at(t);
         s.push_clip(&bounds);
         if let (Some(old), true) = (&self.old, t < 1.0) {
-            let grow = if self.transition != Transition::Reveal { 0.0 } else { 0.015 * p };
+            let grow = if matches!(self.transition, Transition::Blend | Transition::Fade) { 0.0 } else { 0.015 * motion::REVEAL.at(t) };
+            // Growing or not as it was before another came over it.
+            let grow = if self.passing.is_empty() { grow } else { 0.0 };
             s.append_scaled_texture(&old.texture, gsk::ScalingFilter::Linear, &old.fit(w, h, 1.0 + grow));
+            for p in &self.passing { Self::come_in(s, &p.frame, p.progress(now), p.transition, p.from, w, h); }
         }
         if let Some(new) = &self.new {
             if t >= 1.0 {
                 s.append_texture(&new.texture, &new.fit(w, h, 1.0));
                 if let Some(reveal) = &self.reveal { reveal.draw(s, new, w, h, now); }
-            } else if self.transition != Transition::Reveal {
-                let e = motion::STANDARD.at(t);
-                s.push_opacity(e);
-                let zoom = if self.transition == Transition::Fade { 1.0 } else { 1.02 - 0.02 * e };
-                s.append_scaled_texture(&new.texture, gsk::ScalingFilter::Linear, &new.fit(w, h, zoom));
-                s.pop();
             } else {
-                let reach = (w * w + h * h).sqrt() / 2.0;
-                let soft = reach * 0.35;
-                let radius = (p * (reach + soft)).max(1.0);
-                let hard = ((radius - soft) / radius).clamp(0.0, 1.0) as f32;
-                let white = |a: f32| gdk::RGBA::new(1.0, 1.0, 1.0, a);
-                s.push_mask(gsk::MaskMode::Alpha);
-                s.append_radial_gradient(
-                    &bounds,
-                    &graphene::Point::new((w / 2.0) as f32, (h / 2.0) as f32),
-                    radius as f32,
-                    radius as f32,
-                    0.0,
-                    1.0,
-                    &[gsk::ColorStop::new(0.0, white(1.0)), gsk::ColorStop::new(hard, white(1.0)), gsk::ColorStop::new(1.0, white(0.0))],
-                );
-                s.pop();
-                s.append_scaled_texture(&new.texture, gsk::ScalingFilter::Linear, &new.fit(w, h, 1.035 - 0.035 * p));
-                s.pop();
+                Self::come_in(s, new, t, self.transition, self.from, w, h);
             }
         }
         if let Some(prime) = &self.prime {
@@ -446,6 +479,38 @@ impl Scene {
             s.append_texture(&prime.texture, &prime.fit(w, h, 1.0));
             s.pop();
         }
+        s.pop();
+    }
+
+    /// `new`, `t` of the way in over what is there.
+    fn come_in(s: &gtk::Snapshot, new: &Frame, t: f64, transition: Transition, from: Option<(f64, f64)>, w: f64, h: f64) {
+        if matches!(transition, Transition::Blend | Transition::Fade) {
+            let e = motion::STANDARD.at(t);
+            s.push_opacity(e);
+            let zoom = if transition == Transition::Fade { 1.0 } else { 1.02 - 0.02 * e };
+            s.append_scaled_texture(&new.texture, gsk::ScalingFilter::Linear, &new.fit(w, h, zoom));
+            s.pop();
+            return;
+        }
+        let p = motion::REVEAL.at(t);
+        let (cx, cy) = from.unwrap_or((w / 2.0, h / 2.0));
+        let reach = cx.max(w - cx).hypot(cy.max(h - cy));
+        let soft = reach * 0.35;
+        let radius = (p * (reach + soft)).max(1.0);
+        let hard = ((radius - soft) / radius).clamp(0.0, 1.0) as f32;
+        let white = |a: f32| gdk::RGBA::new(1.0, 1.0, 1.0, a);
+        s.push_mask(gsk::MaskMode::Alpha);
+        s.append_radial_gradient(
+            &graphene::Rect::new(0.0, 0.0, w as f32, h as f32),
+            &graphene::Point::new(cx as f32, cy as f32),
+            radius as f32,
+            radius as f32,
+            0.0,
+            1.0,
+            &[gsk::ColorStop::new(0.0, white(1.0)), gsk::ColorStop::new(hard, white(1.0)), gsk::ColorStop::new(1.0, white(0.0))],
+        );
+        s.pop();
+        s.append_scaled_texture(&new.texture, gsk::ScalingFilter::Linear, &new.fit(w, h, 1.035 - 0.035 * p));
         s.pop();
     }
 }
@@ -493,6 +558,7 @@ impl Canvas {
             scene.reveal = None;
             if scene.new.is_none() || motion::reduced() {
                 scene.old = None;
+                scene.passing.clear();
                 scene.prime = None;
                 scene.new = Some(texture);
                 drop(scene);
@@ -535,22 +601,19 @@ impl Canvas {
         });
     }
 
-    fn swap(&self, texture: Frame, ms: i64, transition: Transition) {
+    fn swap(&self, texture: Frame, ms: i64, transition: Transition, from: Option<(f64, f64)>) {
         if motion::reduced() { self.show(texture); return; }
         let now = glib::monotonic_time();
         {
             let mut scene = self.imp().scene.borrow_mut();
             scene.reveal = None;
-            let early = scene.old.is_some() && scene.progress(now) < 0.5;
             scene.prime = None;
             scene.warmed = false;
-            let before = scene.new.replace(texture);
-            if !early {
-                scene.old = before;
-            }
+            scene.follow(texture, now);
             scene.start = now;
             scene.span = ms * 1000;
             scene.transition = transition;
+            scene.from = from;
         }
         self.tick();
     }
@@ -605,7 +668,7 @@ type Seen = (std::sync::Arc<Vec<f32>>, std::sync::Arc<Vec<kit::palette::Rgb>>);
 fn render_frames(requests: Vec<Render>, layout: Layout, b: Rect, global: String, mut decode: impl FnMut(&str, (i32, i32), Focus, bool) -> Option<gdk::Texture>) -> Vec<(String, Frame)> {
     let mut decoded = HashMap::new();
     let key = |f: Focus| ((f.0 * 100.0).round() as i32, (f.1 * 100.0).round() as i32, (f.2 * 100.0).round() as i32);
-    let mut get = |path: &str, size, focus: Focus, hide_logo| decoded.entry((path.to_string(), size, key(focus), hide_logo)).or_insert_with(|| decode(path, size, focus, hide_logo)).clone();
+    let mut get = |path: &str, size, focus: Focus, hide_logo| decoded.entry((path.to_string(), size, key(focus), hide_logo)).or_insert_with(|| decode(path, size, focus, hide_logo).map(quick)).clone();
     let mut maps: HashMap<usize, Seen> = HashMap::new();
     let mut pixels: HashMap<usize, Pixbuf> = HashMap::new();
     let mut out = Vec::new();
@@ -631,6 +694,20 @@ fn render_frames(requests: Vec<Render>, layout: Layout, b: Rect, global: String,
         }
     }
     out
+}
+
+/// The same picture in the order graphics cards keep pixels in. Sending one of a whole screen over
+/// in another order takes long enough to hold up the frame it first shows in.
+fn quick(texture: gdk::Texture) -> gdk::Texture {
+    let to = match texture.format() {
+        gdk::MemoryFormat::R8g8b8 => gdk::MemoryFormat::B8g8r8x8,
+        gdk::MemoryFormat::R8g8b8a8 => gdk::MemoryFormat::B8g8r8a8,
+        _ => return texture,
+    };
+    let mut downloader = gdk::TextureDownloader::new(&texture);
+    downloader.set_format(to);
+    let (bytes, stride) = downloader.download_bytes();
+    gdk::MemoryTexture::new(texture.width(), texture.height(), to, &bytes, stride).upcast()
 }
 
 /// The texture's pixels in blue-green-red-alpha order, which is how the rest of this reads them.
@@ -730,6 +807,8 @@ pub struct Wallpapers {
     mode: RefCell<Option<String>>,
     prefs: RefCell<toml::Table>,
     previews: RefCell<HashMap<String, String>>,
+    /// Where on its screen the preview was chosen, if it opens from there.
+    from: Cell<Option<(f64, f64)>>,
     loading: Cell<u64>,
     decode_queue: DecodeQueue,
     ready: RefCell<Option<Box<dyn FnOnce()>>>,
@@ -940,13 +1019,17 @@ impl Wallpapers {
         self.screens().iter().map(|s| s.canvas.remaining_ms()).max().unwrap_or(0)
     }
 
-    pub fn preview(self: &Rc<Self>, path: String, output: &str) {
+    /// Shows `path` on `output` until [`Self::commit`] or [`Self::unpreview`], opening from a
+    /// place on the screen if there is one.
+    pub fn preview(self: &Rc<Self>, path: String, output: &str, from: Option<(f64, f64)>) {
+        self.from.set(from);
         self.previews.borrow_mut().clear();
         self.previews.borrow_mut().insert(output.to_string(), path);
         self.load(Some(340));
     }
 
     pub fn unpreview(self: &Rc<Self>, _output: &str) {
+        self.from.set(None);
         self.previews.borrow_mut().clear();
         self.load(Some(420));
     }
@@ -1101,7 +1184,7 @@ impl Wallpapers {
         // including while changing geometry or previewing on multiple outputs.
         let live: Vec<Frame> = self.screens().iter().flat_map(|s| {
             let scene = s.canvas.imp().scene.borrow();
-            [scene.new.clone(), scene.old.clone(), scene.prime.clone()].into_iter().flatten().collect::<Vec<_>>()
+            [scene.new.clone(), scene.old.clone(), scene.prime.clone()].into_iter().flatten().chain(scene.passing.iter().map(|p| p.frame.clone())).collect::<Vec<_>>()
         }).collect();
         let this = self.clone();
         glib::spawn_future_local(async move {
@@ -1120,9 +1203,12 @@ impl Wallpapers {
                     if this.offscreen.get() {
                         screen.canvas.imp().scene.replace(Scene { new: Some(frame), ..Scene::default() });
                     } else if before.as_ref().is_some_and(|old| frame.repaint_of(old)) {
-                        screen.canvas.swap(frame, 260, Transition::Fade);
+                        screen.canvas.swap(frame, 260, Transition::Fade, None);
                     } else if let Some(ms) = fade.or(geometry_changed.then_some(420)) {
-                        screen.canvas.swap(frame, ms, Transition::Blend);
+                        match this.from.get().filter(|_| fade.is_some() && !geometry_changed) {
+                            Some(from) => screen.canvas.swap(frame, 520, Transition::Open, Some(from)),
+                            None => screen.canvas.swap(frame, ms, Transition::Blend, None),
+                        }
                     } else {
                         screen.canvas.show(frame);
                     }
@@ -1483,6 +1569,31 @@ mod tests {
     }
 
     #[test]
+    fn a_picture_still_coming_in_goes_on_under_the_next_one() {
+        if motion::reduced() { return; }
+        let texture = gdk::MemoryTexture::new(2, 1, gdk::MemoryFormat::R8g8b8a8, &glib::Bytes::from_owned(vec![255u8; 8]), 8).upcast();
+        let blank = Frame { hide_logo: false, accent: None, texture, luma: Default::default(), tints: Default::default(), path: "0".into(), region: Rect { x: 0.0, y: 0.0, w: 1.0, h: 1.0 }, span_size: None, focus: kit::wallfocus::CENTER, blur: None };
+        let mut scene = Scene { new: Some(blank.clone()), ..Scene::default() };
+        let next = |scene: &mut Scene, n: i64, now: i64| {
+            scene.follow(Frame { path: n.to_string(), ..blank.clone() }, now);
+            (scene.start, scene.span, scene.transition) = (now, 1000, Transition::Open);
+        };
+        let under = |s: &Scene| (s.old.as_ref().map(|f| f.path.clone()), s.passing.iter().map(|p| p.frame.path.clone()).collect::<Vec<_>>().join(""));
+        next(&mut scene, 1, 1000);
+        assert_eq!(under(&scene), (Some("0".into()), "".into()));
+        next(&mut scene, 2, 1400);
+        next(&mut scene, 3, 1800);
+        assert_eq!(under(&scene), (Some("0".into()), "12".into()));
+        assert!((scene.passing[0].progress(1800) - 0.8).abs() < 1e-9, "it keeps its own time");
+        scene.step(2100);
+        assert_eq!(under(&scene), (Some("1".into()), "2".into()), "all there, so nothing under it shows");
+        for n in 4..9 { next(&mut scene, n, 2100 + n); }
+        assert_eq!(under(&scene), (Some("4".into()), "567".into()));
+        scene.step(9000);
+        assert_eq!(under(&scene), (None, "".into()));
+    }
+
+    #[test]
     fn custom_folder_replaces_default_search_locations() {
         let pictures = PathBuf::from("/pictures");
         let defaults = vec![pictures.join("Wallpapers"), pictures.join("wallpapers"), pictures.clone()];
@@ -1537,8 +1648,17 @@ mod tests {
     }
 
     #[test]
+    fn a_wallpaper_goes_to_the_graphics_card_in_its_own_order() {
+        let red: gdk::Texture = gdk::MemoryTexture::new(2, 1, gdk::MemoryFormat::R8g8b8, &glib::Bytes::from_static(&[255, 0, 0, 255, 0, 0]), 6).upcast();
+        let made = quick(red);
+        assert_eq!(made.format(), gdk::MemoryFormat::B8g8r8x8);
+        assert_eq!(bgra(&made).read_pixel_bytes()[..3], [0, 0, 255]);
+        assert_eq!(quick(made.clone()).as_ptr(), made.as_ptr(), "one that is right already stays the same");
+    }
+
+    #[test]
     fn a_live_frame_is_not_reused_for_another_focus() {
-        let texture: gdk::Texture = gdk::MemoryTexture::new(80, 40, gdk::MemoryFormat::R8g8b8a8, &glib::Bytes::from_owned(vec![255u8; 80 * 40 * 4]), 80 * 4).upcast();
+        let texture: gdk::Texture = gdk::MemoryTexture::new(80, 40, gdk::MemoryFormat::B8g8r8a8, &glib::Bytes::from_owned(vec![255u8; 80 * 40 * 4]), 80 * 4).upcast();
         let live = Frame { hide_logo: false, accent: None, texture: texture.clone(), luma: Default::default(), tints: Default::default(), path: "/gone.png".into(), region: Rect { x: 0.0, y: 0.0, w: 1.0, h: 1.0 }, span_size: None, focus: kit::wallfocus::CENTER, blur: None };
         let monitors = [monitor("a", 0.0, 0.0, 80.0, 40.0, 1.0)];
         let request = |focus| vec![Render { hide_logo: false, output: "a".into(), path: "/gone.png".into(), size: (80, 40), view: span_regions(&monitors)[0], focus }];

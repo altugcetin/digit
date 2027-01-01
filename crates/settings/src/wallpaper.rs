@@ -498,8 +498,11 @@ fn source(body: &gtk::Box, t: &toml::Table) {
     card.append(&row);
     let (key, default) = kit::prefs::WALL_SUBFOLDERS;
     crate::desktop::toggle(&card, "account_tree", "Include subfolders", "", key, prefs::get_bool(t, key, default));
-    let (key, default) = kit::prefs::PICKER_SHAPE;
-    choice(&card, "view_carousel", "Picture shape", "In the wallpaper picker", key, &[("slanted", "Slanted"), ("rectangle", "Rectangle")], &prefs::get_str(t, key, default));
+    const STYLES: [(&str, &str); 6] = [("rectangle", "Rectangles"), ("slanted", "Slanted"), ("grid", "Grid"), ("fan", "Fan"), ("filmstrip", "Filmstrip"), ("deck", "Deck")];
+    let current = kit::prefs::picker_style(t);
+    let items = STYLES.iter().map(|(v, name)| (*name, kit::pictures::picker(v).upcast())).collect();
+    tiles(&card, "view_carousel", "Picker style", "How the wallpaper picker shows your pictures", items, STYLES.iter().position(|o| o.0 == current).unwrap_or(0),
+        |i| save(kit::prefs::PICKER_STYLE, toml::Value::String(STYLES[i].0.into())));
     crate::desktop::toggle(&card, "wallpaper", "Show Digit wallpaper in picker", "", "show_digit_wallpaper",
         prefs::get_bool(t, "show_digit_wallpaper", true));
     let every = prefs::get_f64(t, "wallpaper_every", 0.0);

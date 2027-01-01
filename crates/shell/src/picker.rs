@@ -13,6 +13,9 @@ use std::collections::{HashMap, HashSet};
 use std::rc::{Rc, Weak};
 use std::time::Duration;
 
+mod styles;
+use styles::{DECK_CARD, FAN_CARD, Fan, SHADE, Style};
+
 const BIG_H: f64 = 440.0;
 const SMALL_W: f64 = 176.0;
 const SMALL_H: f64 = 384.0;
@@ -42,8 +45,8 @@ const BORN: i64 = 240_000;
 struct Previews(Vec<(String, &'static str)>);
 
 impl Previews {
-    /// `grid`: the pictures in view there, if that's what shows.
-    fn new(items: &[String], pointed: usize, grid: Option<std::ops::Range<usize>>) -> Self {
+    /// `grid`: the pictures in view there, or in the filmstrip, if that's what shows.
+    fn new(items: &[String], pointed: usize, grid: Option<std::ops::Range<usize>>, style: Style) -> Self {
         let mut wanted = Vec::new();
         if let Some(seen) = grid {
             wanted.extend(seen.filter_map(|i| Some((items.get(i)?.clone(), "grid"))));
@@ -53,10 +56,13 @@ impl Previews {
             let mut indices: Vec<_> = (first..end).collect();
             indices.sort_by_key(|i| i.abs_diff(pointed));
             for i in indices {
-                if i.abs_diff(pointed) <= BIG_NEIGHBORS {
-                    wanted.push((items[i].clone(), "big"));
-                }
-                wanted.push((items[i].clone(), "side"));
+                let big = match style {
+                    Style::Fan => false,
+                    Style::Deck => i + 1 >= pointed && i <= pointed + 4,
+                    _ => i.abs_diff(pointed) <= BIG_NEIGHBORS,
+                };
+                if big { wanted.push((items[i].clone(), "big")); }
+                if style != Style::Deck { wanted.push((items[i].clone(), "side")); }
             }
         }
         Self(wanted)
@@ -126,44 +132,72 @@ impl Grid {
     }
 }
 
-/// The shape of the pictures in the row: Settings > Desktop > Picture shape, and Roundness.
+/// The picker's style, and how its pictures are cut for it and for Roundness.
 #[derive(Clone, Copy, Debug, PartialEq)]
 struct Cut {
-    slanted: bool,
+    style: Style,
     round: f64,
 }
 
 impl Cut {
     fn read(table: &toml::Table) -> Self {
-        let (key, default) = kit::prefs::PICKER_SHAPE;
         Self {
-            slanted: kit::prefs::text(table, key, default) != "rectangle",
+            style: Style::read(table),
             round: kit::style::roundness(kit::prefs::number(table, "ui_round", 1.0)),
         }
     }
 
-    /// How far sideways a side leans for each pixel of height.
-    fn lean(self) -> f64 {
-        if self.slanted { 21.0_f64.to_radians().tan() } else { 0.0 }
+    fn slanted(self) -> bool {
+        self.style == Style::Slanted
     }
 
-    /// The chosen picture's width: either shape is as wide from end to end.
+    /// How far sideways a side leans for each pixel of height.
+    fn lean(self) -> f64 {
+        if self.slanted() { 21.0_f64.to_radians().tan() } else { 0.0 }
+    }
+
+    /// The chosen picture's width in the row: either shape is as wide from end to end.
     fn big(self) -> f64 {
-        if self.slanted { 600.0 } else { 768.0 }
+        if self.slanted() { 600.0 } else { 768.0 }
+    }
+
+    /// The sizes the chosen picture and the others are cut in.
+    fn size(self, kind: &str) -> (f64, f64) {
+        match (self.style, kind) {
+            (Style::Fan, _) => FAN_CARD,
+            (Style::Deck, _) => DECK_CARD,
+            (_, "big") => (self.big(), BIG_H),
+            _ => (SMALL_W, SMALL_H),
+        }
     }
 
     fn radius(self) -> f64 {
-        self.round * if self.slanted { 14.0 } else { 28.0 }
+        self.round * match self.style {
+            Style::Slanted => 14.0,
+            Style::Fan => 24.0,
+            _ => 28.0,
+        }
+    }
+
+    /// How much wider than the picture its texture is on every side, for the shadow in it: drawing
+    /// one on its own for every card costs as much as the cards.
+    fn rim(self) -> f64 {
+        if matches!(self.style, Style::Fan | Style::Deck) { SHADE } else { 0.0 }
     }
 
     /// How near the corner its curve is pulled: all the way, or as far as makes a circle's.
     fn pull(self) -> f64 {
-        if self.slanted { 1.0 } else { 0.5523 }
+        if self.slanted() { 1.0 } else { 0.5523 }
     }
 
     /// For the stash: empty is how its pictures were always cut.
     fn tag(self) -> String {
-        let shape = if self.slanted { "" } else { "-straight" };
+        let shape = match self.style {
+            Style::Slanted => "",
+            Style::Fan => "-fan-shaded",
+            Style::Deck => "-deck-shaded",
+            _ => "-straight",
+        };
         if self.round == 1.0 { shape.into() } else { format!("{shape}-r{:.2}", self.round) }
     }
 }
@@ -173,7 +207,6 @@ const HUES: [(&str, &str); 8] = [("Red", "#ff3b30"), ("Orange", "#ff9500"), ("Ye
 #[derive(Clone, Copy, PartialEq)]
 enum Hit {
     Card(usize),
-    Grid,
     Shuffle,
     Hue(usize),
     Search,
@@ -210,7 +243,6 @@ struct State {
     colors: Rc<HashMap<String, u8>>,
     hue: Option<usize>,
     query: String,
-    grid: bool,
     cut: Cut,
     fade: Tween,
     focus: Tween,
@@ -224,6 +256,8 @@ struct State {
     turned: f64,
     preview_wait: u64,
     hits: Vec<(Hit, graphene::Rect)>,
+    /// The fan's cards as they were drawn: which, its turn in degrees and how far it is out.
+    fan: Vec<(usize, f64, f64)>,
     feel: Rc<Feel<Hit>>,
     hover: Option<Hit>,
     region: bool,
@@ -447,7 +481,7 @@ fn height_at(t: f64) -> f64 {
 /// the chosen one; rectangles are side by side, [`GAP`] apart, while the row moves too.
 fn offset(d: f64, cut: Cut) -> f64 {
     let a = d.abs();
-    if !cut.slanted {
+    if !cut.slanted() {
         let t = a.min(1.0);
         let pushed = (cut.big() - SMALL_W) / 2.0 * t * t * (3.0 - 2.0 * t);
         // The small ones' widths on the way, which shrink by 6% a place down to 62%.
@@ -495,11 +529,7 @@ fn shape(cr: &cairo::Context, bw: f64, bh: f64, slant: f64, r: f64, pull: f64) {
 
 fn card_box(kind: &str, sf: f64, cut: Cut) -> (i32, i32, f64) {
     let k = cut.lean();
-    let (w, h) = match kind {
-        "big" => (cut.big(), BIG_H),
-        "side" => (SMALL_W, SMALL_H),
-        _ => (GRID_W, GRID_H),
-    };
+    let (w, h) = if kind == "grid" { (GRID_W, GRID_H) } else { cut.size(kind) };
     let reach = if kind == "grid" { w } else { w + h * k };
     ((reach * sf).round() as i32, (h * sf).round() as i32, h * k * sf)
 }
@@ -516,9 +546,12 @@ fn build(master: &gdk::gdk_pixbuf::Pixbuf, kind: &str, sf: f64, cut: Cut) -> Opt
         return Some(crate::stash::texture(&pb));
     }
     let img = surface_of(&pb)?;
-    let out = cairo::ImageSurface::create(cairo::Format::ARgb32, bw, bh).ok()?;
+    let rim = (cut.rim() * sf).round();
+    let out = cairo::ImageSurface::create(cairo::Format::ARgb32, bw + 2 * rim as i32, bh + 2 * rim as i32).ok()?;
     {
         let cr = cairo::Context::new(&out).ok()?;
+        cr.translate(rim, rim);
+        styles::shade(&cr, (bw as f64, bh as f64), rim, cut.radius() * sf);
         shape(&cr, bw as f64, bh as f64, slant, cut.radius() * sf, cut.pull());
         cr.clip();
         cr.set_source_surface(&img, 0.0, 0.0).ok()?;
@@ -529,7 +562,7 @@ fn build(master: &gdk::gdk_pixbuf::Pixbuf, kind: &str, sf: f64, cut: Cut) -> Opt
 }
 
 fn cards(path: &str, want: &[&'static str], sf: f64, cut: Cut, accent: Option<Rgb>) -> Vec<(&'static str, gdk::Texture)> {
-    if let Some(color) = accent && let Some(pb) = wallpaper::still(color, ((cut.big() * sf) as i32, (BIG_H * sf) as i32)) {
+    if let Some(color) = accent && let Some(pb) = wallpaper::still(color, ((768.0 * sf) as i32, (BIG_H * sf) as i32)) {
         return want.iter().filter_map(|&kind| Some((kind, build(&pb, kind, sf, cut)?))).collect();
     }
     let mut out = Vec::new();
@@ -651,7 +684,6 @@ impl Picker {
             colors: Rc::default(),
             hue: None,
             query: String::new(),
-            grid: kit::prefs::flag(&crate::config::table(), "picker_grid", false),
             cut: Cut::read(&crate::config::table()),
             fade: Tween::still(0.0),
             focus: Tween::still(0.0),
@@ -662,6 +694,7 @@ impl Picker {
             turned: 0.0,
             preview_wait: 0,
             hits: Vec::new(),
+            fan: Vec::new(),
             feel: Rc::default(),
             hover: None,
             region: false,
@@ -684,7 +717,7 @@ impl Picker {
             let Some(s) = weak.upgrade() else { return glib::Propagation::Proceed };
             let me = Picker(s);
             let shift = mods.contains(gdk::ModifierType::SHIFT_MASK);
-            let grid = me.0.borrow().grid;
+            let grid = me.0.borrow().grid();
             let cols = me.columns() as i32;
             match key {
                 gdk::Key::Escape => {
@@ -767,7 +800,7 @@ impl Picker {
             let me = Picker(s);
             match me.hit(x, y) {
                 // In the grid a click is the choice, and the grid stays for another.
-                Some(Hit::Card(i)) if me.0.borrow().grid && me.0.borrow().mode.is_none() => me.choose(i),
+                Some(Hit::Card(i)) if me.0.borrow().grid() && me.0.borrow().mode.is_none() => me.choose(i),
                 Some(Hit::Card(i)) => {
                     let pointed = me.0.borrow().pointed;
                     if n >= 2 || pointed == i {
@@ -776,18 +809,6 @@ impl Picker {
                     } else {
                         me.point(i, true);
                     }
-                }
-                Some(Hit::Grid) => {
-                    {
-                        let mut s = me.0.borrow_mut();
-                        s.grid = !s.grid;
-                        let now = glib::monotonic_time();
-                        s.rise.set(0.0);
-                        s.rise.go(1.0, now, 380, motion::EMPHASIZED_DECEL);
-                        s.turned = 0.0;
-                        let _ = kit::prefs::set("picker_grid", toml::Value::Boolean(s.grid));
-                    }
-                    me.refocus();
                 }
                 Some(Hit::Shuffle) => {
                     let n = me.0.borrow().items.len();
@@ -824,7 +845,7 @@ impl Picker {
                 let d = if dx.abs() > dy.abs() { dx } else { dy };
                 // A wheel tells clicks, a touchpad pixels.
                 let clicks = wheel.unit() == gdk::ScrollUnit::Wheel;
-                if me.0.borrow().grid {
+                if me.0.borrow().grid() {
                     me.scroll_by(if clicks { d * 120.0 } else { d });
                 } else {
                     let steps = {
@@ -932,8 +953,7 @@ impl Picker {
             s.ghosts = None;
             if !s.open { return; }
         }
-        self.request_thumbs();
-        self.kick();
+        self.refocus();
     }
 
     /// The screens or the wallpaper choices changed: keep choosing for a screen that is there.
@@ -1152,15 +1172,15 @@ impl Picker {
         let delay = if now_preview { 0 } else { 150 };
         glib::timeout_add_local_once(Duration::from_millis(delay), move || {
             let Some(state) = weak.upgrade() else { return };
-            let (app, path, output) = {
+            let (app, path, output, from) = {
                 let s = state.borrow();
                 if s.preview_wait != generation || !s.open {
                     return;
                 }
-                (s.app.clone(), s.items.get(s.pointed).cloned(), s.output.clone())
+                (s.app.clone(), s.items.get(s.pointed).cloned(), s.output.clone(), s.opens_from())
             };
             if let Some(path) = path {
-                app.wallpapers.preview(path, &output);
+                app.wallpapers.preview(path, &output, from);
             }
         });
     }
@@ -1179,18 +1199,20 @@ impl Picker {
     fn request_thumbs(&self) {
         let canvas = self.0.borrow().canvas.clone();
         let sf = canvas.scale_factor().max(1) as f64;
-        let grid = self.0.borrow().grid;
+        let grid = self.0.borrow().grid();
         let mut s = self.0.borrow_mut();
         let cut = s.cut;
-        if grid {
+        let strip = cut.style == Style::Filmstrip;
+        if grid || strip {
             s.ring = None;
             s.ghosts = None;
         } else {
-            if s.ring.is_none() { s.ring = outline(cut.big(), BIG_H, sf, cut, false); }
-            if s.ghosts.is_none() { s.ghosts = outline(SMALL_W, SMALL_H, sf, cut, true).zip(outline(cut.big(), BIG_H, sf, cut, true)); }
+            let (small, big) = (cut.size("side"), cut.size("big"));
+            if s.ring.is_none() { s.ring = outline(big.0, big.1, sf, cut, false); }
+            if s.ghosts.is_none() { s.ghosts = outline(small.0, small.1, sf, cut, true).zip(outline(big.0, big.1, sf, cut, true)); }
         }
-        let seen = grid.then(|| s.layout().seen(s.items.len(), s.scroll.target(), 1));
-        let wanted = Previews::new(&s.items, s.pointed, seen);
+        let seen = if strip { Some(s.strip().near(s.items.len(), s.pointed)) } else { grid.then(|| s.layout().seen(s.items.len(), s.scroll.target(), 1)) };
+        let wanted = Previews::new(&s.items, s.pointed, seen, cut.style);
         s.big.retain(|path, _| wanted.keeps(path, "big"));
         s.side.retain(|path, _| wanted.keeps(path, "side"));
         s.thumbs.retain(|path, _| wanted.keeps(path, "grid"));
@@ -1289,7 +1311,7 @@ impl Picker {
     fn hit(&self, x: f64, y: f64) -> Option<Hit> {
         let s = self.0.borrow();
         let p = graphene::Point::new(x as f32, y as f32);
-        s.hits.iter().rev().find(|(_, r)| r.contains_point(&p)).map(|(h, _)| *h)
+        s.hits.iter().rev().find(|(_, r)| r.contains_point(&p)).map(|(h, _)| *h).or_else(|| s.fanned(x, y).map(Hit::Card))
     }
 
     fn hover(&self, hit: Option<Hit>) {
@@ -1375,6 +1397,15 @@ impl State {
         }
     }
 
+    fn grid(&self) -> bool {
+        self.cut.style == Style::Grid
+    }
+
+    /// Why no picture shows.
+    fn nothing(&self) -> &'static str {
+        if self.all.is_empty() { "No pictures in the wallpaper folder" } else { "Nothing matches" }
+    }
+
     fn step(&mut self, now: i64) -> bool {
         self.born.retain(|_, t| !motion::reduced() && now - *t < BORN);
         let moving = [&self.fade, &self.focus, &self.rise, &self.scroll, &self.ring_at.0, &self.ring_at.1, &self.search].iter().any(|t| !t.settled(now)) || !self.born.is_empty() || self.feel.busy(now);
@@ -1421,6 +1452,7 @@ impl State {
             return;
         }
         self.hits.clear();
+        self.fan.clear();
         let pal = self.app.palette_at(now);
         let app = self.app.clone();
         let cfg = &app.cfg;
@@ -1429,7 +1461,8 @@ impl State {
         let rise = self.rise.value(now).clamp(0.0, 1.2);
         s.push_opacity(fade);
         let ink = pal.ink_main;
-        let grid = self.grid.then(|| self.layout());
+        let style = self.cut.style;
+        let grid = self.grid().then(|| self.layout());
         let top = ((sh - BAND) / 2.0).round();
         let cy = top + (10.0 + BAR_H + 28.0 + BIG_H / 2.0).round();
         if let Some(grid) = &grid {
@@ -1443,25 +1476,37 @@ impl State {
             self.draw_grid(s, now, grid, y - grid.panel.1, &pal);
             s.pop();
             self.draw_bar(s, now, sw / 2.0, y + INSET - 8.0, &pal, false);
+        } else if style == Style::Filmstrip {
+            self.draw_strip(s, now, rise, &pal);
+            s.pop();
+            return;
         } else {
+            let top = if style == Style::Fan { Fan::new(sw, sh).top() - 52.0 - BAR_H - 20.0 } else { top };
             self.draw_bar(s, now, sw / 2.0, top + (10.0 + (1.0 - rise) * -14.0).round(), &pal, true);
         }
+        // Where the name goes, or the word that there is nothing.
+        let under = if style == Style::Fan { Fan::new(sw, sh).top() - 52.0 } else { cy + BIG_H / 2.0 + 18.0 };
         if self.items.is_empty() {
-            let msg = if self.all.is_empty() { "No pictures in the wallpaper folder" } else { "Nothing matches" };
+            let msg = self.nothing();
+            let cy = if style == Style::Fan { under + 18.0 } else { cy };
             let w = draw::width(&canvas, cfg, msg, 15.0, Face::Text(520)) + 36.0;
             if grid.is_none() {
                 draw::fill(s, &rounded((sw - w) / 2.0, cy - 20.0, w, 40.0, 14.0 * app.round()), pal.body.alpha(0.92));
             }
             draw::text(s, &canvas, cfg, msg, 15.0, Face::Text(520), pal.ink_meta, 0.0, if grid.is_some() { sh / 2.0 } else { cy }, sw, pango::Alignment::Center);
         } else if grid.is_none() {
-            self.draw_carousel(s, now, cy, rise);
+            match style {
+                Style::Fan => self.draw_fan(s, now, rise.min(1.0)),
+                Style::Deck => self.draw_deck(s, now, cy, rise.min(1.0)),
+                _ => self.draw_carousel(s, now, cy, rise),
+            }
             if let Some(path) = self.items.get(self.pointed) {
                 // On a piece of its own: what is under it may be anything.
                 let name = name_of(path);
                 let count = format!("{} / {}", self.pointed + 1, self.items.len());
                 let (nw, kw) = (draw::width(&canvas, cfg, &name, 14.0, Face::Text(560)).min(420.0).ceil(), draw::width(&canvas, cfg, &count, 12.5, Face::Number(450)).ceil());
                 let w = nw + kw + 14.0 + 32.0;
-                let (x, y) = (((sw - w) / 2.0).round(), cy + BIG_H / 2.0 + 18.0);
+                let (x, y) = (((sw - w) / 2.0).round(), under.round());
                 draw::fill(s, &rounded(x, y, w, 36.0, 14.0 * app.round()), pal.body.alpha(0.92));
                 draw::text(s, &canvas, cfg, &name, 14.0, Face::Text(560), ink, x + 16.0, y + 18.0, nw + 2.0, pango::Alignment::Left);
                 draw::text(s, &canvas, cfg, &count, 12.5, Face::Number(450), pal.ink_meta, x + 16.0 + nw + 14.0, y + 18.0, kw + 2.0, pango::Alignment::Left);
@@ -1470,9 +1515,9 @@ impl State {
         s.pop();
     }
 
-    /// The bar around `cx` at `y`: how the pictures show, their colors and, once something is
-    /// typed, the search. `own`: on a piece of its own, over anything.
-    fn draw_bar(&mut self, s: &gtk::Snapshot, now: i64, cx: f64, y: f64, pal: &kit::palette::Palette, own: bool) {
+    /// The bar around `cx` at `y`: one at random, their colors and, once something is
+    /// typed, the search. `own`: on a piece of its own, over anything. Returns how wide it is.
+    fn draw_bar(&mut self, s: &gtk::Snapshot, now: i64, cx: f64, y: f64, pal: &kit::palette::Palette, own: bool) -> f64 {
         const SEARCH: f64 = 176.0;
         const APART: f64 = 14.0;
         let app = self.app.clone();
@@ -1481,7 +1526,7 @@ impl State {
         let ink = pal.ink_main;
         let step = CHIP + 6.0;
         let out = self.search.value(now).clamp(0.0, 1.0);
-        let w = 10.0 + 2.0 * step + APART - 6.0 + HUES.len() as f64 * step + 4.0 + (SEARCH + 6.0) * out;
+        let w = 10.0 + step + APART - 6.0 + HUES.len() as f64 * step + 4.0 + (SEARCH + 6.0) * out;
         let bx = (cx - w / 2.0).round();
         if own {
             let bar = rounded(bx, y, w, BAR_H, 16.0 * app.round());
@@ -1502,12 +1547,10 @@ impl State {
             });
             *r.bounds()
         };
-        for (hit, icon) in [(Hit::Grid, if self.grid { "view_carousel" } else { "grid_view" }), (Hit::Shuffle, "shuffle")] {
-            let cx = x + CHIP / 2.0;
-            let r = chip(s, hit, x, CHIP, false, 0.0, &|ink| feel::scaled(s, buttons.icon(hit, icon, now), cx, mid, || draw::icon(s, &canvas, cfg, icon, 18.0, false, ink, cx, mid)));
-            self.hits.push((hit, r));
-            x += step;
-        }
+        let (hit, middle) = (Hit::Shuffle, x + CHIP / 2.0);
+        let r = chip(s, hit, x, CHIP, false, 0.0, &|ink| feel::scaled(s, buttons.icon(hit, "shuffle", now), middle, mid, || draw::icon(s, &canvas, cfg, "shuffle", 18.0, false, ink, middle, mid)));
+        self.hits.push((hit, r));
+        x += step;
         x += APART - 6.0;
         // Round, and smaller than the buttons: they only narrow down what's there.
         for (i, (_, hex)) in HUES.iter().enumerate() {
@@ -1528,7 +1571,7 @@ impl State {
             x += step;
         }
         if out <= 0.01 {
-            return;
+            return w;
         }
         x += 4.0;
         let query = self.query.clone();
@@ -1541,6 +1584,7 @@ impl State {
         });
         s.pop();
         self.hits.push((Hit::Search, r));
+        w
     }
 
     fn draw_carousel(&mut self, s: &gtk::Snapshot, now: i64, cy: f64, rise: f64) {
@@ -1558,7 +1602,7 @@ impl State {
             let (w, h) = (width_at(t, cut), height_at(t));
             // Rectangles all arrive in the end, or the gaps between them wouldn't be even.
             let late = t * 0.04;
-            let enter = (if cut.slanted { rise - late } else { rise * (1.0 + late) - late }).clamp(0.0, 1.0);
+            let enter = (if cut.slanted() { rise - late } else { rise * (1.0 + late) - late }).clamp(0.0, 1.0);
             let x = cx + offset(d, cut) * (0.86 + 0.14 * enter);
             let reach = w + h * k;
             if x + reach < 0.0 || x - reach > sw {
@@ -1725,16 +1769,20 @@ mod tests {
     #[test]
     fn previews_follow_focus_and_reject_late_large_images() {
         let items: Vec<_> = (0..80).map(|i| i.to_string()).collect();
-        let first = Previews::new(&items, 40, None);
+        let first = Previews::new(&items, 40, None, Style::Slanted);
         assert_eq!(first.0.iter().filter(|(_, k)| *k == "big").count(), 5);
         assert_eq!(first.0.iter().filter(|(_, k)| *k == "side").count(), 15);
         assert_eq!(first.0[0], ("40".into(), "big"));
-        let moved = Previews::new(&items, 43, None);
+        let moved = Previews::new(&items, 43, None, Style::Slanted);
         assert!(!moved.keeps("40", "big") && moved.keeps("40", "side"));
-        let grid = Previews::new(&items, 43, Some(42..77));
+        let grid = Previews::new(&items, 43, Some(42..77), Style::Slanted);
         assert_eq!(grid.0.len(), 35);
         assert!(grid.keeps("43", "grid") && !grid.keeps("43", "side"));
-        assert!(Previews::new(&[], 0, None).0.is_empty());
+        assert!(Previews::new(&[], 0, None, Style::Slanted).0.is_empty());
+        // The deck has the one thrown off and those behind, the fan only small ones.
+        let deck = Previews::new(&items, 40, None, Style::Deck);
+        assert!(deck.0.iter().all(|(_, k)| *k == "big") && deck.keeps("39", "big") && deck.keeps("44", "big") && deck.0.len() == 6);
+        assert!(Previews::new(&items, 40, None, Style::Fan).0.iter().all(|(_, k)| *k == "side"));
     }
 
     #[test]
@@ -1760,15 +1808,16 @@ mod tests {
     }
 
     #[test]
-    fn the_row_is_slanted_unless_rectangles_are_chosen_and_follows_roundness() {
+    fn the_row_has_rectangles_unless_slanted_is_chosen_and_follows_roundness() {
         let read = |text: &str| Cut::read(&text.parse().unwrap());
-        let (slanted, straight) = (read(""), read("picker_shape = 'rectangle'"));
-        assert!(slanted.slanted && read("picker_shape = 'slanted'") == slanted && !straight.slanted);
+        let (slanted, straight) = (read("picker_style = 'slanted'"), read(""));
+        assert!(slanted.slanted() && read("picker_style = 'slanted'\npicker_grid = true") == slanted && straight.style == Style::Rectangle);
+        assert_eq!(read("picker_grid = true").style, Style::Grid, "the switch it used to be");
         let (a, b) = (card_box("big", 1.0, slanted), card_box("big", 1.0, straight));
         assert!((a.0 - b.0).abs() <= 2 && a.1 == b.1 && b.2 == 0.0, "{a:?} {b:?}");
-        let square = read("picker_shape = 'rectangle'\nui_round = 0.15");
+        let square = read("picker_style = 'rectangle'\nui_round = 0.15");
         assert!(square.radius() < straight.radius() && slanted.radius() < straight.radius());
-        let tags: std::collections::HashSet<_> = [slanted, straight, square, read("ui_round = 0.15")].map(|c| card_tag("big", 1.0, c)).into();
+        let tags: std::collections::HashSet<_> = [slanted, straight, square, read("picker_style = 'slanted'\nui_round = 0.15")].map(|c| card_tag("big", 1.0, c)).into();
         assert_eq!(tags.len(), 4, "none is taken for another from the stash");
         for cut in [slanted, straight] {
             assert_eq!(offset(0.0, cut), 0.0);

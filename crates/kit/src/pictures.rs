@@ -547,6 +547,96 @@ pub fn wallpapers(layout: &'static str) -> gtk::DrawingArea {
     })
 }
 
+/// The wallpaper picker as it looks in each style: a row of "slanted" pictures or "rectangle"s,
+/// a "grid", a "fan" or a "filmstrip" at the bottom of the screen, or a "deck".
+pub fn picker(style: &'static str) -> gtk::DrawingArea {
+    surface_tile(move |_, cr| {
+        // Pictures of their own, the chosen one the same everywhere.
+        const SKIES: [[f64; 6]; 4] = [[0.34, 0.43, 0.62, 0.86, 0.55, 0.42], [0.20, 0.55, 0.45, 0.85, 0.80, 0.45], [0.42, 0.28, 0.60, 0.90, 0.48, 0.62], [0.16, 0.36, 0.62, 0.45, 0.78, 0.86]];
+        let sky = |i: usize, y: f64, h: f64| {
+            let [r, g, b, to_r, to_g, to_b] = SKIES[i % SKIES.len()];
+            let sky = gtk::cairo::LinearGradient::new(0.0, y, 0.0, y + h);
+            sky.add_color_stop_rgb(0.0, r, g, b);
+            sky.add_color_stop_rgb(1.0, to_r, to_g, to_b);
+            let _ = cr.set_source(&sky);
+        };
+        let card = |i: usize, x: f64, y: f64, w: f64, h: f64, r: f64| {
+            sky(i, y, h);
+            rounded(cr, x, y, w, h, r);
+            let _ = cr.fill();
+        };
+        let (cx, cy) = (TW / 2.0, TH / 2.0);
+        let ring = |x: f64, y: f64, w: f64, h: f64, r: f64| {
+            cr.set_source_rgb(1.0, 1.0, 1.0);
+            cr.set_line_width(1.2);
+            rounded(cr, x, y, w, h, r);
+            let _ = cr.stroke();
+        };
+        match style {
+            "fan" | "filmstrip" => {
+                sky(0, 0.0, TH);
+                let _ = cr.paint();
+                if style == "filmstrip" {
+                    cr.set_source_rgb(0.02, 0.02, 0.02);
+                    rounded(cr, 14.0, TH - 27.0, TW - 28.0, 21.0, 5.0);
+                    let _ = cr.fill();
+                    for (i, pic) in [3, 2, 0, 1, 2].into_iter().enumerate() {
+                        card(pic, 18.0 + i as f64 * 20.4, TH - 23.0, 18.4, 13.0, 2.0);
+                    }
+                    ring(18.0 + 2.0 * 20.4, TH - 23.0, 18.4, 13.0, 2.0);
+                    return;
+                }
+                for (d, pic) in [(-3, 1), (3, 2), (-2, 2), (2, 3), (-1, 3), (1, 1), (0, 0)] {
+                    let _ = cr.save();
+                    cr.translate(cx, 190.0);
+                    cr.rotate((d as f64 * 7.0).to_radians());
+                    let top = if d == 0 { -150.0 } else { -140.0 };
+                    cr.set_source_rgba(0.0, 0.0, 0.0, 0.25);
+                    rounded(cr, -12.5, top - 1.0, 25.0, 36.0, 4.0);
+                    let _ = cr.fill();
+                    card(pic, -11.5, top, 23.0, 34.0, 3.0);
+                    if d == 0 { ring(-11.5, top, 23.0, 34.0, 3.0); }
+                    let _ = cr.restore();
+                }
+            }
+            "grid" => {
+                cr.set_source_rgb(0.02, 0.02, 0.02);
+                rounded(cr, cx - 45.0, cy - 29.0, 90.0, 58.0, 6.0);
+                let _ = cr.fill();
+                for (i, pic) in [1, 0, 2, 3, 2, 1, 2, 3, 1].into_iter().enumerate() {
+                    let (x, y) = (cx - 40.0 + (i % 3) as f64 * 27.5, cy - 24.0 + (i / 3) as f64 * 16.5);
+                    card(pic, x, y, 25.0, 15.0, 2.5);
+                    if pic == 0 { ring(x, y, 25.0, 15.0, 2.5); }
+                }
+            }
+            "deck" => {
+                for (i, pic) in [(3, 2), (2, 1), (1, 3), (0, 0)] {
+                    let (w, h) = (64.0 - i as f64 * 7.0, 36.0);
+                    let y = cy - 13.0 - i as f64 * 5.0;
+                    cr.set_source_rgba(0.0, 0.0, 0.0, 0.3);
+                    rounded(cr, cx - w / 2.0 - 1.0, y - 1.0, w + 2.0, h + 2.0, 5.0);
+                    let _ = cr.fill();
+                    card(pic, cx - w / 2.0, y, w, h, 4.0);
+                }
+            }
+            _ => {
+                let lean = if style == "slanted" { 0.38 } else { 0.0 };
+                let reach = if lean > 0.0 { 40.0 } else { 54.0 };
+                for (d, pic) in [(-2, 1), (-1, 3), (1, 2), (2, 3), (0, 0)] {
+                    let d = d as f64;
+                    let (w, h) = if d == 0.0 { (reach, 38.0) } else { (14.0, 34.0 - 3.0 * d.abs()) };
+                    let x = if d == 0.0 { cx } else { cx + d.signum() * (reach / 2.0 + 10.0 + (d.abs() - 1.0) * 17.0) };
+                    let _ = cr.save();
+                    cr.translate(x, cy);
+                    cr.transform(gtk::cairo::Matrix::new(1.0, 0.0, -lean, 1.0, 0.0, 0.0));
+                    card(pic, -w / 2.0, -h / 2.0, w, h, if lean > 0.0 { 1.5 } else { 3.5 });
+                    let _ = cr.restore();
+                }
+            }
+        }
+    })
+}
+
 /// An arrow from (x0, y0) to (x1, y1), with a head at the end.
 fn arrow(cr: &Cr, x0: f64, y0: f64, x1: f64, y1: f64) {
     cr.set_source_rgba(1.0, 1.0, 1.0, 0.9);
