@@ -16,9 +16,13 @@ fn nvidia_vendor() -> Option<String> {
 
 pub fn prepare() {
     let inherited = INHERITED.map(|key| (key, std::env::var(key).ok()));
-    kit::effects::select("DIGIT_RENDERER");
+    let renderer = kit::effects::select("DIGIT_RENDERER");
     // SAFETY: called from main before GTK starts or any thread exists, so nothing reads the environment meanwhile.
     unsafe {
+        // GTK would start Vulkan too only to ask which buffers it takes, for over 100 ms and 35 MB.
+        if matches!(renderer.as_str(), "gl" | "ngl") {
+            std::env::set_var("GDK_DISABLE", kit::effects::without(std::env::var("GDK_DISABLE").ok().as_deref(), "vulkan"));
+        }
         for (key, value) in &inherited {
             std::env::set_var(format!("DIGIT_CHILD_{key}"), value.as_deref().unwrap_or("\u{1}"));
         }

@@ -114,18 +114,18 @@ pub fn select(env: &str) -> String {
     unsafe {
         std::env::set_var("GSK_RENDERER", &r);
         if gles_off {
-            std::env::set_var("GDK_DISABLE", without_gles(std::env::var("GDK_DISABLE").ok().as_deref()));
+            std::env::set_var("GDK_DISABLE", without(std::env::var("GDK_DISABLE").ok().as_deref(), "gles-api"));
         }
     }
     r
 }
 
-/// `GDK_DISABLE`'s value with GLES added to what it turns off.
-fn without_gles(current: Option<&str>) -> String {
+/// `GDK_DISABLE`'s value with `what` added to what it turns off.
+pub fn without(current: Option<&str>, what: &str) -> String {
     match current.map(str::trim).filter(|c| !c.is_empty()) {
-        Some(c) if c.split(',').any(|f| f.trim() == "gles-api") => c.to_string(),
-        Some(c) => format!("{c},gles-api"),
-        None => "gles-api".into(),
+        Some(c) if c.split(',').any(|f| f.trim() == what) => c.to_string(),
+        Some(c) => format!("{c},{what}"),
+        None => what.into(),
     }
 }
 
@@ -171,10 +171,10 @@ mod tests {
 
     #[test]
     fn gles_is_added_to_what_gdk_turns_off() {
-        assert_eq!(without_gles(None), "gles-api");
-        assert_eq!(without_gles(Some("")), "gles-api");
-        assert_eq!(without_gles(Some("vulkan")), "vulkan,gles-api");
-        assert_eq!(without_gles(Some("gles-api,vulkan")), "gles-api,vulkan");
+        assert_eq!(without(None, "gles-api"), "gles-api");
+        assert_eq!(without(Some(""), "gles-api"), "gles-api");
+        assert_eq!(without(Some("vulkan"), "gles-api"), "vulkan,gles-api");
+        assert_eq!(without(Some("gles-api,vulkan"), "gles-api"), "gles-api,vulkan");
     }
 
     #[test]
