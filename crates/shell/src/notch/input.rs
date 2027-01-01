@@ -107,7 +107,7 @@ impl Notch {
             v.turn(tab, App::now());
             v.scrolls = Default::default();
             // The other tab's buttons start as they are.
-            v.feel.retain(|h| matches!(h, Hot::Tab(_) | Hot::Gear | Hot::Edit | Hot::Volume));
+            v.feel.retain(|h| matches!(h, Hot::Tab(_) | Hot::Gear | Hot::Power | Hot::Edit | Hot::Volume));
             v.hot = None;
             v.app.clone()
         };
@@ -556,6 +556,11 @@ impl Notch {
             Some(Hot::Gear) => {
                 self.set_open(false);
                 crate::config::settings("notch", &app.cfg);
+                return;
+            }
+            Some(Hot::Power) => {
+                self.set_open(false);
+                crate::session::toggle(&app);
                 return;
             }
             Some(Hot::Edit) => {

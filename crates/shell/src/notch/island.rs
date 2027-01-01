@@ -163,7 +163,7 @@ impl View {
     }
 
     pub(super) fn vol_right(&self, now: i64) -> f64 {
-        self.wings(&Head::Open, now).3 - 68.0
+        self.wings(&Head::Open, now).3 - 98.0
     }
 
     pub(super) fn volume_zone(&self, now: i64) -> Option<Rect> {
@@ -315,16 +315,17 @@ impl View {
                     }
                     self.icon(s, "settings", 18.0, true, pal.ink_meta.mix(pal.ink_main, 1.0 - glow), g.x + g.w / 2.0, mid);
                 });
-                let p = self.pencil_rect(now);
-                let lit = self.feel.glow(Hot::Edit, now);
-                feel::scaled(s, self.feel.scale(Hot::Edit, feel::SMALL, now), p.x + p.w / 2.0, mid, || {
-                    if lit > 0.01 {
-                        s.push_rounded_clip(&gsk::RoundedRect::from_rect(p.graphene(), 13.0));
-                        s.append_color(&pal.ink_main.alpha(0.1 * lit).rgba(), &p.graphene());
-                        s.pop();
-                    }
-                    self.icon(s, "edit", 18.0, true, pal.ink_main.mix(pal.ink_meta, lit), p.x + p.w / 2.0, mid);
-                });
+                for (key, icon, px, face, p) in [(Hot::Edit, "edit", 18.0, Face::Icon(true), self.pencil_rect(now)), (Hot::Power, "power_settings_new", 17.0, Face::Lines, self.power_rect(now))] {
+                    let lit = self.feel.glow(key, now);
+                    feel::scaled(s, self.feel.scale(key, feel::SMALL, now), p.x + p.w / 2.0, mid, || {
+                        if lit > 0.01 {
+                            s.push_rounded_clip(&gsk::RoundedRect::from_rect(p.graphene(), 13.0));
+                            s.append_color(&pal.ink_main.alpha(0.1 * lit).rgba(), &p.graphene());
+                            s.pop();
+                        }
+                        draw::centered(s, &self.canvas, &self.app.cfg, icon, px, face, pal.ink_main.mix(pal.ink_meta, lit), p.x + p.w / 2.0, mid);
+                    });
+                }
                 self.draw_volume(s, now);
                 s.pop();
             }

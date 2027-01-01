@@ -78,6 +78,7 @@ enum Hot {
     Volume,
     Tab(usize),
     Gear,
+    Power,
     Tool(usize),
     Day(usize),
     Tile(usize),
@@ -116,7 +117,7 @@ impl Hot {
             Hot::Volume => 4,
             Hot::Tab(i) => if i < 2 { 5 + i } else { 11 },
             Hot::Gear => 7,
-            Hot::Day(_) | Hot::Tile(_) | Hot::Remove(_) | Hot::Clear | Hot::Device(_) | Hot::Tool(_) | Hot::Sender(_) | Hot::PhoneAction(_) | Hot::PhoneSwitch | Hot::PhoneDismiss(_) | Hot::Lights | Hot::Edit | Hot::Done | Hot::Reset | Hot::Item(_) | Hot::Held(_) | Hot::Live(_) | Hot::Hide(_) => 9,
+            Hot::Day(_) | Hot::Tile(_) | Hot::Remove(_) | Hot::Clear | Hot::Device(_) | Hot::Tool(_) | Hot::Sender(_) | Hot::PhoneAction(_) | Hot::PhoneSwitch | Hot::PhoneDismiss(_) | Hot::Lights | Hot::Edit | Hot::Power | Hot::Done | Hot::Reset | Hot::Item(_) | Hot::Held(_) | Hot::Live(_) | Hot::Hide(_) => 9,
         }
     }
 }
@@ -1239,6 +1240,9 @@ impl View {
         if self.edit.on {
             return self.edit_at(x, y, now);
         }
+        if self.power_rect(now).contains(x, y) {
+            return Some(Hot::Power);
+        }
         if self.gear_rect(now).contains(x, y) {
             return Some(Hot::Gear);
         }
@@ -1365,10 +1369,16 @@ impl View {
         }
     }
 
-    fn gear_rect(&self, now: i64) -> Rect {
+    /// The power menu's button, last in the row.
+    fn power_rect(&self, now: i64) -> Rect {
         let r1 = self.wings(&Head::Open, now).3;
         let mid = self.header() / 2.0;
         Rect { x: r1 - 22.0, y: mid - 13.0, w: 26.0, h: 26.0 }
+    }
+
+    fn gear_rect(&self, now: i64) -> Rect {
+        let p = self.power_rect(now);
+        Rect { x: p.x - 30.0, ..p }
     }
 
     /// The pencil before the gear.

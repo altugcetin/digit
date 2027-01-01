@@ -161,6 +161,7 @@ fn face_key(face: Face) -> (u8, i32) {
         Face::Text(w) => (0, w),
         Face::Number(w) => (1, w),
         Face::Icon(f) => (2, f as i32),
+        Face::Lines => (3, 0),
     }
 }
 
@@ -241,6 +242,8 @@ pub enum Face {
     Text(i32),
     Number(i32),
     Icon(bool),
+    /// An icon that's only lines, drawn heavier to hold up beside filled ones.
+    Lines,
 }
 
 fn weight(w: i32) -> pango::Weight {
@@ -286,6 +289,10 @@ pub fn layout(widget: &impl IsA<gtk::Widget>, cfg: &Config, text: &str, px: f64,
         Face::Icon(fill) => {
             fd.set_family(kit::style::glyph_family());
             fd.set_variations(Some(&format!("FILL={},wght=400,opsz={}", fill as i32, px.clamp(20.0, 48.0))));
+        }
+        Face::Lines => {
+            fd.set_family(kit::style::glyph_family());
+            fd.set_variations(Some(&format!("FILL=1,wght=700,opsz={}", px.clamp(20.0, 48.0))));
         }
     }
     l.set_font_description(Some(&fd));

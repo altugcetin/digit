@@ -423,7 +423,7 @@ impl View {
     }
 
     fn done_rect(&self, now: i64) -> Rect {
-        let g = self.gear_rect(now);
+        let g = self.power_rect(now);
         let w = self.text_width("Done", 13.0, Face::Text(560)).ceil() + 26.0;
         Rect { x: g.x + g.w - w, w, ..g }
     }
@@ -603,7 +603,7 @@ impl View {
         });
     }
 
-    /// Done and Reset, where the volume, the pencil and the gear are otherwise.
+    /// Done and Reset, where the volume and the round buttons are otherwise.
     pub(super) fn draw_edit_buttons(&self, s: &gtk::Snapshot, now: i64) {
         let pal = self.pal.get();
         let center = pango::Alignment::Center;
@@ -652,7 +652,7 @@ impl Notch {
             v.edit.show.go(if on { 1.0 } else { 0.0 }, now, 240, motion::STANDARD);
             v.tuning = false;
             v.tune.set(0.0);
-            v.feel.retain(|h| matches!(h, Hot::Tab(_) | Hot::Gear | Hot::Edit | Hot::Volume));
+            v.feel.retain(|h| matches!(h, Hot::Tab(_) | Hot::Gear | Hot::Power | Hot::Edit | Hot::Volume));
             v.hot = None;
             v.arrange(now, true);
         }
