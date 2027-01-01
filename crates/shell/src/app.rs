@@ -524,7 +524,9 @@ impl App {
         } else {
             None
         };
-        if let Some((light, who)) = started {
+        let (key, default) = kit::prefs::REC_NOTICE;
+        let quiet = matches!(started, Some((Light::Record(_), _))) && !kit::prefs::flag(&crate::config::table(), key, default);
+        if let Some((light, who)) = started.filter(|_| !quiet) {
             self.request(Peek::Privacy { light, who });
         }
     }

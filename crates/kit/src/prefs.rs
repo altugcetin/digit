@@ -126,6 +126,8 @@ pub const HYPR_SPRINGS: (&str, bool) = ("hypr_springs", false);
 /// What the recorder records besides the picture.
 pub const REC_SYSTEM: (&str, bool) = ("rec_system_audio", true);
 pub const REC_MIC: (&str, bool) = ("rec_mic", false);
+/// The notch says when a recording, the replay or a stream starts.
+pub const REC_NOTICE: (&str, bool) = ("rec_notice", true);
 pub const PICKER_STYLE: &str = "picker_style";
 
 /// How the wallpaper picker shows its pictures: "rectangle" or "slanted" in a row, "grid", "fan",

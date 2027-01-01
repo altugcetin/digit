@@ -2655,6 +2655,8 @@ fn recording_capture(body: &gtk::Box, t: &toml::Table) {
     choice(&cap, "speed", "Frame rate", "", "rec_fps", &rates, &fps);
     choice(&cap, "high_quality", "Quality", "", "rec_quality", &[("medium", "Medium"), ("high", "High"), ("very_high", "Very high"), ("ultra", "Ultra")], &prefs::get_str(t, "rec_quality", "very_high"));
     toggle(&cap, "arrow_selector_tool", "Show the pointer", "", "rec_cursor", prefs::get_bool(t, "rec_cursor", true));
+    let (key, default) = kit::prefs::REC_NOTICE;
+    toggle(&cap, "notifications", "Say when it starts", "In the notch, for recordings, replay and streams", key, prefs::get_bool(t, key, default));
     let more = advanced_rows(&cap);
     choice(&more, "movie", "Codec", "H.264 plays everywhere; HEVC and AV1 are smaller, VP9 suits the web", "rec_codec", &[("auto", "Automatic (H.264)"), ("hevc", "HEVC"), ("av1", "AV1"), ("vp9", "VP9")], &prefs::get_str(t, "rec_codec", "auto"));
     choice(&more, "video_file", "File type", "", "rec_container", &[("mp4", "MP4"), ("mkv", "MKV"), ("mov", "MOV")], &prefs::get_str(t, "rec_container", "mp4"));
