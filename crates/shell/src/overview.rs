@@ -1094,18 +1094,19 @@ impl State {
         let middle = self.middle();
         let mut out: Vec<(usize, Want)> = Vec::new();
         for (i, c) in self.cards.iter().enumerate() {
-            let gap = match i.abs_diff(middle) {
-                _ if !self.lively => NOT_NOW,
-                0 => MIDDLE,
-                1 => BESIDE,
-                _ => ELSEWHERE,
+            // And the small one, which tells whether it's worth it.
+            let (gap, glance) = match i.abs_diff(middle) {
+                _ if !self.lively => (NOT_NOW, NOT_NOW),
+                0 => (MIDDLE, MIDDLE * 7),
+                1 => (BESIDE, BESIDE * 4),
+                _ => (ELSEWHERE, ELSEWHERE),
             };
             for w in c.windows.iter().filter(|w| !w.private) {
                 let want = |gap, small| Want { id: w.id, app_id: w.app_id.clone(), title: w.title.clone(), stable: w.stable.clone(), gap, small };
                 out.push((i.abs_diff(middle), want(gap, false)));
                 // The strip has the large ones until it's open.
                 if self.lively || w.small.is_some() {
-                    out.push((MOST, want(if self.lively { ELSEWHERE } else { NOT_NOW }, true)));
+                    out.push((MOST, want(glance, true)));
                 }
             }
         }

@@ -470,6 +470,7 @@ fn hypr_events(tx: async_channel::Sender<Feed>) {
             wait = 1;
             let mut last = (Vec::new(), Vec::new());
             let mut titles = hides_by_title();
+            let mut asked: Option<std::time::Instant> = None;
             if !snapshot(&tx, &mut last) {
                 return;
             }
@@ -498,8 +499,17 @@ fn hypr_events(tx: async_channel::Sender<Feed>) {
                         }
                     }
                     "screencast" => {
-                        // Digit's own pictures of windows come as sharing too.
-                        let n = usize::from(if crate::winshot::busy() { crate::privacy::shared() } else { data.starts_with('1') });
+                        // Digit's own pictures of windows come as sharing too, many at a time.
+                        let own = crate::winshot::busy() && data.ends_with(",window");
+                        if own && asked.is_some_and(|at| at.elapsed() < Duration::from_secs(2)) {
+                            continue;
+                        }
+                        let n = usize::from(if own {
+                            asked = Some(std::time::Instant::now());
+                            crate::privacy::shared()
+                        } else {
+                            data.starts_with('1')
+                        });
                         if n > casts && capture_tool_running() {
                             continue;
                         }

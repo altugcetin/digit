@@ -116,6 +116,9 @@ impl Picture {
 static NO_CARD: AtomicBool = AtomicBool::new(false);
 const ARGB: u32 = u32::from_le_bytes(*b"AR24");
 const XRGB: u32 = u32::from_le_bytes(*b"XR24");
+/// While there is a small picture of a window too, which tells whether anything changed in it, the
+/// full one is only taken again until this long after it did.
+const LINGER: Duration = Duration::from_millis(700);
 /// One is shown, one may still be drawn from, and one is copied into.
 const BUFFERS: usize = 4;
 /// DRM_FORMAT_MOD_INVALID: a layout only the driver knows.
@@ -160,6 +163,8 @@ struct Job {
     due: Instant,
     /// It has been pictured, or is being.
     begun: bool,
+    /// When it was last, or what's in it last changed for a small one.
+    at: Option<Instant>,
     /// What was sent last: a window that looks the same isn't sent again.
     last: Option<glib::Bytes>,
 }
@@ -343,6 +348,12 @@ fn shrink(data: &[u8], w: usize, h: usize, limit: usize) -> Option<(Vec<u8>, usi
     Some((out, sw, sh))
 }
 
+/// Whether a window where something last `changed` then, and that was last pictured in full `at`,
+/// looks as it did.
+fn still(changed: Instant, at: Option<Instant>, now: Instant) -> bool {
+    at.is_some_and(|at| at > changed && now.duration_since(changed) > LINGER)
+}
+
 /// The GDK name of a wl_shm format this reads.
 fn memory(f: wl_shm::Format) -> Option<gdk::MemoryFormat> {
     use gdk::MemoryFormat as M;
@@ -403,11 +414,20 @@ impl Buffer {
     }
 }
 
+/// Whether `modifier` is one of NVIDIA's layouts that are compressed. GTK's Vulkan renderer can't
+/// read those as they are: each picture then goes through OpenGL and the computer's memory.
+fn compressed(modifier: u64) -> bool {
+    modifier >> 56 == 0x03 && modifier >> 23 & 0b111 != 0
+}
+
 /// The first format of `card` with layouts that are in `shown` too, one with transparency before
-/// others.
+/// others, and without the compressed ones where there are others.
 fn common(card: &[(u32, Vec<u64>)], shown: &[(u32, u64)]) -> Option<(u32, Vec<u64>)> {
     [ARGB, XRGB].into_iter().find_map(|f| {
-        let both: Vec<u64> = card.iter().filter(|c| c.0 == f).flat_map(|c| &c.1).copied().filter(|m| *m != UNTOLD && shown.contains(&(f, *m))).collect();
+        let mut both: Vec<u64> = card.iter().filter(|c| c.0 == f).flat_map(|c| &c.1).copied().filter(|m| *m != UNTOLD && shown.contains(&(f, *m))).collect();
+        if both.iter().any(|m| !compressed(*m)) {
+            both.retain(|m| !compressed(*m));
+        }
         (!both.is_empty()).then_some((f, both))
     })
 }
@@ -478,7 +498,7 @@ fn run(wants: &mut Vec<Want>, asked: &std::sync::mpsc::Receiver<Vec<Want>>, smal
                 source.destroy();
                 // Small ones are copied through memory: one after the other.
                 let due = Instant::now() + Duration::from_millis(if small { 15 * st.jobs.iter().filter(|j| j.want.small).count() as u64 } else { 0 });
-                st.jobs.push(Job { want, top, session, size: (0, 0), format: None, card: Vec::new(), constrained: false, buffers: Vec::new(), into: 0, frame: None, ready: false, failed: false, stopped: false, fails: 0, over: false, due, begun: false, last: None });
+                st.jobs.push(Job { want, top, session, size: (0, 0), format: None, card: Vec::new(), constrained: false, buffers: Vec::new(), into: 0, frame: None, ready: false, failed: false, stopped: false, fails: 0, over: false, due, begun: false, at: None, last: None });
             }
         }
         // Given up on for now: from the start once it has rested.
@@ -490,6 +510,7 @@ fn run(wants: &mut Vec<Want>, asked: &std::sync::mpsc::Receiver<Vec<Want>>, smal
         }
         st.jobs.extract_if(.., |j| j.over && j.due <= now).for_each(Job::end);
         let mut next = now + Duration::from_millis(50);
+        let changes: Vec<(u64, Option<Instant>)> = st.jobs.iter().filter(|j| j.want.small).map(|j| (j.want.id, j.at)).collect();
         for job in &mut st.jobs {
             if job.over {
                 continue;
@@ -520,6 +541,10 @@ fn run(wants: &mut Vec<Want>, asked: &std::sync::mpsc::Receiver<Vec<Want>>, smal
                     next = next.min(job.due);
                     continue;
                 }
+                let changed = changes.iter().find(|c| c.0 == job.want.id && !job.want.small).and_then(|c| c.1);
+                if changed.is_some_and(|c| still(c, job.at, now)) {
+                    continue;
+                }
                 let on_card = !job.want.small && !job.card.is_empty() && !shown.is_empty() && !NO_CARD.load(Ordering::Relaxed);
                 if job.buffers.iter().any(|b| b.size != job.size || matches!(b.place, Place::Card { .. }) && !on_card) {
                     job.leave_buffers();
@@ -547,6 +572,9 @@ fn run(wants: &mut Vec<Want>, asked: &std::sync::mpsc::Receiver<Vec<Want>>, smal
                 job.frame = Some(frame);
                 job.due = now + job.want.gap;
                 job.begun = true;
+                if !job.want.small {
+                    job.at = Some(now);
+                }
             }
         }
         if !pump(&mut queue, &mut st, next) {
@@ -576,6 +604,9 @@ impl Job {
         }
         let data = glib::Bytes::from_owned(data);
         self.last = Some(data.clone());
+        if self.want.small {
+            self.at = Some(Instant::now());
+        }
         let (data, w, h) = match shrink(&data, w, h, small).filter(|_| self.want.small) {
             Some((d, w, h)) => (glib::Bytes::from_owned(d), w, h),
             None => (data, w, h),
@@ -697,11 +728,26 @@ mod tests {
     }
 
     #[test]
+    fn a_window_is_pictured_in_full_while_it_changes_and_once_after() {
+        let t = Instant::now();
+        let ms = |ms| t + Duration::from_millis(ms);
+        assert!(!still(t, None, ms(5000)), "never yet");
+        assert!(!still(t, Some(ms(300)), ms(330)), "it may go on changing");
+        assert!(still(t, Some(ms(300)), ms(1000)));
+        assert!(!still(ms(2000), Some(ms(300)), ms(5000)), "not since it changed");
+    }
+
+    #[test]
     fn a_format_on_the_card_is_one_both_sides_know() {
         let card = [(XRGB, vec![1, 2]), (ARGB, vec![3, 4, 5])];
         assert_eq!(common(&card, &[(XRGB, 2), (ARGB, 5), (ARGB, 4)]), Some((ARGB, vec![4, 5])));
         assert_eq!(common(&card, &[(XRGB, 2), (ARGB, 2)]), Some((XRGB, vec![2])));
         assert_eq!(common(&card, &[]), None);
+        // NVIDIA's compressed layouts only when there's nothing else.
+        let (plain, packed) = (0x0300_0000_0060_6014, 0x0300_0000_00e0_8014);
+        let card = [(ARGB, vec![packed, plain])];
+        assert_eq!(common(&card, &[(ARGB, packed), (ARGB, plain)]), Some((ARGB, vec![plain])));
+        assert_eq!(common(&card, &[(ARGB, packed)]), Some((ARGB, vec![packed])));
         assert_eq!(common(&[], &[(ARGB, 1)]), None);
     }
 
