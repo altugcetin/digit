@@ -22,9 +22,17 @@ const SKEW: f32 = -21.0;
 const RADIUS: f64 = 14.0;
 const BAR_H: f64 = 46.0;
 const CHIP: f64 = 30.0;
-const GRID_W: f64 = 240.0;
-const GRID_H: f64 = 136.0;
-const GRID_GAP: f64 = 16.0;
+/// The size grid pictures are made in, and how wide a cell wants to be.
+const GRID_W: f64 = 320.0;
+const GRID_H: f64 = 180.0;
+const CELL: f64 = 236.0;
+const GRID_GAP: f64 = 12.0;
+/// The grid's panel: its widest and highest, its inside margin and the room its bar takes.
+const PANEL: (f64, f64) = (1320.0, 860.0);
+const PANEL_R: f64 = 28.0;
+const INSET: f64 = 18.0;
+const HEAD: f64 = BAR_H + 16.0;
+/// What the row of slanted pictures takes up, its bar and caption with it.
 const BAND: f64 = 640.0;
 const BIG_NEIGHBORS: usize = 2;
 const SIDE_NEIGHBORS: usize = 7;
@@ -37,13 +45,11 @@ const BORN: i64 = 240_000;
 struct Previews(Vec<(String, &'static str)>);
 
 impl Previews {
-    fn new(items: &[String], pointed: usize, grid_cols: Option<usize>) -> Self {
+    /// `grid`: the pictures in view there, if that's what shows.
+    fn new(items: &[String], pointed: usize, grid: Option<std::ops::Range<usize>>) -> Self {
         let mut wanted = Vec::new();
-        if let Some(cols) = grid_cols {
-            let first = (pointed / cols).saturating_sub(2) * cols;
-            let mut cells: Vec<_> = (first..(first + cols * 5).min(items.len())).collect();
-            cells.sort_by_key(|i| i.abs_diff(pointed));
-            wanted.extend(cells.into_iter().map(|i| (items[i].clone(), "grid")));
+        if let Some(seen) = grid {
+            wanted.extend(seen.filter_map(|i| Some((items.get(i)?.clone(), "grid"))));
         } else {
             let first = pointed.saturating_sub(SIDE_NEIGHBORS);
             let end = (pointed + SIDE_NEIGHBORS + 1).min(items.len());
@@ -69,26 +75,70 @@ struct Job {
     kinds: Vec<&'static str>,
 }
 
-#[derive(Clone, Copy, PartialEq)]
-enum Source {
-    Yours,
-    Pictures,
-    Downloads,
+/// Where the grid's panel, its pictures and their cells are on a screen.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Grid {
+    panel: (f64, f64, f64, f64),
+    cols: usize,
+    cell: (f64, f64),
 }
 
-const SOURCES: [(Source, &str); 3] = [(Source::Yours, "Yours"), (Source::Pictures, "Pictures"), (Source::Downloads, "Downloads")];
+impl Grid {
+    /// On a screen `sw` by `sh`, whose shape the cells have: a picture is cut there as it will be.
+    fn new(sw: f64, sh: f64) -> Self {
+        let (w, h) = ((sw - 80.0).min(PANEL.0).round(), (sh - 140.0).min(PANEL.1).round());
+        let inside = w - 2.0 * INSET;
+        let cols = ((inside + GRID_GAP) / (CELL + GRID_GAP)).floor().clamp(2.0, 6.0) as usize;
+        let cw = ((inside - (cols - 1) as f64 * GRID_GAP) / cols as f64).floor();
+        let shape = (sh / sw).clamp(0.4, 0.75);
+        Self { panel: (((sw - w) / 2.0).round(), ((sh - h) / 2.0).round(), w, h), cols, cell: (cw, (cw * shape).round()) }
+    }
+
+    /// The part of the panel the pictures scroll in: its top and its height.
+    fn view(&self) -> (f64, f64) {
+        (self.panel.1 + HEAD, self.panel.3 - HEAD)
+    }
+
+    fn step(&self) -> f64 {
+        self.cell.1 + GRID_GAP
+    }
+
+    /// Where picture `i` is, unscrolled.
+    fn at(&self, i: usize) -> (f64, f64) {
+        let (row, col) = ((i / self.cols) as f64, (i % self.cols) as f64);
+        (self.panel.0 + INSET + col * (self.cell.0 + GRID_GAP), self.view().0 + row * self.step())
+    }
+
+    /// How far `n` pictures scroll.
+    fn reach(&self, n: usize) -> f64 {
+        (n.div_ceil(self.cols) as f64 * self.step() - GRID_GAP + INSET - self.view().1).max(0.0)
+    }
+
+    /// The pictures in view with `scroll`, and `more` rows before and after them.
+    fn seen(&self, n: usize, scroll: f64, more: usize) -> std::ops::Range<usize> {
+        let first = ((scroll / self.step()).floor().max(0.0) as usize).saturating_sub(more);
+        let last = ((scroll + self.view().1) / self.step()).ceil() as usize + more;
+        (first * self.cols).min(n)..(last * self.cols).min(n)
+    }
+
+    /// `scroll`, moved as little as it takes to have all of picture `i` in view.
+    fn showing(&self, i: usize, n: usize, scroll: f64) -> f64 {
+        let top = (i / self.cols) as f64 * self.step();
+        let low = top + self.cell.1 + INSET - self.view().1;
+        scroll.min(top).max(low).clamp(0.0, self.reach(n))
+    }
+}
 
 const HUES: [(&str, &str); 8] = [("Red", "#ff3b30"), ("Orange", "#ff9500"), ("Yellow", "#ffd60a"), ("Green", "#30d158"), ("Blue", "#0a84ff"), ("Purple", "#a23fe0"), ("Pink", "#ff5fa2"), ("Gray", "#a1a1a8")];
 
 #[derive(Clone, Copy, PartialEq)]
 enum Hit {
     Card(usize),
-    Source,
     Grid,
-    Timer,
     Shuffle,
     Hue(usize),
     Search,
+    /// The bar or the grid's panel, beside anything to press.
     Bar,
 }
 
@@ -99,7 +149,6 @@ struct State {
     open: bool,
     scrim: Option<gtk::Window>,
     size: (f64, f64),
-    source: Source,
     listing: u64,
     all: Rc<Vec<String>>,
     items: Rc<Vec<String>>,
@@ -119,7 +168,6 @@ struct State {
     ghosts: Option<(gdk::Texture, gdk::Texture)>,
     wanted: Previews,
     output: String,
-    timer: bool,
     colors: Rc<HashMap<String, u8>>,
     hue: Option<usize>,
     query: String,
@@ -128,6 +176,12 @@ struct State {
     focus: Tween,
     rise: Tween,
     scroll: Tween,
+    /// Where the ring around the chosen picture is in the grid, unscrolled.
+    ring_at: (Tween, Tween),
+    /// How far out the search is: it only shows while something is typed.
+    search: Tween,
+    /// The turn of the wheel that hasn't made a whole step yet.
+    turned: f64,
     preview_wait: u64,
     hits: Vec<(Hit, graphene::Rect)>,
     feel: Rc<Feel<Hit>>,
@@ -192,13 +246,10 @@ pub fn prefs_changed(app: &Rc<App>) {
     if changed {
         let picker = app.picker.borrow().clone();
         if let Some(picker) = picker {
-            let (open, source) = {
-                let s = picker.0.borrow();
-                (s.open, s.source)
-            };
-            if open && source == Source::Yours {
+            let open = picker.0.borrow().open;
+            if open {
                 picker.0.borrow_mut().preview_wait += 1;
-                picker.load(source);
+                picker.load();
             }
         }
     }
@@ -230,21 +281,8 @@ pub fn slideshow(app: &Rc<App>) {
     SLIDES.with(|s| *s.borrow_mut() = Some(id));
 }
 
-fn source_dir(source: Source) -> Option<std::path::PathBuf> {
-    match source {
-        Source::Yours => None,
-        Source::Pictures => glib::user_special_dir(glib::UserDirectory::Pictures),
-        Source::Downloads => glib::user_special_dir(glib::UserDirectory::Downloads),
-    }
-}
-
-fn list(source: Source) -> Vec<String> {
-    match source {
-        Source::Yours => {
-            yours(wallpaper::used(), wallpaper::bundled(), unique_images(Vec::new()))
-        }
-        other => source_dir(other).map(|d| wallpaper::listed(&d)).unwrap_or_default(),
-    }
+fn list() -> Vec<String> {
+    yours(wallpaper::used(), wallpaper::bundled(), unique_images(Vec::new()))
 }
 
 /// The wallpapers: those in the folder for them, the ones set last first. A picture set from
@@ -404,7 +442,8 @@ fn card_box(kind: &str, sf: f64) -> (i32, i32, f64) {
 }
 
 fn card_tag(kind: &str, sf: f64) -> String {
-    format!("{kind}@{sf}")
+    // The size is in the grid's: its pictures were smaller once.
+    if kind == "grid" { format!("{kind}{GRID_W}@{sf}") } else { format!("{kind}@{sf}") }
 }
 
 fn build(master: &gdk::gdk_pixbuf::Pixbuf, kind: &str, sf: f64) -> Option<gdk::Texture> {
@@ -514,7 +553,7 @@ impl Picker {
         window.init_layer_shell();
         window.set_layer(Layer::Overlay);
         window.set_namespace(Some("digit-wallpapers"));
-        for e in [Edge::Left, Edge::Right] {
+        for e in [Edge::Left, Edge::Right, Edge::Top, Edge::Bottom] {
             window.set_anchor(e, true);
         }
         window.set_exclusive_zone(-1);
@@ -529,7 +568,6 @@ impl Picker {
             open: false,
             scrim: None,
             size: (1920.0, 1080.0),
-            source: Source::Yours,
             listing: 0,
             all: Rc::default(),
             items: Rc::default(),
@@ -547,15 +585,17 @@ impl Picker {
             ghosts: None,
             wanted: Previews::default(),
             output: String::new(),
-            timer: false,
             colors: Rc::default(),
             hue: None,
             query: String::new(),
-            grid: false,
+            grid: kit::prefs::flag(&crate::config::table(), "picker_grid", false),
             fade: Tween::still(0.0),
             focus: Tween::still(0.0),
             rise: Tween::still(0.0),
             scroll: Tween::still(0.0),
+            ring_at: (Tween::still(0.0), Tween::still(0.0)),
+            search: Tween::still(0.0),
+            turned: 0.0,
             preview_wait: 0,
             hits: Vec::new(),
             feel: Rc::default(),
@@ -599,8 +639,8 @@ impl Picker {
                 gdk::Key::Up if grid => me.point_by(-cols),
                 gdk::Key::Home => me.point_by(-100_000),
                 gdk::Key::End => me.point_by(100_000),
-                gdk::Key::Tab if !shift => me.switch_by(1),
-                gdk::Key::ISO_Left_Tab | gdk::Key::Tab => me.switch_by(-1),
+                gdk::Key::Tab if !shift => me.point_by(1),
+                gdk::Key::ISO_Left_Tab | gdk::Key::Tab => me.point_by(-1),
                 gdk::Key::BackSpace => {
                     let changed = me.0.borrow_mut().query.pop().is_some();
                     if changed {
@@ -662,6 +702,8 @@ impl Picker {
             let Some(s) = weak.upgrade() else { return };
             let me = Picker(s);
             match me.hit(x, y) {
+                // In the grid a click is the choice, and the grid stays for another.
+                Some(Hit::Card(i)) if me.0.borrow().grid && me.0.borrow().mode.is_none() => me.choose(i),
                 Some(Hit::Card(i)) => {
                     let pointed = me.0.borrow().pointed;
                     if n >= 2 || pointed == i {
@@ -671,7 +713,6 @@ impl Picker {
                         me.point(i, true);
                     }
                 }
-                Some(Hit::Source) => me.switch_by(1),
                 Some(Hit::Grid) => {
                     {
                         let mut s = me.0.borrow_mut();
@@ -679,16 +720,10 @@ impl Picker {
                         let now = glib::monotonic_time();
                         s.rise.set(0.0);
                         s.rise.go(1.0, now, 380, motion::EMPHASIZED_DECEL);
+                        s.turned = 0.0;
+                        let _ = kit::prefs::set("picker_grid", toml::Value::Boolean(s.grid));
                     }
                     me.refocus();
-                }
-                Some(Hit::Timer) => {
-                    let on = me.0.borrow().timer;
-                    me.0.borrow_mut().timer = !on;
-                    let _ = kit::prefs::set("wallpaper_every", toml::Value::Integer(if on { 0 } else { 30 }));
-                    let app = me.0.borrow().app.clone();
-                    slideshow(&app);
-                    me.kick();
                 }
                 Some(Hit::Shuffle) => {
                     let n = me.0.borrow().items.len();
@@ -708,20 +743,35 @@ impl Picker {
                     }
                     me.refilter();
                 }
-                Some(Hit::Search) | Some(Hit::Bar) => {}
+                Some(Hit::Search) => {
+                    let had = !std::mem::take(&mut me.0.borrow_mut().query).is_empty();
+                    if had { me.refilter(); }
+                }
+                Some(Hit::Bar) => {}
                 None => me.close(false),
             }
         });
         canvas.add_controller(click);
-        let wheel = gtk::EventControllerScroll::new(gtk::EventControllerScrollFlags::BOTH_AXES | gtk::EventControllerScrollFlags::DISCRETE);
+        let wheel = gtk::EventControllerScroll::new(gtk::EventControllerScrollFlags::BOTH_AXES);
         let weak = Rc::downgrade(&self.0);
-        wheel.connect_scroll(move |_, dx, dy| {
+        wheel.connect_scroll(move |wheel, dx, dy| {
             if let Some(s) = weak.upgrade() {
                 let me = Picker(s);
-                let grid = me.0.borrow().grid;
                 let d = if dx.abs() > dy.abs() { dx } else { dy };
-                let step = if grid && dy.abs() >= dx.abs() { me.columns() as i32 } else { 1 };
-                me.point_by(if d > 0.0 { step } else { -step });
+                // A wheel tells clicks, a touchpad pixels.
+                let clicks = wheel.unit() == gdk::ScrollUnit::Wheel;
+                if me.0.borrow().grid {
+                    me.scroll_by(if clicks { d * 120.0 } else { d });
+                } else {
+                    let steps = {
+                        let mut s = me.0.borrow_mut();
+                        s.turned += if clicks { d } else { d / 60.0 };
+                        let whole = s.turned.trunc();
+                        s.turned -= whole;
+                        whole as i32
+                    };
+                    if steps != 0 { me.point_by(steps); }
+                }
             }
             glib::Propagation::Stop
         });
@@ -729,8 +779,34 @@ impl Picker {
     }
 
     fn columns(&self) -> usize {
-        let s = self.0.borrow();
-        (((s.size.0 - 160.0) + GRID_GAP) / (GRID_W + GRID_GAP)).floor().clamp(2.0, 7.0) as usize
+        self.0.borrow().layout().cols
+    }
+
+    fn scroll_by(&self, by: f64) {
+        {
+            let mut s = self.0.borrow_mut();
+            let to = (s.scroll.target() + by).clamp(0.0, s.layout().reach(s.items.len()));
+            if motion::reduced() { s.scroll.set(to) } else { s.scroll.go(to, glib::monotonic_time(), 220, motion::STANDARD) }
+        }
+        self.request_thumbs();
+        self.kick();
+    }
+
+    /// Sets picture `i` as the wallpaper and leaves the grid open.
+    fn choose(&self, i: usize) {
+        self.point(i, true);
+        let (app, path, output) = {
+            let mut s = self.0.borrow_mut();
+            // No preview of it on top of that.
+            s.preview_wait += 1;
+            let Some(path) = s.items.get(i).cloned() else { return };
+            (s.app.clone(), path, s.output.clone())
+        };
+        if app.wallpapers.commit(path.clone(), &output) {
+            self.0.borrow_mut().original = path;
+            crate::retheme(&app);
+        }
+        self.kick();
     }
 
     fn toggle(&self) {
@@ -741,11 +817,10 @@ impl Picker {
     fn open_for(&self, mode: Option<String>) {
         let output = compositor::focused_output();
         let monitor = crate::screens::for_output(output.as_deref());
-        let (window, canvas, app) = { let s = self.0.borrow(); (s.window.clone(), s.canvas.clone(), s.app.clone()) };
-        let size = monitor.as_ref().map(|m| (m.geometry().width() as f64, BAND)).unwrap_or((1920.0, BAND));
+        let (window, app) = { let s = self.0.borrow(); (s.window.clone(), s.app.clone()) };
+        let size = monitor.as_ref().map(|m| (m.geometry().width() as f64, m.geometry().height() as f64)).unwrap_or((1920.0, 1080.0));
         let output = monitor.as_ref().and_then(|m| m.connector()).map(|c| c.to_string()).unwrap_or_default();
         let original = original(&app, &output, mode.as_deref());
-        canvas.set_size_request(size.0 as i32, BAND as i32);
         if window.monitor() != monitor { window.set_visible(false); }
         window.set_monitor(monitor.as_ref());
         {
@@ -758,8 +833,8 @@ impl Picker {
             s.region = false;
             s.items = Rc::default();
             s.query.clear();
+            s.search.set(0.0);
             s.hue = None;
-            s.timer = kit::prefs::number(&crate::config::table(), "wallpaper_every", 0.0) >= 1.0;
             if s.colors.is_empty() { s.colors = Rc::new(load_colors()); }
             let now = glib::monotonic_time();
             s.fade.go(1.0, now, 220, motion::STANDARD);
@@ -776,7 +851,7 @@ impl Picker {
         }
         window.present();
         self.refresh_layout();
-        self.load(Source::Yours);
+        self.load();
         self.kick();
         glib::spawn_future_local(async { let _ = gio::spawn_blocking(crate::stash::prune).await; });
     }
@@ -797,6 +872,7 @@ impl Picker {
                 s.pointed = s.items.iter().position(|p| *p == s.original).unwrap_or(0);
                 let pointed = s.pointed as f64;
                 s.focus.set(pointed);
+                s.show_pointed(None);
                 s.preview_wait += 1;
                 let now = glib::monotonic_time();
                 s.rise.set(0.0);
@@ -868,25 +944,22 @@ impl Picker {
         });
     }
 
-    fn load(&self, source: Source) {
+    fn load(&self) {
         let generation = {
             let mut s = self.0.borrow_mut();
-            s.source = source;
             s.listing += 1;
             s.listing
         };
         let weak = Rc::downgrade(&self.0);
         glib::spawn_future_local(async move {
-            let all = gio::spawn_blocking(move || list(source)).await.unwrap_or_default();
+            let all = gio::spawn_blocking(list).await.unwrap_or_default();
             let Some(state) = weak.upgrade() else { return };
             {
                 let mut s = state.borrow_mut();
                 if s.listing != generation || !s.open { return; }
                 let mut all = all;
-                if source == Source::Yours {
-                    let hidden = wallpaper::bundled().filter(|_| !kit::prefs::flag(&crate::config::table(), "show_digit_wallpaper", true));
-                    include_current(&mut all, &s.original, hidden.as_deref());
-                }
+                let hidden = wallpaper::bundled().filter(|_| !kit::prefs::flag(&crate::config::table(), "show_digit_wallpaper", true));
+                include_current(&mut all, &s.original, hidden.as_deref());
                 s.all = Rc::new(all);
             }
             Picker(state).refilter();
@@ -905,6 +978,10 @@ impl Picker {
     fn refilter(&self) {
         {
             let mut s = self.0.borrow_mut();
+            let out = if s.query.is_empty() { 0.0 } else { 1.0 };
+            if s.search.target() != out {
+                if motion::reduced() { s.search.set(out) } else { s.search.go(out, glib::monotonic_time(), 240, motion::EMPHASIZED_DECEL) }
+            }
             let current = s.items.get(s.pointed).cloned().unwrap_or_else(|| s.original.clone());
             let q = s.query.clone();
             let hue = s.hue;
@@ -919,8 +996,7 @@ impl Picker {
             s.pointed = s.items.iter().position(|p| *p == current).unwrap_or(0);
             let p = s.pointed as f64;
             s.focus.set(p);
-            let row = s.row_of(s.pointed);
-            s.scroll.set(row);
+            s.show_pointed(None);
         }
         self.request_thumbs();
         self.kick();
@@ -931,8 +1007,7 @@ impl Picker {
             let mut s = self.0.borrow_mut();
             let p = s.pointed as f64;
             s.focus.set(p);
-            let row = s.row_of(s.pointed);
-            s.scroll.set(row);
+            s.show_pointed(None);
         }
         self.request_thumbs();
         self.kick();
@@ -965,13 +1040,6 @@ impl Picker {
         });
     }
 
-    fn switch_by(&self, by: i32) {
-        let at = SOURCES.iter().position(|t| t.0 == self.0.borrow().source).unwrap_or(0) as i32;
-        let next = (at + by).rem_euclid(SOURCES.len() as i32) as usize;
-        self.load(SOURCES[next].0);
-        self.kick();
-    }
-
     fn point_by(&self, by: i32) {
         let (n, at) = {
             let s = self.0.borrow();
@@ -993,8 +1061,7 @@ impl Picker {
             if s.pointed != i {
                 s.pointed = i;
                 s.focus.go(i as f64, now, 380, motion::EMPHASIZED_DECEL);
-                let row = s.row_of(i);
-                s.scroll.go(row, now, 300, motion::STANDARD);
+                s.show_pointed(Some(now));
             }
             s.preview_wait += 1;
             s.preview_wait
@@ -1033,7 +1100,6 @@ impl Picker {
         let canvas = self.0.borrow().canvas.clone();
         let sf = canvas.scale_factor().max(1) as f64;
         let grid = self.0.borrow().grid;
-        let cols = grid.then(|| self.columns());
         let mut s = self.0.borrow_mut();
         if grid {
             s.ring = None;
@@ -1042,7 +1108,8 @@ impl Picker {
             if s.ring.is_none() { s.ring = outline(BIG_W, BIG_H, sf, false); }
             if s.ghosts.is_none() { s.ghosts = outline(SMALL_W, SMALL_H, sf, true).zip(outline(BIG_W, BIG_H, sf, true)); }
         }
-        let wanted = Previews::new(&s.items, s.pointed, cols);
+        let seen = grid.then(|| s.layout().seen(s.items.len(), s.scroll.target(), 1));
+        let wanted = Previews::new(&s.items, s.pointed, seen);
         s.big.retain(|path, _| wanted.keeps(path, "big"));
         s.side.retain(|path, _| wanted.keeps(path, "side"));
         s.thumbs.retain(|path, _| wanted.keeps(path, "grid"));
@@ -1196,14 +1263,33 @@ impl Picker {
 }
 
 impl State {
-    fn row_of(&self, i: usize) -> f64 {
-        let cols = (((self.size.0 - 160.0) + GRID_GAP) / (GRID_W + GRID_GAP)).floor().clamp(2.0, 7.0) as usize;
-        (i / cols) as f64
+    fn layout(&self) -> Grid {
+        Grid::new(self.size.0, self.size.1)
+    }
+
+    /// Brings the chosen picture into the grid's view and the ring to it, gliding from `now`, or
+    /// at once.
+    fn show_pointed(&mut self, now: Option<i64>) {
+        let grid = self.layout();
+        let scroll = grid.showing(self.pointed, self.items.len(), self.scroll.target());
+        let (x, y) = grid.at(self.pointed);
+        match now.filter(|_| !motion::reduced()) {
+            Some(now) => {
+                self.scroll.go(scroll, now, 260, motion::STANDARD);
+                self.ring_at.0.go(x, now, 260, motion::EMPHASIZED_DECEL);
+                self.ring_at.1.go(y, now, 260, motion::EMPHASIZED_DECEL);
+            }
+            None => {
+                self.scroll.set(scroll);
+                self.ring_at.0.set(x);
+                self.ring_at.1.set(y);
+            }
+        }
     }
 
     fn step(&mut self, now: i64) -> bool {
         self.born.retain(|_, t| !motion::reduced() && now - *t < BORN);
-        let moving = [&self.fade, &self.focus, &self.rise, &self.scroll].iter().any(|t| !t.settled(now)) || !self.born.is_empty() || self.feel.busy(now);
+        let moving = [&self.fade, &self.focus, &self.rise, &self.scroll, &self.ring_at.0, &self.ring_at.1, &self.search].iter().any(|t| !t.settled(now)) || !self.born.is_empty() || self.feel.busy(now);
         if !moving && !self.open {
             self.thumbs.clear();
             self.thumbs.shrink_to_fit();
@@ -1254,83 +1340,119 @@ impl State {
         let (sw, sh) = self.size;
         let rise = self.rise.value(now).clamp(0.0, 1.2);
         s.push_opacity(fade);
-        let bar_y = (10.0 + (1.0 - rise) * -14.0).round();
-        let cy = (10.0 + BAR_H + 28.0 + BIG_H / 2.0).round();
         let ink = pal.ink_main;
-        let label = match (&self.hue, self.query.is_empty()) {
-            (_, false) => format!("“{}”", self.query),
-            (Some(h), true) => HUES[*h].0.to_string(),
-            (None, true) => SOURCES.iter().find(|t| t.0 == self.source).map(|t| t.1).unwrap_or("Yours").to_string(),
-        };
-        let label_w = draw::width(&canvas, cfg, &label, 13.0, Face::Text(560)) + 28.0;
-        let buttons = 3.0 * (CHIP + 6.0);
-        let hues_w = HUES.len() as f64 * (CHIP + 6.0);
-        let bar_w = 10.0 + label_w + 8.0 + buttons + 8.0 + hues_w + 6.0 + CHIP + 10.0;
-        let bx = ((sw - bar_w) / 2.0).round();
-        let bar = rounded(bx, bar_y, bar_w, BAR_H, 16.0);
-        s.push_rounded_clip(&bar);
-        s.append_color(&pal.body.alpha(0.92).rgba(), bar.bounds());
+        let grid = self.grid.then(|| self.layout());
+        let top = ((sh - BAND) / 2.0).round();
+        let cy = top + (10.0 + BAR_H + 28.0 + BIG_H / 2.0).round();
+        if let Some(grid) = &grid {
+            let (x, y, w, h) = grid.panel;
+            let y = y + ((1.0 - rise) * 28.0).round();
+            let panel = rounded(x, y, w, h, PANEL_R * app.round());
+            s.append_outset_shadow(&panel, &gdk::RGBA::new(0.0, 0.0, 0.0, 0.34), 0.0, 10.0, 0.0, 30.0);
+            draw::fill(s, &panel, pal.body.alpha(1.0));
+            self.hits.push((Hit::Bar, *panel.bounds()));
+            s.push_rounded_clip(&panel);
+            self.draw_grid(s, now, grid, y - grid.panel.1, &pal);
+            s.pop();
+            self.draw_bar(s, now, sw / 2.0, y + INSET - 8.0, &pal, false);
+        } else {
+            self.draw_bar(s, now, sw / 2.0, top + (10.0 + (1.0 - rise) * -14.0).round(), &pal, true);
+        }
+        if self.items.is_empty() {
+            let msg = if self.all.is_empty() { "No pictures in the wallpaper folder" } else { "Nothing matches" };
+            let w = draw::width(&canvas, cfg, msg, 15.0, Face::Text(520)) + 36.0;
+            if grid.is_none() {
+                draw::fill(s, &rounded((sw - w) / 2.0, cy - 20.0, w, 40.0, 14.0 * app.round()), pal.body.alpha(0.92));
+            }
+            draw::text(s, &canvas, cfg, msg, 15.0, Face::Text(520), pal.ink_meta, 0.0, if grid.is_some() { sh / 2.0 } else { cy }, sw, pango::Alignment::Center);
+        } else if grid.is_none() {
+            self.draw_carousel(s, now, cy, rise);
+            if let Some(path) = self.items.get(self.pointed) {
+                // On a piece of its own: what is under it may be anything.
+                let name = name_of(path);
+                let count = format!("{} / {}", self.pointed + 1, self.items.len());
+                let (nw, kw) = (draw::width(&canvas, cfg, &name, 14.0, Face::Text(560)).min(420.0).ceil(), draw::width(&canvas, cfg, &count, 12.5, Face::Number(450)).ceil());
+                let w = nw + kw + 14.0 + 32.0;
+                let (x, y) = (((sw - w) / 2.0).round(), cy + BIG_H / 2.0 + 18.0);
+                draw::fill(s, &rounded(x, y, w, 36.0, 14.0 * app.round()), pal.body.alpha(0.92));
+                draw::text(s, &canvas, cfg, &name, 14.0, Face::Text(560), ink, x + 16.0, y + 18.0, nw + 2.0, pango::Alignment::Left);
+                draw::text(s, &canvas, cfg, &count, 12.5, Face::Number(450), pal.ink_meta, x + 16.0 + nw + 14.0, y + 18.0, kw + 2.0, pango::Alignment::Left);
+            }
+        }
         s.pop();
-        self.hits.push((Hit::Bar, *bar.bounds()));
-        let mid = bar_y + BAR_H / 2.0;
+    }
+
+    /// The bar around `cx` at `y`: how the pictures show, their colors and, once something is
+    /// typed, the search. `own`: on a piece of its own, over anything.
+    fn draw_bar(&mut self, s: &gtk::Snapshot, now: i64, cx: f64, y: f64, pal: &kit::palette::Palette, own: bool) {
+        const SEARCH: f64 = 176.0;
+        const APART: f64 = 14.0;
+        let app = self.app.clone();
+        let cfg = &app.cfg;
+        let canvas = self.canvas.clone();
+        let ink = pal.ink_main;
+        let step = CHIP + 6.0;
+        let out = self.search.value(now).clamp(0.0, 1.0);
+        let w = 10.0 + 2.0 * step + APART - 6.0 + HUES.len() as f64 * step + 4.0 + (SEARCH + 6.0) * out;
+        let bx = (cx - w / 2.0).round();
+        if own {
+            let bar = rounded(bx, y, w, BAR_H, 16.0 * app.round());
+            draw::fill(s, &bar, pal.body.alpha(0.92));
+            self.hits.push((Hit::Bar, *bar.bounds()));
+        }
+        let mid = y + BAR_H / 2.0;
         let mut x = bx + 8.0;
         let buttons = self.feel.clone();
-        let chip = |s: &gtk::Snapshot, hit: Hit, x: f64, mid: f64, w: f64, on: bool, inside: &dyn Fn(Rgb)| {
-            let r = rounded(x, mid - CHIP / 2.0 - 1.0, w, CHIP + 2.0, 9.0);
+        let radius = 10.0 * app.round();
+        let chip = |s: &gtk::Snapshot, hit: Hit, x: f64, w: f64, on: bool, rest: f64, inside: &dyn Fn(Rgb)| {
+            let r = rounded(x, mid - CHIP / 2.0 - 1.0, w, CHIP + 2.0, radius);
             let lit = buttons.on(hit, on, now);
             let cx = x + w / 2.0;
             feel::scaled(s, buttons.scale(hit, feel::PILL, now), cx, mid, || {
-                feel::flood(s, &r, ink.mix(pal.raised, 0.10 * buttons.glow(hit, now)), pal.accent, lit, cx, mid);
+                feel::flood(s, &r, ink.alpha(rest + 0.08 * buttons.glow(hit, now)), pal.accent, lit, cx, mid);
                 inside(pal.on_accent.mix(ink, lit));
             });
             *r.bounds()
         };
-        let r = chip(s, Hit::Source, x, mid, label_w, false, &|ink| draw::text(s, &canvas, cfg, &label, 13.0, Face::Text(560), ink, x, mid, label_w, pango::Alignment::Center));
-        self.hits.push((Hit::Source, r));
-        x += label_w + 8.0;
-        let timer = self.timer;
-        for (hit, icon, on) in [(Hit::Grid, if self.grid { "view_carousel" } else { "grid_view" }, self.grid), (Hit::Timer, "timer", timer), (Hit::Shuffle, "shuffle", false)] {
+        for (hit, icon) in [(Hit::Grid, if self.grid { "view_carousel" } else { "grid_view" }), (Hit::Shuffle, "shuffle")] {
             let cx = x + CHIP / 2.0;
-            let r = chip(s, hit, x, mid, CHIP, on, &|ink| feel::scaled(s, buttons.icon(hit, icon, now), cx, mid, || draw::icon(s, &canvas, cfg, icon, 18.0, on, ink, cx, mid)));
+            let r = chip(s, hit, x, CHIP, false, 0.0, &|ink| feel::scaled(s, buttons.icon(hit, icon, now), cx, mid, || draw::icon(s, &canvas, cfg, icon, 18.0, false, ink, cx, mid)));
             self.hits.push((hit, r));
-            x += CHIP + 6.0;
+            x += step;
         }
-        x += 4.0;
+        x += APART - 6.0;
+        // Round, and smaller than the buttons: they only narrow down what's there.
         for (i, (_, hex)) in HUES.iter().enumerate() {
             let c = Rgb::hex(hex).unwrap_or(pal.accent);
-            let on = self.hue == Some(i);
-            let size = CHIP - 2.0;
             let hit = Hit::Hue(i);
-            let ring_on = buttons.on(hit, on, now).max(0.5 * buttons.glow(hit, now));
-            let r = rounded(x, mid - size / 2.0 - 1.0, size, size, 8.0);
-            feel::scaled(s, buttons.scale(hit, feel::SMALL, now), x + size / 2.0, mid - 1.0, || {
-                if ring_on > 0.01 {
-                    let out = 2.0 * ring_on;
-                    draw::fill(s, &rounded(x - out, mid - size / 2.0 - 1.0 - out, size + 2.0 * out, size + 2.0 * out, 8.0 + out), feel::faint(ink, ring_on));
+            let on = buttons.on(hit, self.hue == Some(i), now).max(0.5 * buttons.glow(hit, now));
+            let (dot, middle) = (18.0, x + CHIP / 2.0);
+            feel::scaled(s, buttons.scale(hit, feel::SMALL, now), middle, mid, || {
+                if on > 0.01 {
+                    let ring = dot + 8.0 * on;
+                    draw::fill(s, &rounded(middle - ring / 2.0, mid - ring / 2.0, ring, ring, ring / 2.0), feel::faint(ink, on));
+                    let gap = dot + 4.0 * on;
+                    draw::fill(s, &rounded(middle - gap / 2.0, mid - gap / 2.0, gap, gap, gap / 2.0), pal.body.alpha(1.0));
                 }
-                draw::fill(s, &r, c);
+                draw::fill(s, &rounded(middle - dot / 2.0, mid - dot / 2.0, dot, dot, dot / 2.0), c);
             });
-            self.hits.push((Hit::Hue(i), *r.bounds()));
-            x += CHIP + 6.0;
+            self.hits.push((hit, graphene::Rect::new(x as f32, (mid - CHIP / 2.0) as f32, step as f32, CHIP as f32)));
+            x += step;
         }
-        let r = chip(s, Hit::Search, x, mid, CHIP, !self.query.is_empty(), &|ink| draw::icon(s, &canvas, cfg, "search", 18.0, false, ink, x + CHIP / 2.0, mid));
-        self.hits.push((Hit::Search, r));
-        if self.items.is_empty() {
-            let msg = if self.all.is_empty() { "No pictures here" } else { "Nothing matches" };
-            draw::text(s, &canvas, cfg, msg, 16.0, Face::Text(480), ink, 0.0, cy, sw, pango::Alignment::Center);
-        } else if self.grid {
-            self.draw_grid(s, now, bar_y + BAR_H + 24.0, rise);
-        } else {
-            self.draw_carousel(s, now, cy, rise);
+        if out <= 0.01 {
+            return;
         }
-        if let Some(path) = self.items.get(self.pointed) {
-            let name = std::path::Path::new(path).file_stem().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-            let count = format!("{} / {}", self.pointed + 1, self.items.len());
-            let y = if self.grid { sh - 34.0 } else { cy + BIG_H / 2.0 + 30.0 };
-            draw::text(s, &canvas, cfg, &name, 14.0, Face::Text(520), ink, 0.0, y, sw, pango::Alignment::Center);
-            draw::text(s, &canvas, cfg, &count, 12.0, Face::Text(420), pal.ink_meta, 0.0, y + 20.0, sw, pango::Alignment::Center);
-        }
+        x += 4.0;
+        let query = self.query.clone();
+        // It slides out of the bar's end.
+        s.push_clip(&graphene::Rect::new(x as f32, y as f32, (SEARCH * out) as f32, BAR_H as f32));
+        let r = chip(s, Hit::Search, x, SEARCH, false, 0.07, &|_| {
+            draw::icon(s, &canvas, cfg, "search", 17.0, false, ink, x + 17.0, mid);
+            draw::text(s, &canvas, cfg, &query, 13.0, Face::Text(500), ink, x + 32.0, mid, SEARCH - 60.0, pango::Alignment::Left);
+            draw::icon(s, &canvas, cfg, "close", 15.0, false, pal.ink_meta, x + SEARCH - 16.0, mid);
+        });
         s.pop();
+        self.hits.push((Hit::Search, r));
     }
 
     fn draw_carousel(&mut self, s: &gtk::Snapshot, now: i64, cy: f64, rise: f64) {
@@ -1400,37 +1522,70 @@ impl State {
         }
     }
 
-    fn draw_grid(&mut self, s: &gtk::Snapshot, now: i64, top: f64, rise: f64) {
-        let (sw, sh) = self.size;
-        let cols = (((sw - 160.0) + GRID_GAP) / (GRID_W + GRID_GAP)).floor().clamp(2.0, 7.0) as usize;
-        let total_w = cols as f64 * (GRID_W + GRID_GAP) - GRID_GAP;
-        let left = ((sw - total_w) / 2.0).round();
-        let rows_visible = ((sh - top - 80.0) / (GRID_H + GRID_GAP)).floor().max(1.0);
-        let scroll = (self.scroll.value(now) - (rows_visible / 2.0).floor()).max(0.0);
-        let focus = self.focus.value(now);
-        s.push_clip(&graphene::Rect::new(0.0, top as f32, sw as f32, (sh - top - 70.0) as f32));
-        for (i, path) in self.items.iter().enumerate() {
-            let (row, col) = ((i / cols) as f64, (i % cols) as f64);
-            let y = top + (row - scroll) * (GRID_H + GRID_GAP) + (1.0 - rise) * 20.0;
-            if y + GRID_H < top - 10.0 || y > sh {
-                continue;
+    /// The pictures in the grid's panel, `dy` lower than they settle.
+    fn draw_grid(&mut self, s: &gtk::Snapshot, now: i64, grid: &Grid, dy: f64, pal: &kit::palette::Palette) {
+        let canvas = self.canvas.clone();
+        let app = self.app.clone();
+        let scroll = self.scroll.value(now).round();
+        let (top, high) = grid.view();
+        let (top, (cw, ch)) = (top + dy, grid.cell);
+        let radius = 13.0 * app.round();
+        let feel = self.feel.clone();
+        // The ring lies a little outside its picture.
+        s.push_clip(&graphene::Rect::new(grid.panel.0 as f32, top as f32 - 5.0, grid.panel.2 as f32, high as f32 + 5.0));
+        let items = self.items.clone();
+        for i in grid.seen(items.len(), scroll, 0) {
+            let path = &items[i];
+            let (x, y) = grid.at(i);
+            let y = (y - scroll + dy).round();
+            let hit = Hit::Card(i);
+            let glow = feel.glow(hit, now);
+            let card = rounded(x, y, cw, ch, radius);
+            feel::scaled(s, feel.scale(hit, feel::TILE, now), x + cw / 2.0, y + ch / 2.0, || {
+                draw::fill(s, &card, pal.ink_main.alpha(0.07));
+                s.push_rounded_clip(&card);
+                self.texture(s, path, x, y, cw, ch, now);
+                // Its name, for the one under the pointer or chosen.
+                let named = glow.max(if i == self.pointed { 1.0 } else { 0.0 });
+                if named > 0.01 {
+                    let foot = graphene::Rect::new(x as f32, (y + ch - 44.0) as f32, cw as f32, 44.0);
+                    let stop = |at: f32, a: f32| gsk::ColorStop::new(at, gdk::RGBA::new(0.0, 0.0, 0.0, a));
+                    s.push_opacity(named);
+                    s.append_linear_gradient(&foot, &graphene::Point::new(0.0, foot.y()), &graphene::Point::new(0.0, foot.y() + 44.0), &[stop(0.0, 0.0), stop(1.0, 0.66)]);
+                    draw::text(s, &canvas, &app.cfg, &name_of(path), 12.5, Face::Text(540), Rgb::new(1.0, 1.0, 1.0), x + 12.0, y + ch - 15.0, cw - 24.0, pango::Alignment::Left);
+                    s.pop();
+                }
+                s.pop();
+                if *path == self.original {
+                    let (bx, by) = (x + cw - 20.0, y + 20.0);
+                    draw::fill(s, &rounded(bx - 11.0, by - 11.0, 22.0, 22.0, 11.0), pal.accent);
+                    draw::icon(s, &canvas, &app.cfg, "check", 15.0, true, pal.on_accent, bx, by);
+                }
+            });
+            let seen = (y.max(top), (y + ch).min(top + high));
+            if seen.1 > seen.0 {
+                self.hits.push((hit, graphene::Rect::new(x as f32, seen.0 as f32, cw as f32, (seen.1 - seen.0) as f32)));
             }
-            let x = left + col * (GRID_W + GRID_GAP);
-            let near = (1.0 - (focus - i as f64).abs()).clamp(0.0, 1.0);
-            if near > 0.01 {
-                let ring = rounded(x - 3.0, y - 3.0, GRID_W + 6.0, GRID_H + 6.0, 16.0);
-                let c = gdk::RGBA::new(1.0, 1.0, 1.0, near as f32 * 0.9);
-                s.append_border(&ring, &[2.0; 4], &[c, c, c, c]);
-            }
-            let card = rounded(x, y, GRID_W, GRID_H, 13.0);
-            s.push_rounded_clip(&card);
-            s.append_color(&gdk::RGBA::new(0.08, 0.08, 0.09, 1.0), card.bounds());
-            self.texture(s, path, x, y, GRID_W, GRID_H, now);
-            s.pop();
-            self.hits.push((Hit::Card(i), *card.bounds()));
+        }
+        if !items.is_empty() {
+            let (x, y) = (self.ring_at.0.value(now), self.ring_at.1.value(now) - scroll + dy);
+            let ring = rounded(x - 3.0, y - 3.0, cw + 6.0, ch + 6.0, radius + 3.0);
+            s.append_border(&ring, &[2.0; 4], &[pal.ink_main.rgba(); 4]);
         }
         s.pop();
+        let reach = grid.reach(items.len());
+        if reach > 0.0 {
+            let track = high - INSET;
+            let bar = (track * high / (high + reach)).max(36.0);
+            let y = top + (track - bar) * (scroll / reach).clamp(0.0, 1.0);
+            draw::fill(s, &rounded(grid.panel.0 + grid.panel.2 - 9.0, y, 4.0, bar, 2.0), pal.ink_main.alpha(0.25));
+        }
     }
+}
+
+/// A picture's name as it's shown.
+fn name_of(path: &str) -> String {
+    std::path::Path::new(path).file_stem().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()
 }
 
 mod imp {
@@ -1486,7 +1641,7 @@ mod tests {
         assert_eq!(first.0[0], ("40".into(), "big"));
         let moved = Previews::new(&items, 43, None);
         assert!(!moved.keeps("40", "big") && moved.keeps("40", "side"));
-        let grid = Previews::new(&items, 43, Some(7));
+        let grid = Previews::new(&items, 43, Some(42..77));
         assert_eq!(grid.0.len(), 35);
         assert!(grid.keeps("43", "grid") && !grid.keeps("43", "side"));
         assert!(Previews::new(&[], 0, None).0.is_empty());
@@ -1512,6 +1667,29 @@ mod tests {
         let mut shown = list.clone();
         include_current(&mut shown, "/else/photo.png", None);
         assert_eq!(shown[0], "/else/photo.png");
+    }
+
+    #[test]
+    fn the_grid_fits_any_screen_and_scrolls_to_what_is_chosen() {
+        for (sw, sh) in [(800.0, 600.0), (1366.0, 768.0), (1920.0, 1080.0), (3440.0, 1440.0), (1080.0, 1920.0)] {
+            let grid = Grid::new(sw, sh);
+            let (x, y, w, h) = grid.panel;
+            assert!(x >= 0.0 && y >= 0.0 && x + w <= sw && y + h <= sh, "{sw}x{sh}");
+            let last = grid.at(grid.cols - 1).0 + grid.cell.0;
+            assert!(last <= x + w - INSET + 1.0 && last > x + w - INSET - grid.cols as f64, "{sw}x{sh} {last}");
+            for n in [1, 7, 90] {
+                for i in 0..n {
+                    let scroll = grid.showing(i, n, 0.0);
+                    assert!((0.0..=grid.reach(n)).contains(&scroll));
+                    let (top, high) = grid.view();
+                    let at = grid.at(i).1 - scroll;
+                    assert!(at >= top - 0.5 && at + grid.cell.1 <= top + high + 0.5, "{sw}x{sh} {i} of {n}");
+                    assert!(grid.seen(n, scroll, 0).contains(&i));
+                }
+            }
+            // What is in view already stays where it is.
+            assert_eq!(grid.showing(grid.cols - 1, 90, 0.0), 0.0);
+        }
     }
 
     #[test]
