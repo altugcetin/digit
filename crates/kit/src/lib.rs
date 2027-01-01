@@ -19,6 +19,7 @@ pub mod corners;
 pub mod distro;
 pub mod config;
 pub mod doctor;
+pub mod downloads;
 pub mod gpu;
 pub mod logo;
 pub mod drag;

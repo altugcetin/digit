@@ -1145,6 +1145,7 @@ fn dock(body: &gtk::Box, t: &toml::Table) {
     }
     toggle(&dock, "apps", "Apps button", &kit::keybinds::shown("appgrid").map_or(String::new(), |k| format!("{k} opens them too")), "dock_apps", prefs::get_bool(t, "dock_apps", true));
     toggle(&dock, "history", "Recent files", "", "dock_recent", prefs::get_bool(&t, "dock_recent", true));
+    toggle(&dock, "download", "Downloads", "Shows how far they are and opens the newest", "dock_downloads", prefs::get_bool(t, "dock_downloads", true));
     toggle(&dock, "notifications", "Notification badges", "", "dock_badges", prefs::get_bool(&t, "dock_badges", true));
 }
 

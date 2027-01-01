@@ -61,6 +61,7 @@ fn row_words(title: &str) -> &'static str {
         "Startup sound" => "notes music chime",
         "Trash" => "deleted files recycle bin",
         "Recent files" => "stack last used",
+        "Downloads" => "dock progress browser stack",
         "Notification badges" => "unread counts",
         "Apps button" => "launcher app grid",
         "Window placement" => "free floating tiled columns drag maximize half snap",

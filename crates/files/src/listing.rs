@@ -30,6 +30,8 @@ pub struct Listing {
     stale: Cell<u32>,
     /// The new folder's entries read while the old ones still show; `None` once swapped in.
     held: RefCell<Option<Vec<gio::FileInfo>>>,
+    /// Called as the new folder's entries take the place of the old ones.
+    entering: RefCell<Option<Box<dyn Fn()>>>,
 }
 
 /// How long the folder before stays on screen at most while the new one is read.
@@ -69,6 +71,7 @@ impl Listing {
             loading_changed: RefCell::new(Vec::new()),
             stale: Cell::new(0),
             held: RefCell::new(None),
+            entering: RefCell::new(None),
         })
     }
 
@@ -114,6 +117,15 @@ impl Listing {
 
     pub fn connect_loading_notify(&self, f: impl Fn() + 'static) {
         self.loading_changed.borrow_mut().push(Box::new(f));
+    }
+
+    pub fn connect_entering(&self, f: impl Fn() + 'static) {
+        *self.entering.borrow_mut() = Some(Box::new(f));
+    }
+
+    /// Drops what still shows of the folder before.
+    pub fn clear_stale(&self) {
+        self.store.splice(0, self.stale.replace(0), &[] as &[gio::FileInfo]);
     }
 
     fn set_loading(&self, on: bool) {
@@ -219,6 +231,9 @@ impl Listing {
     /// Puts the new folder's entries read so far in place of the old folder's, in one change.
     fn swap(&self) {
         let Some(held) = self.held.borrow_mut().take() else { return };
+        if let Some(f) = self.entering.borrow().as_ref() {
+            f();
+        }
         self.store.splice(0, self.stale.replace(0), &held);
     }
 

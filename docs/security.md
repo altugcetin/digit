@@ -171,3 +171,21 @@ And what's asked for is kept narrow:
   being previewed. Without `bwrap` installed, those thumbnails are skipped.
 - **"Show in folder"** requests from other apps (`org.freedesktop.FileManager1`) are
   answered only while Digit runs. The paths they send are opened as files, never run.
+
+## Downloads in the dock
+
+- No browser's own files are read, neither its history nor its list of downloads.
+- Browsers with KDE's Plasma Integration extension report their downloads to Digit over the
+  session's D-Bus, as `org.kde.JobViewServer`: name, folder, size and speed. The extension
+  sends the address too, which Digit ignores. Only the program that reported a download can
+  change or end it.
+- For other browsers Digit looks at the names and sizes of unfinished files (`.crdownload`,
+  `.part`) in your Downloads folder.
+- When a download begins, Digit asks the compositor where the focused window and the pointer
+  are, for the icon to fly from there.
+- The Download Center in Files asks the shell for this list over its socket, which only your
+  user can open. Pause, Resume and Cancel go only to the browser that reported the download.
+- The last 100 downloads that ended are remembered with name, place, size and time, in memory
+  only, until you log out or the shell restarts. **Clear** empties the list and deletes no files.
+- Nothing is saved, logged or sent. Turning **Downloads** off under Dock in Settings stops all
+  of it. Files then still lists unfinished files in the folder.

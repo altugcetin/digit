@@ -109,6 +109,12 @@ impl Lively {
         self.bounce.push(Bounce::new(key, now));
     }
 
+    /// A single hop, for something that finished.
+    pub(super) fn hop_once(&mut self, key: String, now: i64) {
+        self.bounce.retain(|b| b.key != key);
+        self.bounce.push(Bounce { key, start: now, end: now + HOP });
+    }
+
     /// The app has a window: its icon comes down from its hop and stays.
     pub(super) fn opened(&mut self, key: &str, now: i64) {
         self.bounce.iter_mut().filter(|b| b.key == key).for_each(|b| b.finish(now));

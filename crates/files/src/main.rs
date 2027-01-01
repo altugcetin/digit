@@ -2,6 +2,8 @@ mod ark;
 mod art;
 mod audio;
 mod fx;
+mod downloads;
+mod groups;
 mod info;
 mod listing;
 mod look;
@@ -25,7 +27,10 @@ fn alone(name: &str) -> bool {
     if std::env::var(MARK).is_ok_and(|v| v == name) {
         return true;
     }
-    let out = std::process::Command::new(std::env::current_exe().unwrap()).args(["--exact", name, "--nocapture"]).env(MARK, name).output().unwrap();
+    // With settings of its own, never the user's.
+    let config = std::env::temp_dir().join(format!("digit-alone-{}-{}", std::process::id(), name.replace(':', "-")));
+    let out = std::process::Command::new(std::env::current_exe().unwrap()).args(["--exact", name, "--nocapture"]).env(MARK, name).env("XDG_CONFIG_HOME", &config).output().unwrap();
+    let _ = std::fs::remove_dir_all(&config);
     assert!(out.status.success(), "{}\n{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
     false
 }
@@ -364,6 +369,9 @@ pub fn selection_changed(p: &Rc<Pane>) {
 }
 
 fn title_of(f: &gio::File) -> String {
+    if downloads::is(f) {
+        return "Download Center".into();
+    }
     if f.path().is_some_and(|p| p == glib::home_dir()) {
         return "Home".into();
     }
@@ -396,8 +404,18 @@ fn sync() {
         f.search.set_text(&p.query());
     }
     f.window.set_title(Some(&title_of(&p.location())));
+    // The Download Center is no folder to do these in.
+    for name in ["paste", "new-folder", "new-file", "terminal", "bookmark", "copy-path", "search", "sort", "view-grid", "view-list", "view-toggle", "zoom-in", "zoom-out"] {
+        if let Some(a) = f.window.lookup_action(name).and_downcast::<gio::SimpleAction>() {
+            a.set_enabled(!downloads::is(&p.location()));
+        }
+    }
     if let Some(a) = f.window.lookup_action("hidden").and_downcast::<gio::SimpleAction>() {
         a.set_state(&p.hidden().to_variant());
+    }
+    if let Some(a) = f.window.lookup_action("group").and_downcast::<gio::SimpleAction>() {
+        a.set_enabled(groups::can(&p.location()));
+        a.set_state(&groups::of(&p.location(), &groups::saved()).is_some().to_variant());
     }
 }
 
@@ -1005,6 +1023,19 @@ fn actions(window: &gtk::ApplicationWindow) {
         apply_sort(&v);
     });
     window.add_action(&sort);
+    let group = gio::SimpleAction::new_stateful("group", None, &false.to_variant());
+    group.connect_activate(|a, _| {
+        let Some(dir) = active().map(|p| p.location()).filter(groups::can) else { return };
+        let on = groups::of(&dir, &groups::saved()).is_none();
+        if let Err(e) = groups::save(&dir, on) {
+            return toast(&e);
+        }
+        a.set_state(&on.to_variant());
+        for p in panes().iter().filter(|p| p.location().equal(&dir)) {
+            p.sync_groups();
+        }
+    });
+    window.add_action(&group);
     let thumbs = gio::SimpleAction::new_stateful("thumbs", Some(glib::VariantTy::STRING), &kit::prefs::text(&kit::prefs::read(), "files_thumbnails", "local").to_variant());
     thumbs.connect_activate(|a, v| {
         let Some(v) = v.and_then(|v| v.get::<String>()) else { return };
@@ -1028,7 +1059,7 @@ fn transfer_other(moving: bool) {
         return;
     };
     let files = p.selected_files();
-    if files.is_empty() {
+    if files.is_empty() || downloads::is(&o.location()) {
         return;
     }
     if moving {
@@ -1207,6 +1238,7 @@ pub fn menu(p: &Rc<Pane>, at: Option<(f64, f64)>, items: bool) {
             .map(|(label, key)| act_with("sort", label, "win.sort", key.to_variant()))
             .collect();
         m.push(sub("sort", "Sort By", sorts));
+        m.push(act("calendar_month", "Group by Date", "win.group"));
         m.push(Item::Sep);
         m.push(act("info", "Get Info", "win.info"));
     }
@@ -1227,6 +1259,7 @@ fn app_menu() -> Vec<popup::Item> {
         Item::Sep,
         act("visibility", "Show Hidden Files", "win.hidden"),
         sub("sort", "Sort By", sorts.iter().map(|(g, l, k)| act_with(g, l, "win.sort", k.to_variant())).collect()),
+        act("calendar_month", "Group by Date", "win.group"),
         sub("image", "Thumbnails", thumbs.iter().map(|(g, l, k)| act_with(g, l, "win.thumbs", k.to_variant())).collect()),
         Item::Sep,
         act("undo", "Undo", "win.undo"),
@@ -1492,6 +1525,8 @@ label.fname {{ font-size: 13px; padding: 1px 7px; border-radius: 7px; }}
 gridview.grid > child:selected label.fname {{ background: {accent}; color: {on_accent}; }}
 columnview.list > header > button {{ background: transparent; border: none; box-shadow: none; color: {meta}; font-size: 12px; font-weight: 600; padding: 6px 10px; }}
 columnview.list > listview > row {{ border-radius: 10px; margin: 1px 6px; }}
+columnview.list > listview > header {{ background: transparent; padding: 0; }}
+label.group-title {{ font-size: 13px; font-weight: 600; color: {meta}; padding: 14px 18px 2px; }}
 popover.pm > contents {{ padding: 6px; border-radius: var(--r-pop); background: @d_pop; box-shadow: 0 10px 30px rgba(0,0,0,0.35), 0 0 0 1px alpha({main}, 0.07); }}
 button.pm-row {{ min-height: 30px; padding: 0 10px 0 8px; border-radius: max(4px, calc(var(--r-pop) - 6px)); border: none; box-shadow: none; background: transparent; color: {main}; }}
 button.pm-row {{ outline: none; }}
@@ -1538,6 +1573,10 @@ button.zoom-step .sym {{ font-size: 16px; }}
 .info-art {{ margin: 6px 0; }}
 .name.big {{ font-size: 17px; font-weight: 600; }}
 .job {{ padding: 6px 4px; }}
+.download {{ padding: 8px 10px; margin: 0 8px; border-radius: var(--r-ctl); transition: background-color 160ms ease; }}
+.download:hover {{ background: alpha({main}, 0.05); }}
+.download progressbar trough, .download progressbar progress {{ min-height: 6px; border-radius: 3px; }}
+.downloads-head {{ padding: 4px 8px 4px 18px; }}
 .jobs {{ background: @d_card; border-radius: var(--r-pop); padding: 8px 8px 8px 16px; margin: 0 8px 8px 0; }}
 .jobs progressbar trough, .jobs progressbar progress, .info progressbar trough, .info progressbar progress {{ min-height: 6px; border-radius: 3px; }}
 .toast {{ background: @d_raised; color: {main}; border-radius: 999px; padding: 9px 18px; margin-bottom: 26px; box-shadow: 0 8px 24px rgba(0,0,0,0.5); }}

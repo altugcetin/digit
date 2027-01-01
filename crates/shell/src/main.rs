@@ -31,6 +31,7 @@ mod deskcards;
 mod deskicons;
 mod devices;
 mod dock;
+mod downloads;
 mod draw;
 mod emoji;
 mod feel;

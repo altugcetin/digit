@@ -94,7 +94,7 @@ impl Info {
                 let f = here.clone();
                 let picture = gtk::Image::new();
                 crate::art::set(&picture, &f, 128);
-                let name = f.query_info("standard::display-name", gio::FileQueryInfoFlags::NONE, None::<&gio::Cancellable>).map(|i| i.display_name().to_string()).unwrap_or_default();
+                let name = f.query_info("standard::display-name", gio::FileQueryInfoFlags::NONE, None::<&gio::Cancellable>).map(|i| i.display_name().to_string()).unwrap_or_else(|_| crate::title_of(&f));
                 head(&self.body, &picture, &name, "");
                 let facts = tile(&self.body, "");
                 if let Ok(fs) = f.query_filesystem_info("filesystem::free,filesystem::size,filesystem::type", None::<&gio::Cancellable>) {

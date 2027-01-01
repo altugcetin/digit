@@ -22,6 +22,7 @@ pub struct DockPrefs {
     pub drag_to_open: bool,
     pub trash: bool,
     pub recent: bool,
+    pub downloads: bool,
     pub trash_reveal: bool,
     pub badges: bool,
     pub icons: String,
@@ -171,6 +172,7 @@ impl From<&Config> for Prefs {
             drag_to_open: c.dock_drag_to_open,
             trash: c.dock_trash,
             recent: c.dock_recent,
+            downloads: c.dock_downloads,
             trash_reveal: c.dock_trash_reveal,
             badges: c.dock_badges,
             icons: c.dock_icons.clone(),
@@ -477,10 +479,10 @@ mod persistence_tests {
     }
 
     #[test]
-    fn trash_and_recent_default_on_and_change_dock_preferences() {
+    fn trash_recent_and_downloads_default_on_and_change_dock_preferences() {
         let mut config: Config = toml::from_str("").unwrap();
         let before = Prefs::from(&config).dock;
-        assert!(config.dock_trash && config.dock_recent && before.trash && before.recent);
+        assert!(config.dock_trash && config.dock_recent && before.trash && before.recent && before.downloads);
         update(&mut config, "dock_trash = false").unwrap();
         let trash_off = Prefs::from(&config).dock;
         assert!(!trash_off.trash && trash_off.recent);
@@ -489,6 +491,8 @@ mod persistence_tests {
         let recent_off = Prefs::from(&config).dock;
         assert!(recent_off.trash && !recent_off.recent);
         assert_ne!(before, recent_off);
+        update(&mut config, "dock_downloads = false").unwrap();
+        assert!(!Prefs::from(&config).dock.downloads);
     }
 
     #[test]

@@ -174,6 +174,13 @@ slate.
 without a display, for headless setups. `digit-settings --nvidia-env on` adds NVIDIA's
 variables to it, as the switch in Settings does.
 
+## Optional download progress
+
+The dock shows how much of a download has arrived in any browser. For the percentage and the
+time left, install `plasma-browser-integration` and the browser's
+[Plasma Integration](https://community.kde.org/Plasma/Browser_Integration) extension. It
+doesn't need Plasma to run.
+
 ## Optional RGB lighting
 
 RGB lighting is off until you turn it on. Install the native `openrgb` package

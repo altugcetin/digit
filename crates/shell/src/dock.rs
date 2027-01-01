@@ -119,6 +119,7 @@ fn target_window(windows: &[Window]) -> Option<Window> {
 enum Kind {
     App,
     Recent,
+    Downloads,
     Trash,
     /// The Apps button at the start, which opens the app grid.
     Apps,
@@ -127,6 +128,7 @@ enum Kind {
 const APPS: &str = "digit:apps";
 
 const RECENT: &str = "digit:recent";
+const DOWNLOADS: &str = "digit:downloads";
 const TRASH: &str = "digit:trash";
 
 struct Item {
@@ -180,6 +182,10 @@ struct State {
     /// Whether the Trash and Recent files stacks are shown, and whether the trash holds anything.
     trash: bool,
     recent: bool,
+    downloads: bool,
+    /// How far the downloads are, and whether their bar shows.
+    share: Tween,
+    bar: Tween,
     apps: bool,
     /// Raised over the app grid while it's open, and kept shown: the layer it had before.
     lifted: Option<Layer>,
@@ -195,7 +201,7 @@ struct State {
     trash_full: bool,
     trash_watch: Option<gio::FileMonitor>,
     /// When the Trash last swallowed something that flew into it.
-    gulp: Option<i64>,
+    gulp: Option<(Kind, i64)>,
     style: crate::art::Style,
     art: HashMap<String, gdk::Texture>,
     items: Vec<Item>,
@@ -663,6 +669,7 @@ pub fn apply(app: &Rc<App>) {
         if let Some(st) = old {
             teardown(&st);
             ONE.with(|one| one.borrow_mut().take());
+            crate::downloads::watch(false);
             App::trim();
         }
         crate::panel_corner::refresh(app);
@@ -709,6 +716,7 @@ pub fn apply(app: &Rc<App>) {
         s.badges = prefs.badges;
         s.trash = prefs.trash;
         s.recent = prefs.recent;
+        s.downloads = prefs.downloads;
         s.apps = prefs.apps;
         s.trash_reveal = prefs.trash_reveal;
         s.style = crate::art::Style::parse(&prefs.icons);
@@ -730,6 +738,7 @@ pub fn apply(app: &Rc<App>) {
     let triggers = extra.iter().flat_map(|m| crate::panel_corner::triggers(app, m)).collect();
     st.borrow_mut().panel_triggers = triggers;
     watch_trash(&st);
+    crate::downloads::watch(prefs.downloads);
     rebuild(&st);
     settle(&st);
     crate::panel_corner::refresh(app);
@@ -756,7 +765,7 @@ pub fn badges(app: &App) {
     }
     let counts = counts(app);
     let mut dirty = false;
-    for it in s.items.iter_mut() {
+    for it in s.items.iter_mut().filter(|i| i.kind != Kind::Downloads) {
         let n = counts.get(&it.name).copied().unwrap_or(0);
         dirty |= it.badge != n;
         it.badge = n;
@@ -778,6 +787,41 @@ fn counts(app: &App) -> HashMap<String, usize> {
     map
 }
 
+/// Downloads moved on, and those in `ended` are over: the bar and the number on the icon
+/// follow, and it hops for one that finished.
+pub fn downloads(ended: &[crate::downloads::Ended]) {
+    let Some(st) = current() else { return };
+    let list = crate::downloads::running();
+    {
+        let Ok(mut s) = st.try_borrow_mut() else { return };
+        let now = glib::monotonic_time();
+        if !list.is_empty() {
+            let share = crate::downloads::share(&list).unwrap_or(0.0);
+            // A bar that appears starts where it is.
+            if s.bar.target() < 0.5 {
+                s.share.set(share);
+            } else {
+                s.share.go(share, now, 400, motion::STANDARD);
+            }
+        }
+        s.bar.go(if list.is_empty() { 0.0 } else { 1.0 }, now, 240, motion::STANDARD);
+        if let Some(it) = s.items.iter_mut().find(|i| i.kind == Kind::Downloads) {
+            it.badge = waiting_badge(list.len());
+        }
+        s.paint.queue_draw();
+    }
+    kick(&st);
+    if ended.iter().any(|e| e.path.is_some()) {
+        answer(&st, Part::DockLaunch, |l, now| l.hop_once(DOWNLOADS.into(), now));
+    }
+    stack::follow(&list, ended);
+}
+
+/// One download has its bar. Only several need a number.
+fn waiting_badge(n: usize) -> usize {
+    if n > 1 { n } else { 0 }
+}
+
 /// Something just went to the trash from `at` (global logical coordinates, the item's centre)
 /// at `size` px: when the dock shows its Trash, the item flies into it. Returns whether it did.
 /// Digit's accent folder (as Files and the desktop draw it) as an icon for a trash flight.
@@ -788,7 +832,36 @@ pub fn folder_icon(glyph: &str, size: f64) -> Option<gio::Icon> {
 
 pub fn fly_to_trash(app: &Rc<App>, at: (f64, f64), size: f64, icon: Option<gio::Icon>) -> bool {
     let _ = app;
-    current().is_some_and(|st| stack::fly(&st, at, size, icon))
+    current().is_some_and(|st| stack::fly(&st, Kind::Trash, at, size, icon))
+}
+
+/// Downloads that just began fly into their icon, from where they were clicked.
+pub fn fly_to_downloads(names: Vec<String>) {
+    let Some(st) = current() else { return };
+    let Some(monitor) = st.borrow().window.monitor() else { return };
+    let (Some(output), geo) = (monitor.connector(), monitor.geometry()) else { return };
+    glib::spawn_future_local(async move {
+        let found = gio::spawn_blocking(move || {
+            if kit::wm::fullscreen_on(&output) {
+                return None;
+            }
+            let pointer = kit::wm::pointer_on(&output).map(|(x, y)| (x + geo.x() as f64, y + geo.y() as f64));
+            Some(clicked(kit::wm::windows().iter().find(|w| w.focused).and_then(|w| w.rect), pointer))
+        }).await;
+        let Ok(Some(at)) = found else { return };
+        // Without a place to fly from, the icon only swells.
+        let at = at.unwrap_or((f64::NEG_INFINITY, f64::NEG_INFINITY));
+        for name in names.iter().take(3) {
+            stack::fly(&st, Kind::Downloads, at, 64.0, Some(kit::recent::icon(std::path::Path::new(name))));
+        }
+    });
+}
+
+/// Where a click in the focused window `rect` was: at the pointer, or in the middle of the
+/// window when the pointer is elsewhere.
+fn clicked(rect: Option<(f64, f64, f64, f64)>, pointer: Option<(f64, f64)>) -> Option<(f64, f64)> {
+    let (x, y, w, h) = rect?;
+    Some(pointer.filter(|p| p.0 >= x && p.1 >= y && p.0 <= x + w && p.1 <= y + h).unwrap_or((x + w / 2.0, y + h / 2.0)))
 }
 
 /// Follow the trash so its dock icon shows whether it holds anything.
@@ -944,6 +1017,9 @@ fn build(app: &Rc<App>, geo: Geo, monitor: Option<&gdk::Monitor>, output: String
         badges: true,
         trash: false,
         recent: false,
+        downloads: false,
+        share: Tween::still(0.0),
+        bar: Tween::still(0.0),
         apps: false,
         lifted: None,
         dragged: 0,
@@ -1128,7 +1204,7 @@ fn wire(st: &Shared) {
             if ok {
                 kit::trash::put(paths);
                 if let Some(st) = weak.upgrade() {
-                    st.borrow_mut().gulp = Some(glib::monotonic_time());
+                    st.borrow_mut().gulp = Some((Kind::Trash, glib::monotonic_time()));
                     kick(&st);
                 }
             }
@@ -1195,9 +1271,10 @@ fn rebuild(st: &Shared) {
     if s.apps {
         items.insert(0, Item { kind: Kind::Apps, key: APPS.into(), name: "Apps".into(), entry: None, pinned: false, windows: Vec::new(), badge: 0 });
     }
-    for (on, kind, key, name) in [(s.recent, Kind::Recent, RECENT, "Recent Files"), (s.trash, Kind::Trash, TRASH, "Trash")] {
+    for (on, kind, key, name) in [(s.recent, Kind::Recent, RECENT, "Recent Files"), (s.downloads, Kind::Downloads, DOWNLOADS, "Downloads"), (s.trash, Kind::Trash, TRASH, "Trash")] {
         if on {
-            items.push(Item { kind, key: key.into(), name: name.into(), entry: None, pinned: false, windows: Vec::new(), badge: 0 });
+            let badge = if kind == Kind::Downloads { waiting_badge(crate::downloads::running().len()) } else { 0 };
+            items.push(Item { kind, key: key.into(), name: name.into(), entry: None, pinned: false, windows: Vec::new(), badge });
         }
     }
     // Resolve through GTK only after releasing the state borrow: lookups and
@@ -1214,6 +1291,7 @@ fn rebuild(st: &Shared) {
         let icon = match it.kind {
             Kind::App => it.entry.and_then(|i| list.get(i)?.icon.clone()),
             Kind::Recent => Some(crate::icons::stack_icon(&key, "digit-recent", &["folder-recent", "document-open-recent", "folder"])),
+            Kind::Downloads => Some(crate::icons::stack_icon(&key, "digit-downloads", &["folder-download", "folder-downloads", "folder"])),
             Kind::Trash if full => Some(crate::icons::stack_icon(&key, "digit-trash-full", &["user-trash-full", "user-trash"])),
             Kind::Trash => Some(crate::icons::stack_icon(&key, "digit-trash", &["user-trash"])),
             Kind::Apps => None,
@@ -1751,7 +1829,7 @@ fn activate(st: &Shared, i: usize) {
     }
     match kind {
         Kind::Trash => return kit::trash::open(),
-        Kind::Recent => return stack::open(st, i),
+        Kind::Recent | Kind::Downloads => return stack::open(st, i),
         Kind::Apps => return crate::appgrid::toggle(&app),
         // Opening an app from the dock closes the app grid over it, as macOS does.
         Kind::App => crate::appgrid::close_if_open(),
@@ -1891,11 +1969,14 @@ fn kick(st: &Shared) {
         if motion::reduced() {
             s.lively.still();
         }
-        let gulping = s.gulp.is_some_and(|t| now - t < stack::GULP);
+        let gulping = s.gulp.is_some_and(|(_, t)| now - t < stack::GULP);
         let busy = gulping || [&s.magnify, &s.shown, &s.tip].iter().any(|t| !t.settled(now))
             || s.slide.values().chain(s.appear.values()).chain(s.away.values()).any(|t| !t.settled(now))
             || s.landing.as_ref().is_some_and(|(_, t)| !t.settled(now))
-            || s.lively.busy(now);
+            || s.lively.busy(now)
+            || [&s.share, &s.bar].iter().any(|t| !t.settled(now))
+            // Its bar keeps moving while a size isn't known.
+            || s.shown.target() > 0.5 && !motion::reduced() && sweeping(&crate::downloads::running());
         if busy {
             return glib::ControlFlow::Continue;
         }
@@ -2062,7 +2143,8 @@ impl State {
             self.draw_item(s, item, a + slide, c + rise, *size, 1.0, &pal, now);
             self.draw_mark(s, &item.key, a + slide + size / 2.0, off, &pal, now);
             if self.hover == Some(i) {
-                let tip = if self.badges && item.badge > 0 { format!("{} · {} new notification{}", item.name, item.badge, if item.badge == 1 { "" } else { "s" }) } else { item.name.clone() };
+                let coming = if item.kind == Kind::Downloads { crate::downloads::running() } else { Vec::new() };
+                let tip = if !coming.is_empty() { crate::downloads::status(&coming) } else if self.badges && item.badge > 0 { format!("{} · {} new notification{}", item.name, item.badge, if item.badge == 1 { "" } else { "s" }) } else { item.name.clone() };
                 self.draw_tip(s, &tip, a + slide + size / 2.0, c + size, &pal, self.tip.value(now).clamp(0.0, 1.0));
             }
         }
@@ -2099,6 +2181,33 @@ impl State {
         }
     }
 
+    /// How far the downloads are, across the foot of their icon. Without a size, a piece of the
+    /// bar runs along it.
+    fn draw_bar(&self, s: &gtk::Snapshot, x: f64, y: f64, w: f64, now: i64) {
+        let on = self.bar.value(now).clamp(0.0, 1.0);
+        if on < 0.01 {
+            return;
+        }
+        let white = kit::palette::Rgb::new(1.0, 1.0, 1.0);
+        let h = (w * 0.09).max(4.0);
+        let (bx, by, bw) = (x + w * 0.16, y + w * 0.87 - h / 2.0, w * 0.68);
+        let list = crate::downloads::running();
+        let (from, len) = if crate::downloads::share(&list).is_some() || list.is_empty() {
+            (0.0, self.share.value(now).clamp(0.0, 1.0))
+        } else if motion::reduced() || !sweeping(&list) {
+            (0.0, 0.35)
+        } else {
+            let t = (now % 1_600_000) as f64 / 1_600_000.0;
+            (t * 1.35 - 0.35, 0.35)
+        };
+        s.push_opacity(on);
+        draw::fill(s, &draw::round(bx - 1.5, by - 1.5, bw + 3.0, h + 3.0, h / 2.0 + 1.5), kit::palette::Rgb::new(0.0, 0.0, 0.0).alpha(0.45));
+        s.push_rounded_clip(&gsk::RoundedRect::from_rect(graphene::Rect::new(bx as f32, by as f32, bw as f32, h as f32), (h / 2.0) as f32));
+        draw::fill(s, &draw::round(bx + from * bw, by, (len * bw).max(h), h, h / 2.0), white);
+        s.pop();
+        s.pop();
+    }
+
     fn icon_of(&self, item: &Item, size: f64, pal: &kit::palette::Palette) -> Option<gdk::Paintable> {
         let s = gtk::Snapshot::new();
         self.draw_icon(&s, item, 0.0, 0.0, size, pal);
@@ -2124,7 +2233,7 @@ impl State {
     #[allow(clippy::too_many_arguments)]
     fn draw_item(&self, s: &gtk::Snapshot, item: &Item, a: f64, c: f64, size: f64, alpha: f64, pal: &kit::palette::Palette, now: i64) {
         let grow = self.appear.get(&item.key).map_or(1.0, |t| t.value(now).clamp(0.0, 1.0));
-        let gulp = if item.kind == Kind::Trash { self.gulp.map_or(0.0, |t| stack::gulp(now - t)) } else { 0.0 };
+        let gulp = self.gulp.filter(|(kind, _)| *kind == item.kind).map_or(0.0, |(_, t)| stack::gulp(now - t));
         let shown = size * (0.4 + 0.6 * grow) * (1.0 + gulp) * self.lively.scale(&item.key, now);
         let (a, c) = (a + (size - shown) / 2.0, c + (size - shown) / 2.0);
         let (x, y, w, _) = self.map(a, c, shown, shown);
@@ -2135,6 +2244,9 @@ impl State {
         let away = self.away.get(&item.key).map_or(0.0, |t| t.value(now));
         s.push_opacity((1.0 - 0.5 * away) * self.lively.opacity(&item.key, now));
         self.draw_icon(s, item, x, y, w, pal);
+        if item.kind == Kind::Downloads {
+            self.draw_bar(s, x, y, w, now);
+        }
         s.pop();
         if self.badges && item.badge > 0 {
             let text = if item.badge > 99 { "99+".to_string() } else { item.badge.to_string() };
@@ -2175,6 +2287,11 @@ impl State {
     }
 }
 
+/// Whether the bar runs along without a share to show.
+fn sweeping(list: &[crate::downloads::Running]) -> bool {
+    crate::downloads::share(list).is_none() && list.iter().any(|r| !r.waiting && !r.paused)
+}
+
 #[derive(Clone)]
 enum Act {
     Focus(Window),
@@ -2184,8 +2301,10 @@ enum Act {
     OpenTrash,
     /// Asks once: the first click turns the row into a confirmation.
     EmptyTrash(bool),
-    Stack,
-    OpenRecent,
+    Stack(Kind),
+    /// Opens a folder in Files.
+    Folder(String),
+    OpenLatest,
 }
 
 struct Menu {
@@ -2231,8 +2350,13 @@ fn open_menu(st: &Shared, i: usize) {
                 }
             }
             Kind::Recent => {
-                rows.push(("Show Recent Files".into(), Act::Stack, false));
-                rows.push(("Open in Files".into(), Act::OpenRecent, false));
+                rows.push(("Show Recent Files".into(), Act::Stack(Kind::Recent), false));
+                rows.push(("Open in Files".into(), Act::Folder(stack::place(Kind::Recent)), false));
+            }
+            Kind::Downloads => {
+                rows.push(("Show Downloads".into(), Act::Stack(Kind::Downloads), false));
+                rows.push((stack::all(Kind::Downloads).into(), Act::Folder(stack::place(Kind::Downloads)), false));
+                rows.push(("Open Latest".into(), Act::OpenLatest, false));
             }
             Kind::App | Kind::Apps => {}
         }
@@ -2419,14 +2543,21 @@ fn run(m: &Rc<RefCell<Menu>>, r: usize) {
         }
         Act::OpenTrash => kit::trash::open(),
         Act::EmptyTrash(_) => kit::trash::empty(),
-        Act::Stack => {
-            let at = st.borrow().items.iter().position(|i| i.kind == Kind::Recent);
+        Act::Stack(kind) => {
+            let at = st.borrow().items.iter().position(|i| i.kind == kind);
             if let Some(i) = at {
                 stack::open(&st, i);
             }
         }
-        Act::OpenRecent => {
-            let _ = gio::Subprocess::newv(&[std::ffi::OsStr::new("digit-files"), std::ffi::OsStr::new("recent:///")], gio::SubprocessFlags::NONE);
+        Act::Folder(place) => stack::show_place(&place),
+        Act::OpenLatest => {
+            glib::spawn_future_local(async {
+                let folder = crate::downloads::folder();
+                let latest = gio::spawn_blocking(move || crate::downloads::latest(&folder, 1).into_iter().next().map(|l| l.0)).await.ok().flatten();
+                if let Some(path) = latest {
+                    stack::launch(&gio::File::for_path(path).uri());
+                }
+            });
         }
     }
 }
@@ -2497,6 +2628,7 @@ mod layout_tests {
         out.extend([KEPT].repeat(kept));
         out.extend([OPEN].repeat(open));
         out.extend(recent.then_some((Kind::Recent, false)));
+        out.extend((recent && trash).then_some((Kind::Downloads, false)));
         out.extend(trash.then_some((Kind::Trash, false)));
         out
     }
@@ -2572,5 +2704,14 @@ mod shortcut_tests {
         assert_eq!(shown_mode("off".into(), true), "off");
         assert!(wanted("toggle", false) && !wanted("toggle", true));
         assert!(wanted("show", true) && !wanted("hide", true));
+    }
+
+    #[test]
+    fn a_download_flies_from_the_pointer_or_the_middle_of_its_window() {
+        let rect = Some((100.0, 50.0, 800.0, 600.0));
+        assert_eq!(clicked(rect, Some((850.0, 600.0))), Some((850.0, 600.0)));
+        assert_eq!(clicked(rect, Some((950.0, 600.0))), Some((500.0, 350.0)));
+        assert_eq!(clicked(rect, None), Some((500.0, 350.0)));
+        assert_eq!(clicked(None, Some((850.0, 600.0))), None, "niri doesn't tell where windows are");
     }
 }

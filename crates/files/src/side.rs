@@ -205,6 +205,9 @@ impl Side {
             if let Some(f) = special(d) {
                 places.push((icon.into(), label.into(), f));
             }
+            if d == glib::UserDirectory::Downloads {
+                places.push(("downloading".into(), "Download Center".into(), crate::downloads::place()));
+            }
         }
         places.push(("schedule".into(), "Recent".into(), gio::File::for_uri("recent:///")));
         places.push(("delete".into(), "Trash".into(), gio::File::for_uri("trash:///")));
@@ -363,7 +366,7 @@ impl Side {
             row.add_css_class("device");
         }
         // Files go to any folder here, drives' own among them. Recent holds none itself.
-        if let Some(dest) = place.filter(|f| f.uri_scheme().is_none_or(|s| s != "recent")) {
+        if let Some(dest) = place.filter(|f| f.uri_scheme().is_none_or(|s| s != "recent" && s != "digit-downloads")) {
             let trash = dest.uri_scheme().is_some_and(|s| s == "trash");
             let drop = gtk::DropTarget::new(gdk::FileList::static_type(), gdk::DragAction::COPY | gdk::DragAction::MOVE);
             let to = dest.clone();

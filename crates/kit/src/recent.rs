@@ -47,12 +47,21 @@ fn read(file: &Path, cache: &Path, limit: usize) -> Vec<Recent> {
     let mut seen = HashSet::new();
     entries.into_iter().filter(|(path, _, _)| seen.insert(path.clone())).take(limit).map(|(path, uri, modified)| {
         let name = path.file_name().unwrap_or_default().to_string_lossy().into_owned();
-        let hash = glib::compute_checksum_for_string(glib::ChecksumType::Md5, uri).unwrap();
-        let icon = ["large", "normal"].into_iter().map(|size| cache.join("thumbnails").join(size).join(format!("{hash}.png")))
-            .find(|p| p.is_file()).map(|p| gio::FileIcon::new(&gio::File::for_path(p)).upcast())
-            .unwrap_or_else(|| gio::content_type_get_icon(&gio::content_type_guess(Some(&path), None).0));
+        let icon = icon_in(cache, &path, uri);
         Recent { path, name, modified, icon }
     }).collect()
+}
+
+/// A file's thumbnail when it has one, or the icon of its type.
+pub fn icon(path: &Path) -> gio::Icon {
+    icon_in(&xdg("XDG_CACHE_HOME", ".cache"), path, &gio::File::for_path(path).uri())
+}
+
+fn icon_in(cache: &Path, path: &Path, uri: &str) -> gio::Icon {
+    let hash = glib::compute_checksum_for_string(glib::ChecksumType::Md5, uri).unwrap();
+    ["large", "normal"].into_iter().map(|size| cache.join("thumbnails").join(size).join(format!("{hash}.png")))
+        .find(|p| p.is_file()).map(|p| gio::FileIcon::new(&gio::File::for_path(p)).upcast())
+        .unwrap_or_else(|| gio::content_type_get_icon(&gio::content_type_guess(Some(path), None).0))
 }
 
 /// Watch the parent so atomic replacement of the XBEL file keeps being observed.

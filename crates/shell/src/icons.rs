@@ -4,6 +4,7 @@ use gtk::{gdk, gio, glib, prelude::*};
 const BUNDLED: &[(&str, &[u8])] = &[
     ("niri", include_bytes!("../../../data/icons/niri.svg")),
     ("digit-recent", include_bytes!("../../../data/icons/digit-recent.svg")),
+    ("digit-downloads", include_bytes!("../../../data/icons/digit-downloads.svg")),
     ("digit-trash", include_bytes!("../../../data/icons/digit-trash.svg")),
     ("digit-trash-full", include_bytes!("../../../data/icons/digit-trash-full.svg")),
 ];
@@ -118,7 +119,7 @@ mod tests {
         assert_eq!(first(Style::Light, "Papirus"), "digit-trash");
         assert_eq!(first(Style::Native, "Adwaita"), "digit-trash");
         assert_eq!(first(Style::Native, "Papirus"), "user-trash");
-        assert!(["digit-recent", "digit-trash", "digit-trash-full"].iter().all(|n| BUNDLED.iter().any(|b| b.0 == *n)));
+        assert!(["digit-recent", "digit-downloads", "digit-trash", "digit-trash-full"].iter().all(|n| BUNDLED.iter().any(|b| b.0 == *n)));
     }
 
     #[test]

@@ -155,6 +155,7 @@ pub fn open(files: &[gio::File]) {
 
 pub fn dropped(files: Vec<gio::File>, dest: &gio::File, copy: bool) {
     if is_trash(dest) { trash(files); return; }
+    if crate::downloads::is(dest) { return; }
     let dest = dest.clone();
     glib::spawn_future_local(async move {
         let target = dest.clone();

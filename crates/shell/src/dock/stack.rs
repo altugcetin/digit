@@ -1,7 +1,8 @@
-//! The dock's stacks: Recent Files fans out above its icon, and things sent to the trash fly
+//! The dock's stacks: Recent Files and Downloads fan out above their icons, and things sent to the trash fly
 //! into the Trash icon. Both draw in their own overlay on the dock's monitor.
 
 use super::{Kind, LIFT, Shared, Side, State, kick};
+use crate::downloads::{Ended, Running};
 use crate::draw::{self, Face};
 use crate::feel::{self, Feel};
 use crate::paint::Paint;
@@ -105,7 +106,7 @@ fn overlay(monitor: Option<&gdk::Monitor>, namespace: &str, keys: bool) -> (gtk:
 }
 
 // ---------------------------------------------------------------------------------------------
-// Recent Files
+// Recent Files and Downloads
 
 struct Entry {
     name: String,
@@ -113,9 +114,29 @@ struct Entry {
     icon: Option<gdk::Paintable>,
     /// The label's measured width, kept so drawing and hit tests never lay out text again.
     label: f64,
+    coming: Option<Coming>,
 }
 
+/// A download in the fan: still coming, or cancelled while the fan was open.
+struct Coming {
+    id: u64,
+    share: Option<f64>,
+    status: String,
+    cancelled: bool,
+}
+
+impl Coming {
+    fn of(r: &Running) -> Self {
+        let status = if r.paused { "Paused".into() } else if r.waiting { "Waiting".into() } else { r.short() };
+        Coming { id: r.id, share: r.share(), status, cancelled: false }
+    }
+}
+
+/// Room for a download's status after its name.
+const STATUS: f64 = 72.0;
+
 struct Stack {
+    kind: Kind,
     dock: Weak<RefCell<State>>,
     window: gtk::Window,
     scrim: gtk::Window,
@@ -124,7 +145,7 @@ struct Stack {
     /// Monitor size, and where this window's top-left sits on the monitor.
     screen: (f64, f64),
     origin: (f64, f64),
-    /// The Recent icon's centre and size when the stack opened (monitor coordinates).
+    /// The icon's centre and size when the stack opened (monitor coordinates).
     from: (f64, f64),
     size: f64,
     entries: Vec<Entry>,
@@ -141,7 +162,7 @@ thread_local! {
     static FX: RefCell<Option<Rc<RefCell<Fx>>>> = const { RefCell::new(None) };
 }
 
-/// What a stack slot holds: a file, or the last row that opens Recent in Files.
+/// What a stack slot holds: a file, or the last row that opens the place in Files.
 #[derive(Clone, Copy, PartialEq, Debug)]
 enum Slot {
     File(usize),
@@ -235,14 +256,31 @@ impl Stack {
             s.scale(scale as f32, scale as f32);
             let (text, icon) = match self.slot_kind(i) {
                 Slot::File(k) => (self.entries[k].name.as_str(), self.entries[k].icon.as_ref()),
-                Slot::More => ("Open in Files", None),
+                Slot::More => (all(self.kind), None),
             };
             // The label sits on the side of the tile away from the screen edge.
             let lw = self.label(i);
             let lx = if self.side == Side::Left { TILE / 2.0 + 10.0 } else { -TILE / 2.0 - 10.0 - lw };
             draw::fill(s, &draw::round(lx, -14.0, lw, 28.0, 14.0), pal.accent.mix(pal.body.alpha(1.0).mix(pal.ink_main, 0.9), glow));
-            draw::grown(scale, || draw::text(s, &self.paint, cfg, text, 13.0, Face::Text(520), pal.on_accent.mix(pal.ink_main, glow), lx + 12.0, 0.0, lw - 24.0, pango::Alignment::Left));
+            let coming = match self.slot_kind(i) {
+                Slot::File(k) => self.entries[k].coming.as_ref(),
+                Slot::More => None,
+            };
+            let room = lw - 24.0 - if coming.is_some() { STATUS } else { 0.0 };
+            draw::grown(scale, || draw::text(s, &self.paint, cfg, text, 13.0, Face::Text(520), pal.on_accent.mix(pal.ink_main, glow), lx + 12.0, 0.0, room, pango::Alignment::Left));
+            if let Some(c) = coming {
+                draw::grown(scale, || draw::text(s, &self.paint, cfg, &c.status, 12.5, Face::Number(500), pal.on_accent.mix(pal.ink_meta, glow), lx + lw - 12.0 - STATUS, 0.0, STATUS, pango::Alignment::Right));
+            }
             match (self.slot_kind(i), icon) {
+                (Slot::File(_), icon) if coming.is_some_and(|c| !c.cancelled) => {
+                    if let Some(icon) = icon {
+                        s.push_opacity(0.45);
+                        fit(s, icon, 0.0, 0.0, TILE);
+                        s.pop();
+                    }
+                    draw::fill(s, &draw::round(-18.0, -18.0, 36.0, 36.0, 18.0), pal.body.alpha(0.85));
+                    crate::control::ring(s, 0.0, 0.0, 13.0, coming.and_then(|c| c.share).unwrap_or(0.0), 3.5, pal.ink_main.alpha(0.2), pal.accent);
+                }
                 (Slot::File(_), Some(icon)) => fit(s, icon, 0.0, 0.0, TILE),
                 _ => {
                     draw::fill(s, &draw::round(-TILE / 2.0, -TILE / 2.0, TILE, TILE, TILE * 0.28), pal.raised);
@@ -266,7 +304,8 @@ fn light(m: &Rc<RefCell<Stack>>) {
     feel::run(&paint, &ticking, move |now| weak.upgrade().is_some_and(|m| m.try_borrow().map_or(true, |m| m.feel.busy(now))));
 }
 
-/// Opens the Recent Files stack above (or beside) dock item `i`; a second click closes it.
+/// Opens the stack of Recent Files or Downloads above (or beside) dock item `i`; a second click
+/// closes it.
 pub fn open(st: &Shared, i: usize) {
     if STACK.with(|s| s.borrow().is_some()) {
         close_stack();
@@ -274,46 +313,107 @@ pub fn open(st: &Shared, i: usize) {
     }
     super::close_menu();
     let now = glib::monotonic_time();
-    let (monitor, from, side) = {
+    let (monitor, from, side, kind) = {
         let s = st.borrow();
-        let Some((from, size)) = point(&s, i, now) else { return };
-        (s.window.monitor(), (from, size), s.geo.side)
+        let (Some((from, size)), Some(item)) = (point(&s, i, now), s.items.get(i)) else { return };
+        (s.window.monitor(), (from, size), s.geo.side, item.kind)
     };
     let weak = Rc::downgrade(st);
     glib::spawn_future_local(async move {
         // gio::Icon can't cross threads: carry the thumbnail path, or the icon's serialized form.
-        let recent = gio::spawn_blocking(|| {
-            kit::recent::list(MOST)
+        let folder = crate::downloads::folder();
+        let recent = gio::spawn_blocking(move || {
+            let found: Vec<_> = if kind == Kind::Downloads {
+                crate::downloads::latest(&folder, MOST).into_iter().map(|(path, icon)| {
+                    let name = path.file_name().unwrap_or_default().to_string_lossy().into_owned();
+                    (path, name, icon)
+                }).collect()
+            } else {
+                kit::recent::list(MOST).into_iter().map(|r| (r.path, r.name, r.icon)).collect()
+            };
+            found
                 .into_iter()
-                .map(|r| {
-                    let thumb = r.icon.downcast_ref::<gio::FileIcon>().and_then(|f| f.file().path());
-                    let icon = if thumb.is_some() { None } else { gio::prelude::IconExt::to_string(&r.icon).map(|s| s.to_string()) };
-                    (r.path, r.name, icon, thumb)
+                .map(|(path, name, icon)| {
+                    let thumb = icon.downcast_ref::<gio::FileIcon>().and_then(|f| f.file().path());
+                    let icon = if thumb.is_some() { None } else { gio::prelude::IconExt::to_string(&icon).map(|s| s.to_string()) };
+                    (path, name, icon, thumb)
                 })
                 .collect::<Vec<_>>()
         })
         .await
         .unwrap_or_default();
         let Some(st) = weak.upgrade() else { return };
-        show(&st, monitor, from, side, recent);
+        show(&st, monitor, from, side, kind, recent);
     });
 }
 
 type Found = (std::path::PathBuf, String, Option<String>, Option<std::path::PathBuf>);
 
-fn show(st: &Shared, monitor: Option<gdk::Monitor>, from: ((f64, f64), f64), side: Side, recent: Vec<Found>) {
+/// What a stack's last entry says.
+pub fn all(kind: Kind) -> &'static str {
+    if kind == Kind::Downloads { "Download Center" } else { "Open in Files" }
+}
+
+/// Where it goes in Files.
+pub fn place(kind: Kind) -> String {
+    if kind == Kind::Downloads { kit::downloads::CENTER.into() } else { "recent:///".into() }
+}
+
+pub fn show_place(uri: &str) {
+    let _ = gio::Subprocess::newv(&[std::ffi::OsStr::new("digit-files"), std::ffi::OsStr::new(uri)], gio::SubprocessFlags::NONE);
+}
+
+pub fn launch(uri: &str) {
+    gio::AppInfo::launch_default_for_uri_async(uri, None::<&gio::AppLaunchContext>, None::<&gio::Cancellable>, |r| {
+        if let Err(e) = r {
+            eprintln!("digit: open: {e}");
+        }
+    });
+}
+
+/// An open fan follows its downloads: how far they are, and how they ended.
+pub fn follow(list: &[Running], ended: &[Ended]) {
+    let Some(m) = STACK.with(|s| s.borrow().clone()) else { return };
+    let Ok(mut m) = m.try_borrow_mut() else { return };
+    for e in m.entries.iter_mut() {
+        let Some(c) = e.coming.as_mut() else { continue };
+        if let Some(r) = list.iter().find(|r| r.id == c.id) {
+            *c = Coming::of(r);
+        } else if let Some(end) = ended.iter().find(|x| x.id == c.id) {
+            match &end.path {
+                Some(path) => {
+                    e.uri = gio::File::for_path(path).uri().to_string();
+                    e.coming = None;
+                }
+                None => (c.cancelled, c.status) = (true, "Cancelled".into()),
+            }
+        }
+    }
+    m.paint.queue_draw();
+}
+
+#[allow(clippy::too_many_arguments)]
+fn show(st: &Shared, monitor: Option<gdk::Monitor>, from: ((f64, f64), f64), side: Side, kind: Kind, recent: Vec<Found>) {
     let Some(monitor) = monitor else { return };
     let geo = monitor.geometry();
     let screen = (geo.width() as f64, geo.height() as f64);
     let (from, size) = from;
     // On the bottom dock the fan must fit between the icon and the top of the screen.
     let room = if side == Side::Bottom { ((from.1 - size / 2.0 - 40.0) / STEP).floor().max(1.0) as usize } else { (screen.1 / STEP).floor().max(1.0) as usize };
-    let recent: Vec<Found> = recent.into_iter().take(room.saturating_sub(1).min(MOST)).collect();
+    let most = room.saturating_sub(1).min(MOST);
+    let coming: Vec<Running> = if kind == Kind::Downloads { crate::downloads::running().into_iter().take(most).collect() } else { Vec::new() };
+    let recent: Vec<Found> = recent.into_iter().take(most - coming.len()).collect();
     let app = st.borrow().app.clone();
     let measure = Paint::new(1, 1);
     let width = |text: &str| (draw::width(&measure, &app.cfg, text, 13.0, Face::Text(520)).ceil() + 24.0).min(260.0);
     let mut entries: Vec<Entry> = Vec::with_capacity(recent.len());
     let mut thumbs = Vec::new();
+    for r in &coming {
+        let icon = gio::content_type_get_icon(&gio::content_type_guess(Some(std::path::Path::new(&r.name)), None).0);
+        let label = (width(&r.name) + STATUS).min(260.0);
+        // Until it's finished there is only the folder to open.
+        entries.push(Entry { name: r.name.clone(), uri: String::new(), icon: paintable(&measure, Some(&icon), TILE), label, coming: Some(Coming::of(r)) });
+    }
     for (k, (path, name, icon, thumb)) in recent.into_iter().enumerate() {
         // Thumbnails are decoded off the main thread below; until then the file type's icon shows.
         let fallback = icon.and_then(|i| gio::Icon::for_string(&i).ok()).or_else(|| {
@@ -321,11 +421,11 @@ fn show(st: &Shared, monitor: Option<gdk::Monitor>, from: ((f64, f64), f64), sid
             Some(gio::content_type_get_icon(&kind))
         });
         if let Some(t) = thumb {
-            thumbs.push((k, t));
+            thumbs.push((coming.len() + k, t));
         }
-        entries.push(Entry { icon: paintable(&measure, fallback.as_ref(), TILE), uri: gio::File::for_path(&path).uri().to_string(), label: width(&name), name });
+        entries.push(Entry { icon: paintable(&measure, fallback.as_ref(), TILE), uri: gio::File::for_path(&path).uri().to_string(), label: width(&name), name, coming: None });
     }
-    let more = width("Open in Files");
+    let more = width(all(kind));
     // The window covers just the fan and the icon it grows from, so each frame repaints only that.
     let n = entries.len() + 1;
     let (mut x0, mut y0, mut x1, mut y1) = (from.0 - size / 2.0, from.1 - size / 2.0, from.0 + size / 2.0, from.1 + size / 2.0);
@@ -356,6 +456,7 @@ fn show(st: &Shared, monitor: Option<gdk::Monitor>, from: ((f64, f64), f64), sid
     window.set_child(Some(&paint));
     let scrim = crate::paint::scrim(Some(&monitor), close_stack);
     let stack = Rc::new(RefCell::new(Stack {
+        kind,
         dock: Rc::downgrade(st),
         window: window.clone(),
         scrim,
@@ -423,15 +524,10 @@ fn show(st: &Shared, monitor: Option<gdk::Monitor>, from: ((f64, f64), f64), sid
         };
         match picked {
             Some(uri) if uri.is_empty() => {
-                let _ = gio::Subprocess::newv(&[std::ffi::OsStr::new("digit-files"), std::ffi::OsStr::new("recent:///")], gio::SubprocessFlags::NONE);
+                let kind = m.borrow().kind;
+                show_place(&place(kind));
             }
-            Some(uri) => {
-                gio::AppInfo::launch_default_for_uri_async(&uri, None::<&gio::AppLaunchContext>, None::<&gio::Cancellable>, |r| {
-                    if let Err(e) = r {
-                        eprintln!("digit: recent: {e}");
-                    }
-                });
-            }
+            Some(uri) => launch(&uri),
             None => {}
         }
         close_stack();
@@ -520,6 +616,8 @@ pub fn close_stack() {
 // Into the Trash
 
 struct Flight {
+    /// The icon that takes it in.
+    into: Kind,
     from: (f64, f64),
     size: f64,
     icon: Option<gdk::Paintable>,
@@ -549,17 +647,17 @@ pub fn flight_size(size: f64) -> f64 {
     size.clamp(48.0, 128.0)
 }
 
-/// Sends an icon from `at` (global logical coordinates) into the dock's Trash. False when the
-/// dock shows no Trash, so the caller knows nothing visible happened.
-pub fn fly(st: &Shared, at: (f64, f64), size: f64, icon: Option<gio::Icon>) -> bool {
+/// Sends an icon from `at` (global logical coordinates) into the dock's Trash or Downloads.
+/// False when the dock doesn't show it, so the caller knows nothing visible happened.
+pub fn fly(st: &Shared, into: Kind, at: (f64, f64), size: f64, icon: Option<gio::Icon>) -> bool {
     let now = glib::monotonic_time();
     let (monitor, origin, hidden) = {
         let s = st.borrow();
-        if !s.items.iter().any(|i| i.kind == Kind::Trash) {
+        if !s.items.iter().any(|i| i.kind == into) {
             return false;
         }
         let hidden = s.shown.target() < 0.5;
-        if hidden && !s.trash_reveal {
+        if hidden && into == Kind::Trash && !s.trash_reveal {
             return false;
         }
         let Some(monitor) = s.window.monitor() else { return false };
@@ -567,7 +665,7 @@ pub fn fly(st: &Shared, at: (f64, f64), size: f64, icon: Option<gio::Icon>) -> b
         (monitor, (geo.x() as f64, geo.y() as f64, geo.width() as f64, geo.height() as f64), hidden)
     };
     if hidden {
-        // The dock slides in for the flight and hides again once the Trash has swallowed it.
+        // The dock slides in for the flight and hides again once the icon has swallowed it.
         {
             let mut s = st.borrow_mut();
             s.reveal = true;
@@ -578,8 +676,8 @@ pub fn fly(st: &Shared, at: (f64, f64), size: f64, icon: Option<gio::Icon>) -> b
     let from = (at.0 - origin.0, at.1 - origin.1);
     let inside = from.0 >= 0.0 && from.1 >= 0.0 && from.0 <= origin.2 && from.1 <= origin.3;
     if !inside || motion::reduced() {
-        // Nothing to fly across on this monitor: the Trash still takes it in.
-        st.borrow_mut().gulp = Some(now);
+        // Nothing to fly across on this monitor: the icon still takes it in.
+        st.borrow_mut().gulp = Some((into, now));
         kick(st);
         hide_later(st);
         return true;
@@ -610,7 +708,7 @@ pub fn fly(st: &Shared, at: (f64, f64), size: f64, icon: Option<gio::Icon>) -> b
     let queued = f.flights.iter().filter(|q| now - q.start < 60_000).count() as i64;
     let px = flight_size(size);
     let paintable = paintable(&f.paint, icon.as_ref(), px);
-    f.flights.push(Flight { from, size: px, icon: paintable, start: now + queued * 70_000, landed: false });
+    f.flights.push(Flight { into, from, size: px, icon: paintable, start: now + queued * 70_000, landed: false });
     true
 }
 
@@ -618,18 +716,18 @@ fn step(fx: &Rc<RefCell<Fx>>) -> glib::ControlFlow {
     let now = glib::monotonic_time();
     let (dock, landed, done, window) = {
         let mut f = fx.borrow_mut();
-        let mut landed = false;
+        let mut landed = None;
         for q in f.flights.iter_mut() {
             if !q.landed && now - q.start >= FLY {
                 q.landed = true;
-                landed = true;
+                landed = Some(q.into);
             }
         }
         f.flights.retain(|q| now - q.start < FLY + 16_000);
         (f.dock.upgrade(), landed, f.flights.is_empty(), f.window.clone())
     };
-    if landed && let Some(st) = &dock {
-        st.borrow_mut().gulp = Some(now);
+    if let (Some(into), Some(st)) = (landed, &dock) {
+        st.borrow_mut().gulp = Some((into, now));
         kick(st);
     }
     if done {
@@ -673,16 +771,15 @@ impl Fx {
         let Some(st) = self.dock.upgrade() else { return };
         let Ok(dock) = st.try_borrow() else { return };
         let now = glib::monotonic_time();
-        let Some(index) = dock.items.iter().position(|i| i.kind == Kind::Trash) else { return };
-        let Some((to, trash)) = point(&dock, index, now) else { return };
         for q in &self.flights {
+            let Some((to, icon)) = dock.items.iter().position(|i| i.kind == q.into).and_then(|index| point(&dock, index, now)) else { continue };
             let t = ((now - q.start) as f64 / FLY as f64).clamp(0.0, 1.0);
             if now < q.start {
                 continue;
             }
             let e = t * t * (3.0 - 2.0 * t);
             let (x, y) = arc(q.from, to, e);
-            let size = q.size + (trash * 0.45 - q.size) * e;
+            let size = q.size + (icon * 0.45 - q.size) * e;
             let alpha = if t < 0.82 { 1.0 } else { 1.0 - (t - 0.82) / 0.18 };
             s.push_opacity(alpha.clamp(0.0, 1.0));
             match &q.icon {

@@ -1,10 +1,12 @@
+use crate::downloads::Center;
+use crate::groups::{self, Dates, Page, Sections, Slice};
 use crate::{ops, search, thumbs};
 use gtk::{gdk, gio, glib, pango, prelude::*};
 use std::cell::{Cell, RefCell};
 use std::rc::{Rc, Weak};
 use std::time::{Duration, Instant};
 
-pub const ATTRS: &str = "standard::name,standard::display-name,standard::edit-name,standard::type,standard::size,standard::icon,standard::fast-content-type,standard::is-hidden,standard::is-backup,standard::is-symlink,standard::target-uri,time::modified,access::can-write,access::can-trash,access::can-rename,trash::orig-path,trash::deletion-date,unix::mode";
+pub const ATTRS: &str = "standard::name,standard::display-name,standard::edit-name,standard::type,standard::size,standard::icon,standard::fast-content-type,standard::is-hidden,standard::is-backup,standard::is-symlink,standard::target-uri,time::modified,time::created,access::can-write,access::can-trash,access::can-rename,trash::orig-path,trash::deletion-date,unix::mode";
 pub const SIZES: [i32; 6] = [40, 56, 72, 96, 128, 176];
 /// The list's icon sizes, in as many steps as the grid's: the slider walks either.
 pub const LIST_SIZES: [i32; 6] = [16, 22, 28, 34, 40, 48];
@@ -28,6 +30,10 @@ pub enum View {
 
 pub struct Pane {
     pub root: gtk::Box,
+    /// The Download Center, in place of the views, and what's coming in on top of Downloads.
+    pub center: Rc<Center>,
+    pub strip: Rc<Center>,
+    status_bar: gtk::Box,
     rename_generation: Cell<u64>,
     rename_layer: gtk::Overlay,
     /// The name being edited in place: it wraps onto more lines as the name needs.
@@ -41,6 +47,17 @@ pub struct Pane {
     pub sorted: gtk::SortListModel,
     /// `sorted`, with the folders opened in the list in place: what the views show.
     tree: gtk::TreeListModel,
+    /// The tree's rows in groups by date, when the folder is grouped.
+    sections: Sections,
+    dates: Rc<Dates>,
+    /// Puts the groups in order, before the folders and the column sorted by.
+    grouper: gtk::CustomSorter,
+    /// The icon view of a grouped folder, in place of `grid`.
+    page: Page,
+    /// The row a range picked with Shift starts from, in a grouped icon view.
+    anchor: Rc<Cell<u32>>,
+    /// Counts the scrolls to an item there, and whether the last is still on its way.
+    bringing: Rc<Cell<(u64, bool)>>,
     pub sel: gtk::MultiSelection,
     grid: gtk::GridView,
     list: gtk::ColumnView,
@@ -118,7 +135,11 @@ fn row_info(row: Option<glib::Object>) -> Option<gio::FileInfo> {
 
 fn position(item: &glib::WeakRef<glib::Object>) -> Option<u32> {
     let o = item.upgrade()?;
-    let pos = if let Some(li) = o.downcast_ref::<gtk::ListItem>() { li.position() } else { o.downcast_ref::<gtk::ColumnViewCell>()?.position() };
+    let pos = if let Some(li) = o.downcast_ref::<gtk::ListItem>() {
+        // In the grid of one group, among that group's.
+        let slice = kit::tag::get::<glib::WeakRef<Slice>>(li, "digit-slice").and_then(|s| s.upgrade());
+        slice.map_or(li.position(), |s| li.position().saturating_add(s.start()))
+    } else { o.downcast_ref::<gtk::ColumnViewCell>()?.position() };
     (pos != gtk::INVALID_LIST_POSITION).then_some(pos)
 }
 
@@ -344,8 +365,16 @@ impl Pane {
         let filtered = gtk::FilterListModel::new(Some(dir.model().clone()), Some(filter.clone()));
         // In one step: done in parts, a folder shows unsorted and then reorders before the eyes.
         let folders = sorter(|a, b| order(!is_dir(a), !is_dir(b)));
+        let dates = Rc::new(Dates::default());
+        dates.set(groups::of(start, &groups::saved()));
+        let d = dates.clone();
+        let grouper = sorter(move |a, b| if d.by().is_some() { order(d.rank(a), d.rank(b)) } else { gtk::Ordering::Equal });
         let multi = gtk::MultiSorter::new();
-        multi.append(folders);
+        multi.append(grouper.clone());
+        multi.append(folders.clone());
+        // A folder opened in place isn't grouped in itself.
+        let inner = gtk::MultiSorter::new();
+        inner.append(folders);
         let sorted = gtk::SortListModel::new(Some(filtered.clone()), Some(multi.clone()));
 
         // The list opens folders in place as a tree; the grid shows the same model with every
@@ -360,8 +389,9 @@ impl Pane {
                 p.before_change(removed, added);
             }
         });
-        let tree = gtk::TreeListModel::new(sorted.clone(), false, false, branch(filter.clone(), multi.clone()));
-        let sel = gtk::MultiSelection::new(Some(tree.clone()));
+        let tree = gtk::TreeListModel::new(sorted.clone(), false, false, branch(filter.clone(), inner.clone()));
+        let sections = Sections::new(&tree, dates.clone());
+        let sel = gtk::MultiSelection::new(Some(sections.clone()));
         let grid = gtk::GridView::new(Some(sel.clone()), None::<gtk::ListItemFactory>);
         grid.set_enable_rubberband(true);
         grid.set_max_columns(64);
@@ -380,6 +410,15 @@ impl Pane {
         ls.set_child(Some(&list));
         stack.add_named(&gs, Some("grid"));
         stack.add_named(&ls, Some("list"));
+        let ps = gtk::ScrolledWindow::new();
+        let page = Page::new(&ps.vadjustment());
+        // The page brings items into view itself. GTK would go back to the one in focus whenever
+        // it's scrolled out of a tall group.
+        let port = gtk::Viewport::new(None::<&gtk::Adjustment>, None::<&gtk::Adjustment>);
+        port.set_scroll_to_focus(false);
+        port.set_child(Some(&page));
+        ps.set_child(Some(&port));
+        stack.add_named(&ps, Some("groups"));
         let empty = gtk::Box::new(gtk::Orientation::Vertical, 8);
         empty.set_valign(gtk::Align::Center);
         empty.set_halign(gtk::Align::Center);
@@ -447,10 +486,16 @@ impl Pane {
         bar.append(&zoom_box);
         let root = gtk::Box::new(gtk::Orientation::Vertical, 0);
         root.add_css_class("pane");
+        let (center, strip) = (Center::new(&root, true), Center::new(&root, false));
+        root.append(&strip.root);
+        root.append(&center.root);
         root.append(&over);
         root.append(&bar);
         let p = Rc::new(Pane {
             root,
+            center,
+            strip,
+            status_bar: bar,
             rename_generation: Cell::new(0),
             rename_layer: over,
             editor,
@@ -462,6 +507,12 @@ impl Pane {
             filtered,
             sorted,
             tree,
+            sections,
+            dates,
+            grouper,
+            page,
+            anchor: Rc::default(),
+            bringing: Rc::default(),
             sel,
             grid,
             list,
@@ -500,14 +551,16 @@ impl Pane {
         *told.borrow_mut() = Rc::downgrade(&p);
         let columns = p.build_columns();
         if let Some(cs) = p.list.sorter() {
-            multi.append(cs);
+            multi.append(cs.clone());
+            inner.append(cs);
         }
         if let Some(c) = columns.first() {
             p.list.sort_by_column(Some(c), gtk::SortType::Ascending);
         }
         *p.columns.borrow_mut() = columns;
-        p.grid.set_factory(Some(&p.grid_factory()));
+        p.grid.set_factory(Some(&p.grid_factory(None)));
         p.drag_from(p.grid.upcast_ref());
+        p.drag_from(p.page.upcast_ref());
         p.drag_from(p.list.upcast_ref());
         p.wire();
         let v = match kit::prefs::text(&kit::prefs::read(), "files_view", "grid").as_str() {
@@ -515,7 +568,20 @@ impl Pane {
             _ => View::Grid,
         };
         p.set_view(v);
+        p.sync_center();
+        if crate::downloads::is(start) {
+            p.dir.set_file(None);
+        }
         p
+    }
+
+    /// Shows the Download Center or the views, as the place is.
+    fn sync_center(&self) {
+        let (dir, own) = (self.location(), crate::downloads::is(&self.location()));
+        self.rename_layer.set_visible(!own);
+        self.status_bar.set_visible(!own);
+        self.center.set_on(own);
+        self.strip.set_on(groups::downloads(&dir));
     }
 
     fn weak(self: &Rc<Self>) -> Weak<Pane> {
@@ -527,10 +593,7 @@ impl Pane {
         let Some(file) = file_of(&info) else { return };
         let Some(pos) = (0..self.tree.n_items()).find(|&i| self.info_at(i).and_then(|i| file_of(&i)).is_some_and(|f| f.equal(&file))) else { return };
         // Reveal without a deferred row-focus request stealing the editor's focus.
-        match self.view.get() {
-            View::Grid => self.grid.scroll_to(pos, gtk::ListScrollFlags::empty(), None),
-            View::List => self.list.scroll_to(pos, None::<&gtk::ColumnViewColumn>, gtk::ListScrollFlags::empty(), None),
-        }
+        self.scroll_to(pos, gtk::ListScrollFlags::empty());
         self.editor.remove_css_class("error");
         self.editor.buffer().set_text(&info.display_name());
         *self.renaming.borrow_mut() = Some(info.clone());
@@ -673,11 +736,16 @@ impl Pane {
         out
     }
 
-    fn grid_factory(self: &Rc<Self>) -> gtk::SignalListItemFactory {
+    /// Makes the items of `grid`, or of the grid of one group.
+    fn grid_factory(self: &Rc<Self>, slice: Option<&Slice>) -> gtk::SignalListItemFactory {
         let f = gtk::SignalListItemFactory::new();
         let me = self.weak();
+        let slice = slice.map(|s| s.downgrade());
         f.connect_setup(move |_, o| {
             let Some(item) = o.downcast_ref::<gtk::ListItem>() else { return };
+            if let Some(slice) = &slice {
+                kit::tag::set(item, "digit-slice", slice.clone());
+            }
             let b = gtk::Box::new(gtk::Orientation::Vertical, 3);
             b.add_css_class("cell");
             b.set_valign(gtk::Align::Start);
@@ -956,7 +1024,7 @@ impl Pane {
     }
 
     fn sync_drag_opacity(&self) {
-        for view in [self.grid.upcast_ref(), self.list.upcast_ref()] {
+        for view in [self.grid.upcast_ref(), self.page.upcast_ref(), self.list.upcast_ref()] {
             for (pos, widget) in item_widgets(view) {
                 if let Some(info) = self.info_at(pos) {
                     let opacity = self.item_opacity(&info);
@@ -1210,6 +1278,29 @@ impl Pane {
                 p.activate(pos);
             }
         });
+        let me = self.weak();
+        self.sel.connect_items_changed(move |_, _, _, _| {
+            if let Some(p) = me.upgrade().filter(|p| p.paged()) {
+                p.page.follow(&p.sections.spans());
+            }
+        });
+        // As the folder opened takes the place of the one before, which kept its own groups.
+        let me = self.weak();
+        self.dir.connect_entering(move || {
+            if let Some(p) = me.upgrade() {
+                p.regroup(p.grouping());
+            }
+        });
+        // Past midnight today's files are yesterday's.
+        let me = self.weak();
+        glib::timeout_add_seconds_local(60, move || {
+            let Some(p) = me.upgrade() else { return glib::ControlFlow::Break };
+            if p.dates.today() && p.dates.by().is_some() {
+                p.reorder();
+            }
+            glib::ControlFlow::Continue
+        });
+        self.wire_page();
         // Incremental filtering/sorting can settle after DirectoryList finishes.
         // Keep a pending reveal until both models have processed the directory.
         let me = self.weak();
@@ -1237,7 +1328,7 @@ impl Pane {
             }
         });
         // Scrolled while a folder is still read: it stays where it was taken.
-        for view in [self.grid.upcast_ref::<gtk::Widget>(), self.list.upcast_ref()] {
+        for view in [self.grid.upcast_ref::<gtk::Widget>(), self.page.upcast_ref(), self.list.upcast_ref()] {
             let wheel = gtk::EventControllerScroll::new(gtk::EventControllerScrollFlags::VERTICAL);
             wheel.set_propagation_phase(gtk::PropagationPhase::Capture);
             let me = self.weak();
@@ -1269,7 +1360,7 @@ impl Pane {
             }
         });
         self.root.add_controller(hover);
-        for w in [self.grid.clone().upcast::<gtk::Widget>(), self.list.clone().upcast::<gtk::Widget>()] {
+        for w in [self.grid.clone().upcast::<gtk::Widget>(), self.page.clone().upcast(), self.list.clone().upcast::<gtk::Widget>()] {
             let click = gtk::GestureClick::new();
             click.set_button(0);
             let me = self.weak();
@@ -1412,11 +1503,285 @@ impl Pane {
     }
 
     pub fn reveal(&self, pos: u32) {
-        let flags = gtk::ListScrollFlags::FOCUS | gtk::ListScrollFlags::SELECT;
+        self.scroll_to(pos, gtk::ListScrollFlags::FOCUS | gtk::ListScrollFlags::SELECT);
+    }
+
+    fn scroll_to(&self, pos: u32, flags: gtk::ListScrollFlags) {
         match self.view.get() {
+            View::Grid if self.paged() => self.bring(pos, flags),
             View::Grid => self.grid.scroll_to(pos, flags, None),
             View::List => self.list.scroll_to(pos, None::<&gtk::ColumnViewColumn>, flags, None),
         }
+    }
+
+    fn to_top(&self) {
+        self.scroll_to(0, gtk::ListScrollFlags::empty());
+        if self.view.get() == View::List && self.list.header_factory().is_some() {
+            // GTK puts the first file at the top, its group's title just above the view.
+            let frames = Cell::new(0);
+            self.list.add_tick_callback(move |list, _| {
+                if let Some(v) = list.vadjustment() {
+                    v.set_value(0.0);
+                }
+                frames.set(frames.get() + 1);
+                if frames.get() < 3 { glib::ControlFlow::Continue } else { glib::ControlFlow::Break }
+            });
+        }
+    }
+
+    /// Scrolls the page of groups to `pos`. Its grids can't: they don't scroll themselves.
+    fn bring(&self, pos: u32, flags: gtk::ListScrollFlags) {
+        if self.page.grid_at(pos).is_none() {
+            // The first of a new group, whose grid is made in a moment: shown then.
+            if flags.contains(gtk::ListScrollFlags::SELECT) {
+                *self.pending.borrow_mut() = self.info_at(pos).and_then(|i| i.name().to_str().map(str::to_string));
+            }
+            return;
+        }
+        if flags.contains(gtk::ListScrollFlags::SELECT) {
+            self.anchor.set(pos);
+            self.sel.select_item(pos, true);
+        }
+        let focus = flags.contains(gtk::ListScrollFlags::FOCUS);
+        let found = move |page: &Page| {
+            if !page.placed() {
+                return false;
+            }
+            let Some((_, w)) = item_widgets(page.upcast_ref()).into_iter().find(|(p, w)| *p == pos && w.is_mapped() && w.width() > 0) else { return false };
+            page.show(&w);
+            if focus && let Some(child) = w.parent() {
+                child.grab_focus();
+            }
+            true
+        };
+        // A newer one takes over from one still on its way.
+        let turn = self.bringing.get().0 + 1;
+        self.bringing.set((turn, false));
+        if found(&self.page) {
+            return;
+        }
+        self.bringing.set((turn, true));
+        // Too far down for its grid to have made it, or not laid out yet: near it first, then to
+        // it once it's there.
+        if self.page.placed() {
+            self.page.aim(pos, self.columns_across());
+        }
+        let (frames, bringing) = (Cell::new(0), self.bringing.clone());
+        self.page.add_tick_callback(move |page, _| {
+            if bringing.get().0 != turn {
+                return glib::ControlFlow::Break;
+            }
+            frames.set(frames.get() + 1);
+            if !found(page) && frames.get() < 20 {
+                return glib::ControlFlow::Continue;
+            }
+            bringing.set((turn, false));
+            glib::ControlFlow::Break
+        });
+    }
+
+    /// How the folder shown is to be grouped now. A search shows a plain list, and so does an
+    /// icon view of very many files.
+    fn grouping(&self) -> Option<groups::By> {
+        if !self.query.borrow().is_empty() || self.view.get() == View::Grid && self.sorted.n_items() > groups::MOST {
+            return None;
+        }
+        groups::of(&self.location(), &groups::saved())
+    }
+
+    /// Whether the icon view is in groups.
+    fn paged(&self) -> bool {
+        self.view.get() == View::Grid && self.dates.by().is_some()
+    }
+
+    /// Groups the folder as its setting says, keeping what's picked.
+    pub fn sync_groups(self: &Rc<Self>) {
+        // The folder before still shows: it's regrouped as the next one takes its place.
+        if !self.dir.swapping() {
+            self.regroup(self.grouping());
+        }
+        self.arrange();
+    }
+
+    fn regroup(self: &Rc<Self>, by: Option<groups::By>) {
+        if by == self.dates.by() {
+            return;
+        }
+        self.dir.clear_stale();
+        self.dates.set(by);
+        if self.paged() {
+            // Before the new order, which it would take in for nothing.
+            self.grid.set_model(None::<&gtk::MultiSelection>);
+        }
+        self.reorder();
+        self.arrange();
+    }
+
+    /// Puts the files in the order of their groups again.
+    fn reorder(self: &Rc<Self>) {
+        let picked: std::collections::HashSet<String> = self.selected_files().iter().map(|f| f.uri().to_string()).collect();
+        let hush = self.hush.replace(true);
+        self.grouper.changed(gtk::SorterChange::Different);
+        self.sections.regroup();
+        self.hush.set(hush);
+        if !picked.is_empty() {
+            let set = gtk::Bitset::new_empty();
+            (0..self.tree.n_items()).filter(|i| self.info_at(*i).and_then(|i| file_of(&i)).is_some_and(|f| picked.contains(f.uri().as_str()))).for_each(|i| {
+                set.add(i);
+            });
+            self.sel.set_selection(&set, &gtk::Bitset::new_range(0, self.tree.n_items()));
+        }
+        self.after_change();
+    }
+
+    /// Shows the plain grid or the one in groups, and the list's titles.
+    fn arrange(self: &Rc<Self>) {
+        let paged = self.paged();
+        if paged {
+            self.grid.set_model(None::<&gtk::MultiSelection>);
+            let me = self.weak();
+            self.page.fill(&self.sections.spans(), &self.sel, &self.anchor, |r| self.dates.title(r), |slice| {
+                let grid = gtk::GridView::new(Some(slice.clone()), None::<gtk::ListItemFactory>);
+                grid.set_enable_rubberband(true);
+                grid.set_max_columns(64);
+                grid.set_min_columns(1);
+                grid.add_css_class("grid");
+                if let Some(p) = me.upgrade() {
+                    grid.set_factory(Some(&p.grid_factory(Some(slice))));
+                }
+                let (me, slice) = (me.clone(), slice.downgrade());
+                grid.connect_activate(move |_, pos| {
+                    if let (Some(p), Some(s)) = (me.upgrade(), slice.upgrade()) {
+                        p.activate(s.start() + pos);
+                    }
+                });
+                grid
+            });
+        } else {
+            self.page.fill(&[], &self.sel, &self.anchor, |_| String::new(), |_| unreachable!("no group is made of none"));
+            if self.grid.model().is_none() {
+                self.grid.set_model(Some(&self.sel));
+            }
+        }
+        // The other of the two may be showing.
+        let (from, to) = if paged { ("grid", "groups") } else { ("groups", "grid") };
+        if self.stack.visible_child_name().as_deref() == Some(from) {
+            self.stack.set_visible_child_name(to);
+        }
+        let titled = self.view.get() == View::List && self.dates.by().is_some();
+        if titled != self.list.header_factory().is_some() {
+            let top = self.list.vadjustment().is_none_or(|v| v.value() < 1.0);
+            self.list.set_header_factory(titled.then(|| self.title_factory()).as_ref());
+            if top && titled && self.sorted.n_items() > 0 {
+                self.to_top();
+            }
+        }
+    }
+
+    fn title_factory(self: &Rc<Self>) -> gtk::SignalListItemFactory {
+        let f = gtk::SignalListItemFactory::new();
+        f.connect_setup(|_, o| {
+            let Some(header) = o.downcast_ref::<gtk::ListHeader>() else { return };
+            let l = kit::ui::text("", "group-title");
+            l.set_xalign(0.0);
+            header.set_child(Some(&l));
+        });
+        let me = self.weak();
+        f.connect_bind(move |_, o| {
+            let Some(header) = o.downcast_ref::<gtk::ListHeader>() else { return };
+            if let (Some(p), Some(l)) = (me.upgrade(), header.child().and_downcast::<gtk::Label>()) {
+                l.set_text(&p.sections.title_at(header.start()));
+            }
+        });
+        f
+    }
+
+    /// The row in focus in the grouped icon view.
+    fn focused(&self) -> Option<u32> {
+        let focus = self.root.root()?.focus().filter(|f| f.is_ancestor(&self.page))?;
+        item_widgets(&focus).first().map(|(pos, _)| *pos)
+    }
+
+    /// Shift+click and the arrow keys, from one group's grid to the next: each grid only knows
+    /// its own items.
+    fn wire_page(self: &Rc<Self>) {
+        let click = gtk::GestureClick::new();
+        click.set_propagation_phase(gtk::PropagationPhase::Capture);
+        let me = self.weak();
+        click.connect_pressed(move |g, _, x, y| {
+            let Some(p) = me.upgrade() else { return };
+            let mods = g.current_event_state();
+            let Some(pos) = Pane::item_at(p.page.upcast_ref(), x, y).filter(|_| mods.contains(gdk::ModifierType::SHIFT_MASK)) else { return };
+            g.set_state(gtk::EventSequenceState::Claimed);
+            crate::focus_pane(&p);
+            p.extend_to(pos, mods.contains(gdk::ModifierType::CONTROL_MASK));
+        });
+        self.page.add_controller(click);
+        let keys = gtk::EventControllerKey::new();
+        keys.set_propagation_phase(gtk::PropagationPhase::Capture);
+        let me = self.weak();
+        keys.connect_key_pressed(move |_, key, _, mods| {
+            let Some(p) = me.upgrade() else { return glib::Propagation::Proceed };
+            if mods.intersects(gdk::ModifierType::CONTROL_MASK | gdk::ModifierType::ALT_MASK) || p.renaming.borrow().is_some() {
+                return glib::Propagation::Proceed;
+            }
+            if matches!(key, gdk::Key::Tab | gdk::Key::ISO_Left_Tab) {
+                // Once GTK has moved the focus to the next group.
+                let me = me.clone();
+                glib::idle_add_local_once(move || {
+                    if let Some(p) = me.upgrade() && let Some(pos) = p.focused() {
+                        p.scroll_to(pos, gtk::ListScrollFlags::empty());
+                    }
+                });
+                return glib::Propagation::Proceed;
+            }
+            if p.move_by(key, mods.contains(gdk::ModifierType::SHIFT_MASK)) { glib::Propagation::Stop } else { glib::Propagation::Proceed }
+        });
+        self.page.add_controller(keys);
+    }
+
+    /// Picks from where the last pick was to `pos`, as well as what's picked with `add`.
+    fn extend_to(&self, pos: u32, add: bool) {
+        let from = self.anchor.get().min(self.tree.n_items().saturating_sub(1));
+        self.sel.select_range(from.min(pos), from.abs_diff(pos) + 1, !add);
+        self.scroll_to(pos, gtk::ListScrollFlags::FOCUS);
+    }
+
+    /// Follows an arrow key in the grouped icon view. Returns whether it was one.
+    fn move_by(&self, key: gdk::Key, extend: bool) -> bool {
+        use gdk::Key;
+        let key = match key {
+            Key::KP_Left => Key::Left,
+            Key::KP_Right => Key::Right,
+            Key::KP_Up => Key::Up,
+            Key::KP_Down => Key::Down,
+            k => k,
+        };
+        if !matches!(key, Key::Left | Key::Right | Key::Up | Key::Down | Key::Home | Key::End) {
+            return false;
+        }
+        let Some(pos) = self.focused().or_else(|| self.selected_position()) else { return false };
+        if let Some(to) = groups::step(&self.sections.spans(), self.columns_across(), pos, key) {
+            if extend {
+                self.extend_to(to, false);
+            } else {
+                self.anchor.set(to);
+                self.sel.select_item(to, true);
+                self.scroll_to(to, gtk::ListScrollFlags::FOCUS);
+            }
+        }
+        true
+    }
+
+    /// How many items a full row of the grouped icon view holds.
+    fn columns_across(&self) -> u32 {
+        let across = |grid: &gtk::GridView| {
+            let mut xs: Vec<i32> = item_widgets(grid.upcast_ref()).iter().filter(|(_, w)| w.is_mapped()).filter_map(|(_, w)| w.parent()?.compute_bounds(grid)).map(|b| b.x().round() as i32).collect();
+            xs.sort_unstable();
+            xs.dedup();
+            xs.len()
+        };
+        self.page.grids().iter().map(across).max().unwrap_or(1).max(1) as u32
     }
 
     /// Selects the item called `name` and starts renaming it in place, once the directory
@@ -1460,16 +1825,14 @@ impl Pane {
         glib::idle_add_local_full(glib::Priority::HIGH_IDLE, move || {
             let Some(p) = me.upgrade() else { return glib::ControlFlow::Break };
             p.changing.set(false);
+            p.sync_groups();
             if !p.dir.swapping() {
                 p.stack.set_can_target(true);
             }
             // GTK keeps a view on the item at its top, which sorting moves along: a big folder
             // read in parts would end up at its bottom.
             if p.top.get() && p.sorted.n_items() > 0 {
-                match p.view.get() {
-                    View::Grid => p.grid.scroll_to(0, gtk::ListScrollFlags::empty(), None),
-                    View::List => p.list.scroll_to(0, None::<&gtk::ColumnViewColumn>, gtk::ListScrollFlags::empty(), None),
-                }
+                p.to_top();
             }
             p.sync_empty();
             p.sync_status();
@@ -1617,7 +1980,8 @@ impl Pane {
         self.found.remove_all();
         self.filter.changed(gtk::FilterChange::LessStrict);
         self.typed.borrow_mut().0.clear();
-        self.dir.set_file(Some(file));
+        self.dir.set_file(Some(file).filter(|f| !crate::downloads::is(f)));
+        self.sync_center();
         // The folder left still shows a moment while this one is read: nothing in it takes a
         // click meanwhile, which would open or drag what belongs to the folder before.
         self.stack.set_can_target(!self.dir.swapping());
@@ -1661,6 +2025,9 @@ impl Pane {
 
     pub fn refresh(self: &Rc<Self>) {
         let f = self.location();
+        if crate::downloads::is(&f) {
+            return;
+        }
         self.dir.set_file(Some(&f));
         self.stop_hunt();
         self.search_cache.borrow_mut().take();
@@ -1725,9 +2092,11 @@ impl Pane {
         }
         self.view.set(v);
         self.stack.set_visible_child_name(match v {
+            View::Grid if self.paged() => "groups",
             View::Grid => "grid",
             View::List => "list",
         });
+        self.sync_groups();
         // Each view keeps its own icon size; the slider shows this one's. Moving it comes back
         // to `zoom_to`, which finds the size already taken.
         self.sizes.set_value(self.zoom_step() as f64);
@@ -1771,7 +2140,7 @@ impl Pane {
         // Moving the slider comes back here and stops above, the size already taken.
         self.sizes.set_value(z as f64);
         let _ = kit::prefs::set("files_zoom", toml::Value::Integer(z as i64));
-        if self.view.get() != View::Grid || !self.grid.is_mapped() {
+        if self.view.get() != View::Grid || !self.view_widget().is_mapped() {
             self.rebind();
             return;
         }
@@ -1783,7 +2152,7 @@ impl Pane {
         let generation = self.zoom_gen.get() + 1;
         self.zoom_gen.set(generation);
         let me = self.weak();
-        self.grid.add_tick_callback(move |grid, clock| {
+        self.view_widget().add_tick_callback(move |_, clock| {
             let Some(p) = me.upgrade() else { return glib::ControlFlow::Break };
             if p.zoom_gen.get() != generation {
                 return glib::ControlFlow::Break;
@@ -1791,15 +2160,18 @@ impl Pane {
             let now = clock.frame_time();
             let px = t.value(now).round() as i32;
             let room = square(px);
-            let mut cell = grid.first_child();
-            while let Some(c) = cell {
-                if let Some(frame) = c.first_child().and_then(|b| b.first_child()) {
-                    frame.set_size_request(room, room);
-                    if let Some(img) = frame.first_child().and_downcast::<gtk::Image>() {
-                        img.set_pixel_size(px);
+            let grids = if p.paged() { p.page.grids() } else { vec![p.grid.clone()] };
+            for grid in grids {
+                let mut cell = grid.first_child();
+                while let Some(c) = cell {
+                    if let Some(frame) = c.first_child().and_then(|b| b.first_child()) {
+                        frame.set_size_request(room, room);
+                        if let Some(img) = frame.first_child().and_downcast::<gtk::Image>() {
+                            img.set_pixel_size(px);
+                        }
                     }
+                    cell = c.next_sibling();
                 }
-                cell = c.next_sibling();
             }
             if !t.settled(now) {
                 return glib::ControlFlow::Continue;
@@ -1850,7 +2222,12 @@ impl Pane {
 
     fn rebind(self: &Rc<Self>) {
         self.grid.set_factory(None::<&gtk::ListItemFactory>);
-        self.grid.set_factory(Some(&self.grid_factory()));
+        self.grid.set_factory(Some(&self.grid_factory(None)));
+        for grid in self.page.grids() {
+            let slice = grid.model().and_downcast::<Slice>();
+            grid.set_factory(None::<&gtk::ListItemFactory>);
+            grid.set_factory(Some(&self.grid_factory(slice.as_ref())));
+        }
     }
 
     pub fn hidden(&self) -> bool {
@@ -1902,7 +2279,12 @@ impl Pane {
     }
 
     pub fn focus(&self) {
+        if crate::downloads::is(&self.location()) {
+            self.center.root.child_focus(gtk::DirectionType::TabForward);
+            return;
+        }
         match self.view.get() {
+            View::Grid if self.paged() => self.focused().is_some() || self.page.child_focus(gtk::DirectionType::TabForward),
             View::Grid => self.grid.grab_focus(),
             View::List => self.list.grab_focus(),
         };
@@ -1911,6 +2293,7 @@ impl Pane {
     /// The widget showing this folder's items in the current view.
     fn view_widget(&self) -> &gtk::Widget {
         match self.view.get() {
+            View::Grid if self.paged() => self.page.upcast_ref(),
             View::Grid => self.grid.upcast_ref(),
             View::List => self.list.upcast_ref(),
         }
@@ -1932,6 +2315,7 @@ impl Pane {
         self.stop_hunt();
         *self.query.borrow_mut() = q.clone();
         self.hush.set(true);
+        self.sync_groups();
         if !recursive {
             self.filtered.set_model(Some(self.dir.model()));
             self.filter.changed(gtk::FilterChange::Different);
@@ -2335,3 +2719,188 @@ mod rename_tests {
     }
 }
 
+
+#[cfg(test)]
+mod group_tests {
+    use super::*;
+
+    fn settle(ms: u64, done: impl Fn() -> bool) -> bool {
+        let ctx = glib::MainContext::default();
+        let end = Instant::now() + Duration::from_millis(ms);
+        while Instant::now() < end {
+            ctx.iteration(false);
+            if done() {
+                return true;
+            }
+        }
+        done()
+    }
+
+    /// Until the view has taken everything in and is laid out.
+    fn rest(p: &Pane) {
+        settle(120, || false);
+        assert!(settle(6000, || !p.changing.get() && !p.dir.is_loading() && (!p.paged() || p.page.placed() && !p.bringing.get().1)), "never laid out");
+    }
+
+    fn put(dir: &std::path::Path, name: &str, days: u64) {
+        let f = std::fs::File::create(dir.join(name)).unwrap();
+        f.set_modified(std::time::SystemTime::now() - Duration::from_secs(days * 86400)).unwrap();
+    }
+
+    fn open(dir: &std::path::Path) -> (Rc<Pane>, gtk::Window) {
+        groups::save(&gio::File::for_path(dir), true).unwrap();
+        let pane = Pane::new(&gio::File::for_path(dir));
+        let win = gtk::Window::new();
+        win.set_default_size(700, 500);
+        win.set_child(Some(&pane.root));
+        win.present();
+        (pane, win)
+    }
+
+    fn names(infos: Vec<gio::FileInfo>) -> Vec<String> {
+        infos.iter().map(|i| i.display_name().to_string()).collect()
+    }
+
+    fn lens(p: &Pane) -> Vec<u32> {
+        p.page.grids().iter().map(|g| g.model().map_or(0, |m| m.n_items())).collect()
+    }
+
+    #[test]
+    fn groups_share_one_selection_and_keep_it_as_they_come_and_go() {
+        if !crate::alone("pane::group_tests::groups_share_one_selection_and_keep_it_as_they_come_and_go") || gtk::init().is_err() {
+            return;
+        }
+        let dir = std::env::temp_dir().join(format!("digit-groups-{}", std::process::id()));
+        std::fs::create_dir_all(dir.join("folder")).unwrap();
+        std::fs::write(dir.join("folder/inside"), "x").unwrap();
+        for (name, days) in [("z", 0), ("y", 0), ("b", 400), ("c", 400), ("a", 4000)] {
+            put(&dir, name, days);
+        }
+        let (p, win) = open(&dir);
+        assert!(settle(3000, || lens(&p) == [3, 2, 1]), "{:?}", lens(&p));
+        rest(&p);
+        assert_eq!(names(p.all()), ["folder", "y", "z", "b", "c", "a"], "newest group first, folders first in it, then by name");
+
+        // Every item answers for its own row, whichever grid it's in.
+        for (pos, w) in item_widgets(p.page.upcast_ref()) {
+            let b = w.compute_bounds(&p.page).unwrap();
+            assert_eq!(Pane::item_at(p.page.upcast_ref(), (b.x() + b.width() / 2.0) as f64, (b.y() + 10.0) as f64), Some(pos));
+        }
+
+        // Picking in one group lets go of another's.
+        let model = |k: usize| p.page.grids()[k].model().unwrap();
+        model(0).select_item(1, true);
+        model(1).select_item(1, true);
+        assert_eq!(names(p.selected()), ["c"]);
+        assert!(!model(0).is_selected(1) && model(1).is_selected(1));
+        // Shift+click and arrow keys go from group to group.
+        p.extend_to(1, false);
+        assert_eq!(names(p.selected()), ["y", "z", "b", "c"]);
+        p.extend_to(5, false);
+        assert_eq!(names(p.selected()), ["c", "a"], "still from where it began");
+        model(0).select_item(2, true);
+        p.scroll_to(2, gtk::ListScrollFlags::FOCUS);
+        rest(&p);
+        assert_eq!(p.focused(), Some(2));
+        p.move_by(gdk::Key::Right, false);
+        rest(&p);
+        assert_eq!((names(p.selected()), p.focused()), (vec!["b".to_string()], Some(3)));
+        p.move_by(gdk::Key::Up, true);
+        assert_eq!(names(p.selected()), ["folder", "y", "z", "b"]);
+        model(2).select_all();
+        assert_eq!(p.selected().len(), 6);
+
+        // A name is edited over its own item.
+        let info = p.info_at(4).unwrap();
+        p.start_rename(info);
+        rest(&p);
+        let label = p.rename_label.borrow().as_ref().and_then(|w| w.upgrade()).and_downcast::<gtk::Label>();
+        assert_eq!(label.map(|l| l.text().to_string()).as_deref(), Some("c"));
+        p.cancel_rename();
+
+        // Turned off and on, what's picked stays.
+        p.sel.select_item(4, true);
+        groups::save(&p.location(), false).unwrap();
+        p.sync_groups();
+        rest(&p);
+        assert_eq!((names(p.all()), names(p.selected())), (["folder", "a", "b", "c", "y", "z"].map(String::from).to_vec(), vec!["c".to_string()]));
+        assert_eq!(p.stack.visible_child_name().as_deref(), Some("grid"));
+        groups::save(&p.location(), true).unwrap();
+        p.sync_groups();
+        rest(&p);
+        assert_eq!((lens(&p), names(p.selected())), (vec![3, 2, 1], vec!["c".to_string()]));
+
+        // Files that come and go take their groups along.
+        put(&dir, "new", 0);
+        std::fs::remove_file(dir.join("a")).unwrap();
+        assert!(settle(3000, || lens(&p) == [4, 2]), "{:?}", lens(&p));
+        put(&dir, "older", 5000);
+        assert!(settle(3000, || lens(&p) == [4, 2, 1]), "{:?}", lens(&p));
+
+        // A search is one plain list.
+        p.search("o", false);
+        rest(&p);
+        assert_eq!((p.paged(), names(p.all())), (false, vec!["folder".to_string(), "older".to_string()]));
+        p.search("", false);
+        rest(&p);
+        assert_eq!(lens(&p), [4, 2, 1]);
+
+        // In the list what's in an opened folder stays with it.
+        p.set_view(View::List);
+        rest(&p);
+        assert!(p.list.header_factory().is_some());
+        assert!(settle(3000, || p.list.vadjustment().is_some_and(|v| v.value() == 0.0)), "the first title is above the view");
+        p.tree.row(0).unwrap().set_expanded(true);
+        assert!(settle(3000, || p.tree.n_items() == 8));
+        rest(&p);
+        assert_eq!(p.sections.spans().iter().map(|s| s.len).collect::<Vec<_>>(), [5, 2, 1]);
+        assert_eq!((p.sections.section(0), p.sections.section(6)), ((0, 5), (5, 7)));
+        p.set_view(View::Grid);
+        rest(&p);
+        assert_eq!(lens(&p), [4, 2, 1]);
+
+        // The next folder has its own setting.
+        p.go(&gio::File::for_path(dir.join("folder")), true);
+        rest(&p);
+        assert_eq!((p.paged(), names(p.all())), (false, vec!["inside".to_string()]));
+        p.back();
+        rest(&p);
+        assert_eq!(lens(&p), [4, 2, 1]);
+        win.destroy();
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_group_taller_than_the_view_shows_all_the_way_down() {
+        if !crate::alone("pane::group_tests::a_group_taller_than_the_view_shows_all_the_way_down") || gtk::init().is_err() {
+            return;
+        }
+        let dir = std::env::temp_dir().join(format!("digit-tall-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        for i in 0..500 {
+            put(&dir, &format!("f{i:04}"), if i < 400 { 0 } else { 400 });
+        }
+        let (p, win) = open(&dir);
+        assert!(settle(6000, || lens(&p) == [400, 100]), "{:?}", lens(&p));
+        rest(&p);
+        let scroll = p.page.ancestor(gtk::ScrolledWindow::static_type()).unwrap();
+        let shows = |pos: u32| {
+            item_widgets(p.page.upcast_ref()).into_iter().find(|(i, w)| *i == pos && w.is_mapped()).and_then(|(_, w)| w.compute_bounds(&scroll)).is_some_and(|b| b.y() >= 0.0 && b.y() + b.height() <= scroll.height() as f32)
+        };
+        for pos in [200, 399, 400, 499, 0] {
+            p.reveal(pos);
+            assert!(settle(2000, || shows(pos)), "{pos} isn't in view");
+            assert_eq!(names(p.selected()), [format!("f{pos:04}")]);
+        }
+        // Wherever it's scrolled to, items fill the view.
+        let v = scroll.downcast_ref::<gtk::ScrolledWindow>().unwrap().vadjustment();
+        for k in 0..=4 {
+            v.set_value((v.upper() - v.page_size()) * k as f64 / 4.0);
+            rest(&p);
+            let rows: std::collections::BTreeSet<i32> = item_widgets(p.page.upcast_ref()).iter().filter(|(_, w)| w.is_mapped()).filter_map(|(_, w)| w.compute_bounds(&scroll)).map(|b| b.y() as i32).filter(|y| (-60..scroll.height()).contains(y)).collect();
+            assert!(rows.len() >= 2, "at {k}/4 only {rows:?}");
+        }
+        win.destroy();
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+}
