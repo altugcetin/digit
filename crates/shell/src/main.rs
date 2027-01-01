@@ -436,6 +436,7 @@ fn run(supervised: bool) {
     brightness::watch_keyboard();
     glib::spawn_future_local(brightness::restore_keyboard(false));
     screentime::start(&app);
+    gtk::gio::spawn_blocking(|| kit::atomic::tidy(&kit::theme::state_dir()));
     sysmon::start(&app);
     agents::start(&app);
     night::start(&app);
@@ -485,11 +486,13 @@ fn run(supervised: bool) {
     outlive_terminal();
     let main_loop = glib::MainLoop::new(None, false);
     MAIN_LOOP.with(|m| *m.borrow_mut() = Some(main_loop.clone()));
-    for signal in [libc_signal::TERM, libc_signal::INT] {
+    // As a session ends systemd sends HUP right after TERM. Both stay caught, or the second would
+    // end the shell while it still writes what it has to keep.
+    for signal in [libc_signal::TERM, libc_signal::INT, libc_signal::HUP] {
         let main_loop = main_loop.clone();
         glib_unix::unix_signal_add_local(signal, move || {
             main_loop.quit();
-            glib::ControlFlow::Break
+            glib::ControlFlow::Continue
         });
     }
     main_loop.run();
@@ -543,6 +546,7 @@ fn start_again() {
 }
 
 mod libc_signal {
+    pub const HUP: i32 = 1;
     pub const INT: i32 = 2;
     pub const TERM: i32 = 15;
 }

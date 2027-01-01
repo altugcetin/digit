@@ -35,6 +35,25 @@ pub(crate) fn write_mode(path: &Path, bytes: &[u8], mode: u32) -> io::Result<()>
     result
 }
 
+/// Removes the temporary files in `dir` of programs that ended while they wrote them.
+pub fn tidy(dir: &Path) {
+    for entry in std::fs::read_dir(dir).into_iter().flatten().flatten() {
+        let name = entry.file_name();
+        let Some(writer) = name.to_str().and_then(writer_of) else { continue };
+        if !Path::new("/proc").join(writer.to_string()).exists() && entry.file_type().is_ok_and(|t| t.is_file()) {
+            let _ = std::fs::remove_file(entry.path());
+        }
+    }
+}
+
+/// The process whose temporary file `name` is, as [`write_mode`] names them.
+fn writer_of(name: &str) -> Option<u32> {
+    let mut parts = name.strip_prefix('.')?.strip_suffix(".new")?.rsplitn(3, '.');
+    parts.next()?.parse::<u64>().ok()?;
+    let writer = parts.next()?.parse().ok()?;
+    parts.next().filter(|n| !n.is_empty()).map(|_| writer)
+}
+
 /// Each path written in order (see [`write_behind`]): the newest write that reached it.
 static WRITTEN: Mutex<Option<HashMap<PathBuf, Arc<Mutex<u64>>>>> = Mutex::new(None);
 static ASKED: AtomicU64 = AtomicU64::new(1);
@@ -107,6 +126,21 @@ mod tests {
         // Nobody runs `ctx`, as when a program quits: the write still lands.
         assert!(finish_behind(std::time::Duration::from_secs(5)));
         assert_eq!(std::fs::read(&file).unwrap(), b"kept");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn only_files_left_half_written_are_tidied_away() {
+        let dir = std::env::temp_dir().join(format!("digit-atomic-tidy-{}", std::process::id()));
+        std::fs::create_dir(&dir).unwrap();
+        // More than a process id can be: nobody's.
+        let left = ".history.bin.4294967295.12.new";
+        let mine = format!(".history.bin.{}.1.new", std::process::id());
+        let keep = ["history.bin", ".history.new", ".a.b.new", "history.bin.4294967295.12.new", ".history.bin.4294967295.x.new", &mine];
+        for name in keep.iter().copied().chain([left]) { std::fs::write(dir.join(name), "x").unwrap(); }
+        tidy(&dir);
+        assert!(!dir.join(left).exists());
+        assert!(keep.iter().all(|n| dir.join(n).exists()));
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
