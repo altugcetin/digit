@@ -9,6 +9,11 @@ fn main() {
     println!("cargo:rerun-if-changed=commit.txt");
     // git archive substitutes the revision before COPR unpacks the source without .git.
     let archive = include_str!("commit.txt").trim();
+    if archive.starts_with('$') && !std::path::Path::new("../../.git").exists() {
+        // A plain copy of the source. Cargo looks again every time for a file that isn't there:
+        // without this, a build folder shared with a checkout would go on without a commit.
+        println!("cargo:rerun-if-changed=../../.git");
+    }
     let hash = if archive.starts_with('$') && std::path::Path::new("../../.git").exists() {
         for name in ["HEAD", "packed-refs"].into_iter().map(String::from).chain(git(&["symbolic-ref", "-q", "HEAD"])) {
             if let Some(path) = git(&["rev-parse", "--git-path", &name]) && std::path::Path::new(&path).exists() {
