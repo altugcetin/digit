@@ -61,9 +61,37 @@ pub fn used() -> Vec<String> {
 
 pub fn listed(dir: &std::path::Path) -> Vec<String> {
     let Ok(entries) = std::fs::read_dir(dir) else { return Vec::new() };
-    let mut files: Vec<(std::time::SystemTime, String)> = entries
-        .flatten()
-        .map(|e| e.path())
+    newest_first(entries.flatten().map(|e| e.path()))
+}
+
+/// [`listed`], and what is in the folders inside `dir`. Hidden folders and links to others are
+/// passed by, and a folder holding far more than wallpapers isn't read to its end.
+pub fn listed_deep(dir: &std::path::Path) -> Vec<String> {
+    const MOST: usize = 20_000;
+    let (mut files, mut dirs, mut seen) = (Vec::new(), vec![(dir.to_path_buf(), 0)], 0);
+    while let Some((dir, depth)) = dirs.pop() {
+        let Ok(entries) = std::fs::read_dir(dir) else { continue };
+        for entry in entries.flatten() {
+            seen += 1;
+            if seen > MOST {
+                return newest_first(files);
+            }
+            match entry.file_type() {
+                Ok(t) if t.is_dir() => {
+                    if depth < 8 && !entry.file_name().as_encoded_bytes().starts_with(b".") {
+                        dirs.push((entry.path(), depth + 1));
+                    }
+                }
+                _ => files.push(entry.path()),
+            }
+        }
+    }
+    newest_first(files)
+}
+
+fn newest_first(files: impl IntoIterator<Item = PathBuf>) -> Vec<String> {
+    let mut files: Vec<(std::time::SystemTime, String)> = files
+        .into_iter()
         .filter(|p| p.is_file() && kit::wallfocus::is_image(p))
         .map(|p| (std::fs::metadata(&p).and_then(|m| m.modified()).unwrap_or(std::time::UNIX_EPOCH), p.to_string_lossy().into_owned()))
         .collect();
@@ -1476,6 +1504,22 @@ mod tests {
         assert!(listed(&dir.join("missing")).is_empty());
         std::fs::remove_dir_all(dir).unwrap();
     }
+    #[test]
+    fn folders_inside_are_only_read_when_asked_for() {
+        let dir = std::env::temp_dir().join(format!("digit-wallpaper-deep-{}", std::process::id()));
+        std::fs::create_dir_all(dir.join("nature/lakes")).unwrap();
+        std::fs::create_dir_all(dir.join(".trash")).unwrap();
+        for file in ["top.png", "nature/wood.jpg", "nature/lakes/lake.webp", "nature/notes.txt", ".trash/old.png"] {
+            std::fs::write(dir.join(file), "x").unwrap();
+        }
+        // A way back in would never end.
+        std::os::unix::fs::symlink(&dir, dir.join("nature/again")).unwrap();
+        let names = |list: Vec<String>| list.iter().map(|p| p.rsplit('/').next().unwrap().to_string()).collect::<std::collections::BTreeSet<_>>();
+        assert_eq!(names(listed(&dir)), ["top.png".to_string()].into());
+        assert_eq!(names(listed_deep(&dir)), ["lake.webp", "top.png", "wood.jpg"].map(str::to_string).into());
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
     #[test]
     fn a_crop_with_a_focus_comes_from_the_decode_not_a_second_centring() {
         // The decode already keeps the part the focus points at, so the frame's own crop of it

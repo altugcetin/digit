@@ -496,6 +496,8 @@ fn source(body: &gtk::Box, t: &toml::Table) {
     });
     end.append(&pick);
     card.append(&row);
+    let (key, default) = kit::prefs::WALL_SUBFOLDERS;
+    crate::desktop::toggle(&card, "account_tree", "Include subfolders", "", key, prefs::get_bool(t, key, default));
     crate::desktop::toggle(&card, "wallpaper", "Show Digit wallpaper in picker", "", "show_digit_wallpaper",
         prefs::get_bool(t, "show_digit_wallpaper", true));
     let every = prefs::get_f64(t, "wallpaper_every", 0.0);

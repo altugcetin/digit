@@ -227,11 +227,17 @@ fn original(app: &App, output: &str, mode: Option<&str>) -> String {
 thread_local! {
     static SLIDE_EVERY: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
     static SLIDES: RefCell<Option<glib::SourceId>> = const { RefCell::new(None) };
-    static WALL_DIR: RefCell<(String, bool)> = RefCell::new(source_settings(&crate::config::table()));
+    static WALL_DIR: RefCell<(String, bool, bool)> = RefCell::new(source_settings(&crate::config::table()));
 }
 
-fn source_settings(table: &toml::Table) -> (String, bool) {
-    (kit::prefs::text(table, "wall_dir", ""), kit::prefs::flag(table, "show_digit_wallpaper", true))
+/// What decides which pictures are listed.
+fn source_settings(table: &toml::Table) -> (String, bool, bool) {
+    (kit::prefs::text(table, "wall_dir", ""), kit::prefs::flag(table, "show_digit_wallpaper", true), subfolders(table))
+}
+
+fn subfolders(table: &toml::Table) -> bool {
+    let (key, default) = kit::prefs::WALL_SUBFOLDERS;
+    kit::prefs::flag(table, key, default)
 }
 
 /// The settings changed (called by the shell's watch on them): reload the selected source in
@@ -306,7 +312,8 @@ fn unique_paths(paths: impl IntoIterator<Item = String>) -> Vec<String> {
 }
 
 fn unique_images(mut out: Vec<String>) -> Vec<String> {
-    for dir in wallpaper::directories() { out.extend(wallpaper::listed(&dir)); }
+    let deep = subfolders(&crate::config::table());
+    for dir in wallpaper::directories() { out.extend(if deep { wallpaper::listed_deep(&dir) } else { wallpaper::listed(&dir) }); }
     unique_paths(out)
 }
 
