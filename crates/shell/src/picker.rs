@@ -13,13 +13,10 @@ use std::collections::{HashMap, HashSet};
 use std::rc::{Rc, Weak};
 use std::time::Duration;
 
-const BIG_W: f64 = 600.0;
 const BIG_H: f64 = 440.0;
 const SMALL_W: f64 = 176.0;
 const SMALL_H: f64 = 384.0;
 const GAP: f64 = 14.0;
-const SKEW: f32 = -21.0;
-const RADIUS: f64 = 14.0;
 const BAR_H: f64 = 46.0;
 const CHIP: f64 = 30.0;
 /// The size grid pictures are made in, and how wide a cell wants to be.
@@ -129,6 +126,48 @@ impl Grid {
     }
 }
 
+/// The shape of the pictures in the row: Settings > Desktop > Picture shape, and Roundness.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Cut {
+    slanted: bool,
+    round: f64,
+}
+
+impl Cut {
+    fn read(table: &toml::Table) -> Self {
+        let (key, default) = kit::prefs::PICKER_SHAPE;
+        Self {
+            slanted: kit::prefs::text(table, key, default) != "rectangle",
+            round: kit::style::roundness(kit::prefs::number(table, "ui_round", 1.0)),
+        }
+    }
+
+    /// How far sideways a side leans for each pixel of height.
+    fn lean(self) -> f64 {
+        if self.slanted { 21.0_f64.to_radians().tan() } else { 0.0 }
+    }
+
+    /// The chosen picture's width: either shape is as wide from end to end.
+    fn big(self) -> f64 {
+        if self.slanted { 600.0 } else { 768.0 }
+    }
+
+    fn radius(self) -> f64 {
+        self.round * if self.slanted { 14.0 } else { 28.0 }
+    }
+
+    /// How near the corner its curve is pulled: all the way, or as far as makes a circle's.
+    fn pull(self) -> f64 {
+        if self.slanted { 1.0 } else { 0.5523 }
+    }
+
+    /// For the stash: empty is how its pictures were always cut.
+    fn tag(self) -> String {
+        let shape = if self.slanted { "" } else { "-straight" };
+        if self.round == 1.0 { shape.into() } else { format!("{shape}-r{:.2}", self.round) }
+    }
+}
+
 const HUES: [(&str, &str); 8] = [("Red", "#ff3b30"), ("Orange", "#ff9500"), ("Yellow", "#ffd60a"), ("Green", "#30d158"), ("Blue", "#0a84ff"), ("Purple", "#a23fe0"), ("Pink", "#ff5fa2"), ("Gray", "#a1a1a8")];
 
 #[derive(Clone, Copy, PartialEq)]
@@ -172,6 +211,7 @@ struct State {
     hue: Option<usize>,
     query: String,
     grid: bool,
+    cut: Cut,
     fade: Tween,
     focus: Tween,
     rise: Tween,
@@ -245,8 +285,11 @@ fn subfolders(table: &toml::Table) -> bool {
 pub fn prefs_changed(app: &Rc<App>) {
     if app.wallpapers.prefs_changed() { crate::retheme(app); }
     let picker = app.picker.borrow().clone();
-    if let Some(picker) = picker { picker.refresh_layout(); }
     let table = crate::config::table();
+    if let Some(picker) = picker {
+        picker.reshape(Cut::read(&table));
+        picker.refresh_layout();
+    }
     let dir = source_settings(&table);
     let changed = WALL_DIR.with(|old| old.replace(dir.clone()) != dir);
     if changed {
@@ -387,10 +430,10 @@ fn classify(path: &str) -> Option<u8> {
     })
 }
 
-fn width_at(t: f64) -> f64 {
+fn width_at(t: f64, cut: Cut) -> f64 {
     if t < 1.0 {
         let k = (1.0 - t) * (1.0 - t) * (3.0 - 2.0 * (1.0 - t));
-        SMALL_W + (BIG_W - SMALL_W) * k
+        SMALL_W + (cut.big() - SMALL_W) * k
     } else {
         SMALL_W * (1.0 - 0.06 * (t - 1.0)).max(0.62)
     }
@@ -400,20 +443,31 @@ fn height_at(t: f64) -> f64 {
     if t < 1.0 { BIG_H + (SMALL_H - BIG_H) * t * t * (3.0 - 2.0 * t) } else { (SMALL_H - 26.0 * (t - 1.0)).max(250.0) }
 }
 
-fn offset(d: f64) -> f64 {
+/// How far from the middle the picture `d` places from the chosen one is. Slanted ones reach under
+/// the chosen one; rectangles are side by side, [`GAP`] apart, while the row moves too.
+fn offset(d: f64, cut: Cut) -> f64 {
     let a = d.abs();
+    if !cut.slanted {
+        let t = a.min(1.0);
+        let pushed = (cut.big() - SMALL_W) / 2.0 * t * t * (3.0 - 2.0 * t);
+        // The small ones' widths on the way, which shrink by 6% a place down to 62%.
+        let past = (a - 1.0).max(0.0);
+        let shrinking = past.min(0.38 / 0.06);
+        let small = SMALL_W * (t + shrinking - 0.03 * shrinking * shrinking + 0.62 * (past - shrinking));
+        return (pushed + small + GAP * a).copysign(d);
+    }
     let steps = (a * 24.0).ceil().max(1.0) as usize;
     let dt = a / steps as f64;
     let mut sum = 0.0;
     for k in 0..steps {
         let t = (k as f64 + 0.5) * dt;
-        sum += (width_at(t) + width_at(t + 1.0)) / 2.0 * dt;
+        sum += (width_at(t, cut) + width_at(t + 1.0, cut)) / 2.0 * dt;
     }
     let base = sum + GAP * a;
     if d < 0.0 { -base } else { base }
 }
 
-fn shape(cr: &cairo::Context, bw: f64, bh: f64, slant: f64, r: f64) {
+fn shape(cr: &cairo::Context, bw: f64, bh: f64, slant: f64, r: f64, pull: f64) {
     let pts = [(slant, 0.0), (bw, 0.0), (bw - slant, bh), (0.0, bh)];
     let n = pts.len();
     for i in 0..n {
@@ -432,15 +486,17 @@ fn shape(cr: &cairo::Context, bw: f64, bh: f64, slant: f64, r: f64) {
         } else {
             cr.line_to(s0.0, s0.1);
         }
-        cr.curve_to(p.0, p.1, p.0, p.1, s1.0, s1.1);
+        let near = |q: (f64, f64)| (q.0 + (p.0 - q.0) * pull, q.1 + (p.1 - q.1) * pull);
+        let (c0, c1) = (near(s0), near(s1));
+        cr.curve_to(c0.0, c0.1, c1.0, c1.1, s1.0, s1.1);
     }
     cr.close_path();
 }
 
-fn card_box(kind: &str, sf: f64) -> (i32, i32, f64) {
-    let k = (SKEW as f64).to_radians().tan().abs();
+fn card_box(kind: &str, sf: f64, cut: Cut) -> (i32, i32, f64) {
+    let k = cut.lean();
     let (w, h) = match kind {
-        "big" => (BIG_W, BIG_H),
+        "big" => (cut.big(), BIG_H),
         "side" => (SMALL_W, SMALL_H),
         _ => (GRID_W, GRID_H),
     };
@@ -448,13 +504,13 @@ fn card_box(kind: &str, sf: f64) -> (i32, i32, f64) {
     ((reach * sf).round() as i32, (h * sf).round() as i32, h * k * sf)
 }
 
-fn card_tag(kind: &str, sf: f64) -> String {
+fn card_tag(kind: &str, sf: f64, cut: Cut) -> String {
     // The size is in the grid's: its pictures were smaller once.
-    if kind == "grid" { format!("{kind}{GRID_W}@{sf}") } else { format!("{kind}@{sf}") }
+    if kind == "grid" { format!("{kind}{GRID_W}@{sf}") } else { format!("{kind}{}@{sf}", cut.tag()) }
 }
 
-fn build(master: &gdk::gdk_pixbuf::Pixbuf, kind: &str, sf: f64) -> Option<gdk::Texture> {
-    let (bw, bh, slant) = card_box(kind, sf);
+fn build(master: &gdk::gdk_pixbuf::Pixbuf, kind: &str, sf: f64, cut: Cut) -> Option<gdk::Texture> {
+    let (bw, bh, slant) = card_box(kind, sf, cut);
     let pb = crate::stash::cover(master, bw, bh)?;
     if kind == "grid" {
         return Some(crate::stash::texture(&pb));
@@ -463,7 +519,7 @@ fn build(master: &gdk::gdk_pixbuf::Pixbuf, kind: &str, sf: f64) -> Option<gdk::T
     let out = cairo::ImageSurface::create(cairo::Format::ARgb32, bw, bh).ok()?;
     {
         let cr = cairo::Context::new(&out).ok()?;
-        shape(&cr, bw as f64, bh as f64, slant, RADIUS * sf);
+        shape(&cr, bw as f64, bh as f64, slant, cut.radius() * sf, cut.pull());
         cr.clip();
         cr.set_source_surface(&img, 0.0, 0.0).ok()?;
         cr.paint().ok()?;
@@ -472,25 +528,25 @@ fn build(master: &gdk::gdk_pixbuf::Pixbuf, kind: &str, sf: f64) -> Option<gdk::T
     Some(gdk::MemoryTexture::new(pw, ph, gdk::MemoryFormat::B8g8r8a8Premultiplied, &glib::Bytes::from_owned(bytes), stride).upcast())
 }
 
-fn cards(path: &str, want: &[&'static str], sf: f64, accent: Option<Rgb>) -> Vec<(&'static str, gdk::Texture)> {
-    if let Some(color) = accent && let Some(pb) = wallpaper::still(color, ((BIG_W * sf) as i32, (BIG_H * sf) as i32)) {
-        return want.iter().filter_map(|&kind| Some((kind, build(&pb, kind, sf)?))).collect();
+fn cards(path: &str, want: &[&'static str], sf: f64, cut: Cut, accent: Option<Rgb>) -> Vec<(&'static str, gdk::Texture)> {
+    if let Some(color) = accent && let Some(pb) = wallpaper::still(color, ((cut.big() * sf) as i32, (BIG_H * sf) as i32)) {
+        return want.iter().filter_map(|&kind| Some((kind, build(&pb, kind, sf, cut)?))).collect();
     }
     let mut out = Vec::new();
     let mut make = Vec::new();
     for &kind in want {
-        if let Some(t) = crate::stash::get(path, &card_tag(kind, sf)) {
+        if let Some(t) = crate::stash::get(path, &card_tag(kind, sf, cut)) {
             out.push((kind, t));
         } else {
             make.push(kind);
         }
     }
     if make.is_empty() { return out; }
-    let need: Vec<(i32, i32)> = make.iter().map(|k| { let (w, h, _) = card_box(k, sf); (w, h) }).collect();
+    let need: Vec<(i32, i32)> = make.iter().map(|k| { let (w, h, _) = card_box(k, sf, cut); (w, h) }).collect();
     let Some(master) = crate::stash::master(path, &need) else { return out };
     for kind in make {
-        if let Some(t) = build(&master, kind, sf) {
-            crate::stash::put(path, &card_tag(kind, sf), t.clone());
+        if let Some(t) = build(&master, kind, sf, cut) {
+            crate::stash::put(path, &card_tag(kind, sf, cut), t.clone());
             out.push((kind, t));
         }
     }
@@ -527,20 +583,20 @@ fn finish(mut out: cairo::ImageSurface) -> Option<(Vec<u8>, i32, i32, usize)> {
     Some((data, w, h, stride))
 }
 
-fn outline(w: f64, h: f64, sf: f64, solid: bool) -> Option<gdk::Texture> {
-    let k = (SKEW as f64).to_radians().tan().abs();
+fn outline(w: f64, h: f64, sf: f64, cut: Cut, solid: bool) -> Option<gdk::Texture> {
+    let k = cut.lean();
     let (bw, bh) = (((w + h * k) * sf).round() as i32, (h * sf).round() as i32);
     let out = cairo::ImageSurface::create(cairo::Format::ARgb32, bw, bh).ok()?;
     {
         let cr = cairo::Context::new(&out).ok()?;
         if solid {
-            shape(&cr, bw as f64, bh as f64, h * k * sf, RADIUS * sf);
+            shape(&cr, bw as f64, bh as f64, h * k * sf, cut.radius() * sf, cut.pull());
             cr.set_source_rgba(1.0, 1.0, 1.0, 1.0);
             cr.fill().ok()?;
         } else {
             let lw = 2.0 * sf;
             cr.translate(lw / 2.0, lw / 2.0);
-            shape(&cr, bw as f64 - lw, bh as f64 - lw, (h * k * sf) - lw / 2.0, RADIUS * sf);
+            shape(&cr, bw as f64 - lw, bh as f64 - lw, (h * k * sf) - lw / 2.0, cut.radius() * sf - lw / 2.0, cut.pull());
             cr.set_source_rgba(1.0, 1.0, 1.0, 0.9);
             cr.set_line_width(lw);
             cr.stroke().ok()?;
@@ -596,6 +652,7 @@ impl Picker {
             hue: None,
             query: String::new(),
             grid: kit::prefs::flag(&crate::config::table(), "picker_grid", false),
+            cut: Cut::read(&crate::config::table()),
             fade: Tween::still(0.0),
             focus: Tween::still(0.0),
             rise: Tween::still(0.0),
@@ -863,6 +920,22 @@ impl Picker {
         glib::spawn_future_local(async { let _ = gio::spawn_blocking(crate::stash::prune).await; });
     }
 
+    /// The row's pictures in another shape from now on.
+    fn reshape(&self, cut: Cut) {
+        {
+            let mut s = self.0.borrow_mut();
+            if s.cut == cut { return; }
+            s.cut = cut;
+            s.big.clear();
+            s.side.clear();
+            s.ring = None;
+            s.ghosts = None;
+            if !s.open { return; }
+        }
+        self.request_thumbs();
+        self.kick();
+    }
+
     /// The screens or the wallpaper choices changed: keep choosing for a screen that is there.
     pub(crate) fn refresh_layout(&self) {
         if !self.0.borrow().open { return; }
@@ -1108,12 +1181,13 @@ impl Picker {
         let sf = canvas.scale_factor().max(1) as f64;
         let grid = self.0.borrow().grid;
         let mut s = self.0.borrow_mut();
+        let cut = s.cut;
         if grid {
             s.ring = None;
             s.ghosts = None;
         } else {
-            if s.ring.is_none() { s.ring = outline(BIG_W, BIG_H, sf, false); }
-            if s.ghosts.is_none() { s.ghosts = outline(SMALL_W, SMALL_H, sf, true).zip(outline(BIG_W, BIG_H, sf, true)); }
+            if s.ring.is_none() { s.ring = outline(cut.big(), BIG_H, sf, cut, false); }
+            if s.ghosts.is_none() { s.ghosts = outline(SMALL_W, SMALL_H, sf, cut, true).zip(outline(cut.big(), BIG_H, sf, cut, true)); }
         }
         let seen = grid.then(|| s.layout().seen(s.items.len(), s.scroll.target(), 1));
         let wanted = Previews::new(&s.items, s.pointed, seen);
@@ -1164,12 +1238,13 @@ impl Picker {
         let accent = if bundled {
             kit::style::custom_accent(&self.0.borrow().app.prefs.borrow().ui_accent).map(|a| a.0)
         } else { None };
+        let cut = self.0.borrow().cut;
         let weak = Rc::downgrade(&self.0);
         glib::spawn_future_local(async move {
             let Job { path, kinds } = job;
             let file = path.clone();
             let want = kinds.clone();
-            let made = gio::spawn_blocking(move || cards(&file, &want, sf, accent)).await.unwrap_or_default();
+            let made = gio::spawn_blocking(move || cards(&file, &want, sf, cut, accent)).await.unwrap_or_default();
             let Some(state) = weak.upgrade() else { return };
             {
                 let mut s = state.borrow_mut();
@@ -1178,6 +1253,12 @@ impl Picker {
                     s.pending.retain(|p| *p != tag);
                 }
                 s.busy = s.busy.saturating_sub(1);
+                if s.cut != cut {
+                    // Cut the other way since: asked for again in the new shape.
+                    drop(s);
+                    Picker(state).request_thumbs();
+                    return;
+                }
                 if bundled && s.open && accent != kit::style::custom_accent(&s.app.prefs.borrow().ui_accent).map(|a| a.0) {
                     drop(s);
                     Picker(state).request_thumbs();
@@ -1470,13 +1551,15 @@ impl State {
         let hi = ((focus + 9.0).ceil() as usize).min(self.items.len().saturating_sub(1));
         let mut order: Vec<usize> = (lo..=hi).collect();
         order.sort_by(|a, b| (*b as f64 - focus).abs().partial_cmp(&(*a as f64 - focus).abs()).unwrap_or(std::cmp::Ordering::Equal));
-        let k = (SKEW as f64).to_radians().tan().abs();
+        let (cut, k) = (self.cut, self.cut.lean());
         for i in order {
             let d = i as f64 - focus;
             let t = d.abs();
-            let (w, h) = (width_at(t), height_at(t));
-            let enter = (rise - t * 0.04).clamp(0.0, 1.0);
-            let x = cx + offset(d) * (0.86 + 0.14 * enter);
+            let (w, h) = (width_at(t, cut), height_at(t));
+            // Rectangles all arrive in the end, or the gaps between them wouldn't be even.
+            let late = t * 0.04;
+            let enter = (if cut.slanted { rise - late } else { rise * (1.0 + late) - late }).clamp(0.0, 1.0);
+            let x = cx + offset(d, cut) * (0.86 + 0.14 * enter);
             let reach = w + h * k;
             if x + reach < 0.0 || x - reach > sw {
                 continue;
@@ -1674,6 +1757,31 @@ mod tests {
         let mut shown = list.clone();
         include_current(&mut shown, "/else/photo.png", None);
         assert_eq!(shown[0], "/else/photo.png");
+    }
+
+    #[test]
+    fn the_row_is_slanted_unless_rectangles_are_chosen_and_follows_roundness() {
+        let read = |text: &str| Cut::read(&text.parse().unwrap());
+        let (slanted, straight) = (read(""), read("picker_shape = 'rectangle'"));
+        assert!(slanted.slanted && read("picker_shape = 'slanted'") == slanted && !straight.slanted);
+        let (a, b) = (card_box("big", 1.0, slanted), card_box("big", 1.0, straight));
+        assert!((a.0 - b.0).abs() <= 2 && a.1 == b.1 && b.2 == 0.0, "{a:?} {b:?}");
+        let square = read("picker_shape = 'rectangle'\nui_round = 0.15");
+        assert!(square.radius() < straight.radius() && slanted.radius() < straight.radius());
+        let tags: std::collections::HashSet<_> = [slanted, straight, square, read("ui_round = 0.15")].map(|c| card_tag("big", 1.0, c)).into();
+        assert_eq!(tags.len(), 4, "none is taken for another from the stash");
+        for cut in [slanted, straight] {
+            assert_eq!(offset(0.0, cut), 0.0);
+            assert_eq!(offset(2.0, cut), -offset(-2.0, cut));
+        }
+        // No rectangle is under another, wherever the row is on its way.
+        for step in 0..=20 {
+            for i in -9..9 {
+                let (a, b) = (i as f64 + step as f64 / 20.0, i as f64 + 1.0 + step as f64 / 20.0);
+                let gap = offset(b, straight) - offset(a, straight) - (width_at(a.abs(), straight) + width_at(b.abs(), straight)) / 2.0;
+                assert!((gap - GAP).abs() < 2.0, "{a} {b}: {gap}");
+            }
+        }
     }
 
     #[test]

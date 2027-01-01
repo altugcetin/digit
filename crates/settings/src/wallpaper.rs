@@ -498,6 +498,8 @@ fn source(body: &gtk::Box, t: &toml::Table) {
     card.append(&row);
     let (key, default) = kit::prefs::WALL_SUBFOLDERS;
     crate::desktop::toggle(&card, "account_tree", "Include subfolders", "", key, prefs::get_bool(t, key, default));
+    let (key, default) = kit::prefs::PICKER_SHAPE;
+    choice(&card, "view_carousel", "Picture shape", "In the wallpaper picker", key, &[("slanted", "Slanted"), ("rectangle", "Rectangle")], &prefs::get_str(t, key, default));
     crate::desktop::toggle(&card, "wallpaper", "Show Digit wallpaper in picker", "", "show_digit_wallpaper",
         prefs::get_bool(t, "show_digit_wallpaper", true));
     let every = prefs::get_f64(t, "wallpaper_every", 0.0);
