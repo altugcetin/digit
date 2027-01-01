@@ -258,7 +258,7 @@ impl Default for Config {
             notch_round: 1.0,
             notch_close: "leave".into(),
             spaces_close: "leave".into(),
-            spaces_style: "panel".into(),
+            spaces_style: "spread".into(),
             spaces_always: 0,
             control_close: "leave".into(),
             calendar_close: "leave".into(),
