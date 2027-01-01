@@ -347,7 +347,7 @@ pub fn location_changed(p: &Rc<Pane>) {
         }
     }
     if active().is_some_and(|a| Rc::ptr_eq(&a, p)) {
-        sync();
+        sync_as(true);
     }
 }
 
@@ -373,6 +373,12 @@ fn title_of(f: &gio::File) -> String {
 }
 
 fn sync() {
+    sync_as(false);
+}
+
+/// Brings the window up to date with the pane in use; `went` when that pane went to another
+/// folder, which shows in the path.
+fn sync_as(went: bool) {
     let (Some(f), Some(p)) = (files(), active()) else { return };
     f.back.set_sensitive(p.can_back());
     f.forward.set_sensitive(p.can_forward());
@@ -383,7 +389,7 @@ fn sync() {
     };
     f.view_btn.set_child(Some(&kit::ui::sym(glyph)));
     f.view_btn.set_tooltip_text(Some(&format!("{name} (Ctrl+1, Ctrl+2)")));
-    crumbs(&f, &p.location());
+    crumbs(&f, &p.location(), went);
     f.side.mark(&p.location());
     let trash = ops::pane_of_trash(&p);
     // Shown only in Trash: even folded away, its row would keep the window from getting narrow.
@@ -401,8 +407,7 @@ fn sync() {
     }
 }
 
-fn crumbs(f: &Files, loc: &gio::File) {
-    kit::ui::clear(&f.crumbs);
+fn crumbs(f: &Files, loc: &gio::File, went: bool) {
     let home = gio::File::for_path(glib::home_dir());
     let mut chain = Vec::new();
     let mut cur = Some(loc.clone());
@@ -415,11 +420,27 @@ fn crumbs(f: &Files, loc: &gio::File) {
         cur = c.parent();
     }
     chain.reverse();
+    // How much of the path stays: what goes drifts off, and what's new drifts in.
+    const CHAIN: &str = "digit-chain";
+    let uris: Vec<String> = chain.iter().map(|c| c.uri().to_string()).collect();
+    let was = kit::tag::get::<Vec<String>>(&f.crumbs, CHAIN).unwrap_or_default();
+    let same = was.iter().zip(&uris).take_while(|(a, b)| a == b).count();
+    let moves = went && fx::folders() && !was.is_empty();
+    if moves && let Some(layer) = kit::tag::get::<fx::Canvas>(&f.crumbs, "digit-fx") {
+        // Each folder but the first has a chevron before it.
+        let going: Vec<gtk::Widget> = std::iter::successors(f.crumbs.first_child(), |w| w.next_sibling()).skip((2 * same).saturating_sub(1)).collect();
+        fx::drop_off(&layer, &going);
+    }
+    kit::tag::set(&f.crumbs, CHAIN, uris);
+    kit::ui::clear(&f.crumbs);
     let last = chain.len().saturating_sub(1);
     for (i, c) in chain.iter().enumerate() {
         if i > 0 {
             let s = kit::ui::sym("chevron_right");
             s.add_css_class("crumb-sep");
+            if moves && i >= same {
+                s.add_css_class("arriving");
+            }
             f.crumbs.append(&s);
         }
         let label = if c.equal(&home) {
@@ -433,6 +454,9 @@ fn crumbs(f: &Files, loc: &gio::File) {
         b.add_css_class("crumb");
         if i == last {
             b.add_css_class("here");
+        }
+        if moves && i >= same {
+            b.add_css_class("arriving");
         }
         let target = c.clone();
         b.connect_clicked(move |_| go(&target));
@@ -1379,7 +1403,13 @@ fn header(window: &gtk::ApplicationWindow) -> (gtk::Widget, gtk::Box, gtk::Stack
     stack.set_hexpand(true);
     stack.set_transition_type(gtk::StackTransitionType::Crossfade);
     stack.set_transition_duration(120);
-    stack.add_named(&cs, Some("crumbs"));
+    let path = gtk::Overlay::new();
+    path.set_child(Some(&cs));
+    let layer = fx::Canvas::new();
+    path.add_overlay(&layer);
+    path.set_measure_overlay(&layer, false);
+    kit::tag::set(&crumbs, "digit-fx", layer);
+    stack.add_named(&path, Some("crumbs"));
     stack.add_named(&entry, Some("entry"));
     let handle = gtk::WindowHandle::new();
     handle.set_child(Some(&stack));
@@ -1455,6 +1485,8 @@ button.crumb:active {{ transform: scale(0.95); }}
 button.flat-row:active {{ transform: scale(0.98); }}
 button.crumb:hover {{ background: alpha({main}, 0.08); color: {main}; }}
 button.crumb.here {{ color: {main}; }}
+@keyframes crumb-in {{ from {{ opacity: 0; transform: translateX(12px); }} }}
+.crumbs > .arriving {{ animation: crumb-in 220ms cubic-bezier(0.2, 0, 0, 1); }}
 .crumb-sep {{ font-size: 16px; color: alpha({meta}, 0.6); }}
 .crumbs {{ padding: 0 4px; }}
 .side {{ background: @d_base; padding: 0 4px 6px 12px; }}

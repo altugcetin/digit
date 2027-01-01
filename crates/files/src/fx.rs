@@ -158,6 +158,31 @@ pub fn folders() -> bool {
     on() && kit::motion::on(kit::motion::Part::Folders)
 }
 
+/// What's about to be taken out of a row drifts on to the right and fades, as pictures.
+pub fn drop_off(canvas: &Canvas, going: &[gtk::Widget]) {
+    settle(canvas);
+    let clip = graphene::Rect::new(0.0, 0.0, canvas.width() as f32, canvas.height() as f32);
+    let sprites: Vec<Sprite> = going.iter().filter_map(|w| Some(Sprite::new(gtk::WidgetPaintable::new(Some(w)).current_image(), w.compute_bounds(canvas)?, clip))).collect();
+    if sprites.is_empty() {
+        return;
+    }
+    *canvas.imp().glide.borrow_mut() = sprites;
+    canvas.queue_draw();
+    let (c, end) = (canvas.downgrade(), canvas.downgrade());
+    run(canvas.upcast_ref(), "fx-glide", 180, STANDARD, move |e| {
+        let Some(c) = c.upgrade() else { return };
+        for s in c.imp().glide.borrow_mut().iter_mut() {
+            s.x = s.rect.x() + (12.0 * e).round() as f32;
+            s.opacity = 1.0 - e;
+        }
+        c.queue_draw();
+    }, move || {
+        if let Some(c) = end.upgrade() {
+            settle(&c);
+        }
+    });
+}
+
 /// Runs `step` from 0 to 1 along `curve` over `ms`, from the next frame on, then `done`. A newer
 /// motion on `widget` under the same `key` takes over, and this one stops where it is.
 fn run(widget: &gtk::Widget, key: &'static str, ms: i64, curve: Curve, step: impl Fn(f64) + 'static, done: impl FnOnce() + 'static) {
