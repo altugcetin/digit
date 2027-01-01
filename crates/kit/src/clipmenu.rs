@@ -7,7 +7,7 @@ use crate::{prefs, terminal, wm};
 pub const AT: &str = "clipboard_at";
 pub const PASTE: &str = "clipboard_paste";
 
-/// Whether there's a choice here: only Hyprland says where the pointer is.
+/// Whether it can open at the pointer here: only Hyprland says where that is.
 pub fn offered() -> bool {
     wm::which() == wm::Wm::Hyprland
 }
@@ -17,7 +17,7 @@ pub fn at_pointer(t: &toml::Table) -> bool {
 }
 
 pub fn pastes(t: &toml::Table) -> bool {
-    offered() && prefs::flag(t, PASTE, true)
+    prefs::flag(t, PASTE, true)
 }
 
 /// The keys that paste in the app `id`. None for a picture in a terminal, which takes only text.
