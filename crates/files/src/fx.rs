@@ -55,6 +55,8 @@ mod imp {
     pub struct Canvas {
         /// Items gliding, and those gone shrinking away.
         pub(super) glide: RefCell<Vec<Sprite>>,
+        /// The folder left, going while the one opened comes.
+        pub(super) page: RefCell<Option<Sprite>>,
         /// The views' own items hidden or fading in while the glide runs.
         pub(super) touched: RefCell<Vec<glib::WeakRef<gtk::Widget>>>,
     }
@@ -70,7 +72,7 @@ mod imp {
 
     impl WidgetImpl for Canvas {
         fn snapshot(&self, snapshot: &gtk::Snapshot) {
-            for sprite in self.glide.borrow().iter() {
+            for sprite in self.page.borrow().iter().chain(self.glide.borrow().iter()) {
                 sprite.draw(snapshot);
             }
         }
@@ -90,10 +92,70 @@ impl Canvas {
         c.set_can_target(false);
         c
     }
+
+    /// Whether anything is on its way.
+    #[cfg(test)]
+    pub fn busy(&self) -> bool {
+        self.imp().page.borrow().is_some() || !self.imp().glide.borrow().is_empty()
+    }
 }
 
 pub fn on() -> bool {
     !kit::motion::reduced() && gtk::Settings::default().is_none_or(|s| s.is_gtk_enable_animations())
+}
+
+/// Where a folder opened is from the one left.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Way {
+    In,
+    Out,
+    /// Somewhere else altogether: nothing slides, it only fades over.
+    Across,
+}
+
+impl Way {
+    /// How far right of its place the folder opened starts, and as far left the one left ends.
+    fn side(self) -> f64 {
+        const FAR: f64 = 40.0;
+        match self { Way::In => FAR, Way::Out => -FAR, Way::Across => 0.0 }
+    }
+
+    pub fn between(from: &gtk::gio::File, to: &gtk::gio::File) -> Self {
+        if to.has_prefix(from) { Way::In } else if from.has_prefix(to) { Way::Out } else { Way::Across }
+    }
+}
+
+/// Just before `stage` shows another folder: what it shows now slides away and fades, as a picture
+/// that takes no clicks, and the new folder comes in with it. One still on its way is taken over
+/// as it stands, so going on fast never waits for it.
+pub fn turn(canvas: &Canvas, stage: &crate::moved::Moved, way: Way) {
+    settle(canvas);
+    let Some(rect) = stage.compute_bounds(canvas) else { return };
+    let left = Sprite::new(gtk::WidgetPaintable::new(Some(stage)).current_image(), rect, rect);
+    *canvas.imp().page.borrow_mut() = Some(left);
+    let (c, s) = (canvas.downgrade(), stage.downgrade());
+    let step = move |e: f64| {
+        let (Some(c), Some(s)) = (c.upgrade(), s.upgrade()) else { return };
+        if let Some(p) = c.imp().page.borrow_mut().as_mut() {
+            p.x = p.rect.x() - (way.side() * e).round() as f32;
+            p.opacity = (1.0 - e / 0.6).max(0.0);
+        }
+        s.set_dx(way.side() * (1.0 - e));
+        s.set_opacity(((e - 0.3) / 0.7).clamp(0.0, 1.0));
+        c.queue_draw();
+    };
+    step(0.0);
+    let c = canvas.downgrade();
+    run(canvas.upcast_ref(), "fx-page", 220, STANDARD, step, move || {
+        if let Some(c) = c.upgrade() {
+            c.imp().page.take();
+        }
+    });
+}
+
+/// Whether changing folders moves: its own setting, and Reduce motion over it.
+pub fn folders() -> bool {
+    on() && kit::motion::on(kit::motion::Part::Folders)
 }
 
 /// Runs `step` from 0 to 1 along `curve` over `ms`, from the next frame on, then `done`. A newer
@@ -240,5 +302,21 @@ pub fn unit(inner: &gtk::Widget) -> Option<gtk::Widget> {
             return Some(w);
         }
         w = p;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Way;
+    use gtk::gio::File;
+
+    #[test]
+    fn a_folder_is_in_out_of_or_across_from_another() {
+        let way = |a: &str, b: &str| Way::between(&File::for_path(a), &File::for_path(b));
+        assert_eq!(way("/home/a", "/home/a/b"), Way::In);
+        assert_eq!(way("/home/a", "/home/a/b/c"), Way::In);
+        assert_eq!(way("/home/a/b", "/home"), Way::Out);
+        assert_eq!(way("/home/a", "/home/ab"), Way::Across);
+        assert_eq!(way("/home/a", "/srv"), Way::Across);
     }
 }

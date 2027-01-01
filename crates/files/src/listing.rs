@@ -25,6 +25,7 @@ pub struct Listing {
     /// Bumped whenever the folder changes, so late answers for an old folder are dropped.
     generation: Cell<u64>,
     loading_changed: RefCell<Vec<Box<dyn Fn()>>>,
+    before_swap: RefCell<Option<Box<dyn Fn()>>>,
     /// How many of the folder before's entries still lead the list, kept showing until the new
     /// folder's are ready so the view swaps in one go instead of emptying and refilling.
     stale: Cell<u32>,
@@ -67,6 +68,7 @@ impl Listing {
             cancel: RefCell::new(None),
             generation: Cell::new(0),
             loading_changed: RefCell::new(Vec::new()),
+            before_swap: RefCell::new(None),
             stale: Cell::new(0),
             held: RefCell::new(None),
         })
@@ -110,6 +112,11 @@ impl Listing {
 
     pub fn n_items(&self) -> u32 {
         self.store.n_items()
+    }
+
+    /// Runs `f` each time another folder's entries are about to take the place of the ones shown.
+    pub fn before_swap(&self, f: impl Fn() + 'static) {
+        *self.before_swap.borrow_mut() = Some(Box::new(f));
     }
 
     pub fn connect_loading_notify(&self, f: impl Fn() + 'static) {
@@ -219,6 +226,9 @@ impl Listing {
     /// Puts the new folder's entries read so far in place of the old folder's, in one change.
     fn swap(&self) {
         let Some(held) = self.held.borrow_mut().take() else { return };
+        if let Some(f) = self.before_swap.borrow().as_ref() {
+            f();
+        }
         self.store.splice(0, self.stale.replace(0), &held);
     }
 

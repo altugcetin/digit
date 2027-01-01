@@ -1068,6 +1068,7 @@ fn effects(body: &gtk::Box, t: &toml::Table) {
             Part::DockGlide => ("dock_to_bottom", "Dock movement", ""),
             Part::Notifications => ("notifications", "Notification list", ""),
             Part::AppGrid => ("apps", "App grid pages", ""),
+            Part::Folders => ("folder_open", "Folders in Files", "The one you leave slides away as the next comes in"),
             Part::Screenshot => ("screenshot_region", "Screenshot selection", ""),
         };
         toggle(&look, icon, title, sub, part.key(), part.chosen(t))

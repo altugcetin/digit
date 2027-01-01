@@ -1,3 +1,4 @@
+use crate::fx::Way;
 use crate::{ops, search, thumbs};
 use gtk::{gdk, gio, glib, pango, prelude::*};
 use std::cell::{Cell, RefCell};
@@ -80,6 +81,10 @@ pub struct Pane {
     dragging: RefCell<Vec<gio::FileInfo>>,
     /// Above the views: the pictures their motions are drawn with (see `fx`).
     layer: crate::fx::Canvas,
+    /// Holds the views, to slide and fade them as the folder changes.
+    stage: crate::moved::Moved,
+    /// Which way the folder being read is, until it shows; None when it's the same one again.
+    way: Cell<Option<Way>>,
     /// A change made here that shows at once, without the items gliding.
     hush: Cell<bool>,
     /// The items on screen were taken in before a change, and glide once it's laid out.
@@ -391,9 +396,15 @@ impl Pane {
         el.set_halign(gtk::Align::Center);
         empty.append(&el);
         empty.set_visible(false);
+        let shown = gtk::Overlay::new();
+        shown.set_child(Some(&stack));
+        shown.add_overlay(&empty);
+        let stage = crate::moved::Moved::new(&shown);
+        stage.set_vexpand(true);
         let over = gtk::Overlay::new();
-        over.set_child(Some(&stack));
-        over.add_overlay(&empty);
+        // A folder on its way in or out stays within the pane.
+        over.set_overflow(gtk::Overflow::Hidden);
+        over.set_child(Some(&stage));
         let layer = crate::fx::Canvas::new();
         over.add_overlay(&layer);
         over.set_measure_overlay(&layer, false);
@@ -494,6 +505,8 @@ impl Pane {
             top: Cell::new(false),
             dragging: RefCell::new(Vec::new()),
             layer,
+            stage,
+            way: Cell::new(None),
             hush: Cell::new(false),
             gliding: Cell::new(false),
         });
@@ -1213,6 +1226,13 @@ impl Pane {
         // Incremental filtering/sorting can settle after DirectoryList finishes.
         // Keep a pending reveal until both models have processed the directory.
         let me = self.weak();
+        self.dir.before_swap(move || {
+            let Some(p) = me.upgrade() else { return };
+            if let Some(way) = p.way.take().filter(|_| p.root.is_mapped() && crate::fx::folders()) {
+                crate::fx::turn(&p.layer, &p.stage, way);
+            }
+        });
+        let me = self.weak();
         self.dir.connect_loading_notify(move || {
             if let Some(p) = me.upgrade() {
                 p.after_change();
@@ -1597,6 +1617,10 @@ impl Pane {
     }
 
     pub fn go(self: &Rc<Self>, file: &gio::File, record: bool) {
+        self.go_by(file, record, Way::between(&self.location(), file));
+    }
+
+    fn go_by(self: &Rc<Self>, file: &gio::File, record: bool, way: Way) {
         if file.equal(&self.location()) && self.query.borrow().is_empty() {
             return;
         }
@@ -1618,6 +1642,7 @@ impl Pane {
         self.filter.changed(gtk::FilterChange::LessStrict);
         self.typed.borrow_mut().0.clear();
         self.dir.set_file(Some(file));
+        self.way.set(Some(way));
         // The folder left still shows a moment while this one is read: nothing in it takes a
         // click meanwhile, which would open or drag what belongs to the folder before.
         self.stack.set_can_target(!self.dir.swapping());
@@ -1633,7 +1658,7 @@ impl Pane {
         let prev = self.history.borrow_mut().pop();
         if let Some(f) = prev {
             self.future.borrow_mut().push(self.location());
-            self.go(&f, false);
+            self.go_by(&f, false, Way::Out);
         }
     }
 
@@ -1641,7 +1666,7 @@ impl Pane {
         let next = self.future.borrow_mut().pop();
         if let Some(f) = next {
             self.history.borrow_mut().push(self.location());
-            self.go(&f, false);
+            self.go_by(&f, false, Way::In);
         }
     }
 
@@ -1662,6 +1687,7 @@ impl Pane {
     pub fn refresh(self: &Rc<Self>) {
         let f = self.location();
         self.dir.set_file(Some(&f));
+        self.way.set(None);
         self.stop_hunt();
         self.search_cache.borrow_mut().take();
         if self.filtered.model().is_some_and(|model| model == self.found) {
@@ -2284,6 +2310,33 @@ mod rename_tests {
         assert!(!pane.stack.can_target(), "the folder left still takes clicks");
         assert!(settle(3000, || pane.stack.can_target()), "the new folder never took clicks");
         assert!(pane.info_at(0).and_then(|i| super::file_of(&i)).is_some_and(|f| f.parent().is_some_and(|p| p.equal(&gio::File::for_path(dir.join("b"))))));
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn going_on_before_a_folder_has_come_in_leaves_the_last_one_in_its_place() {
+        if !crate::alone("pane::rename_tests::going_on_before_a_folder_has_come_in_leaves_the_last_one_in_its_place") || gtk::init().is_err() {
+            return;
+        }
+        let dir = std::env::temp_dir().join(format!("digit-turn-{}", std::process::id()));
+        for sub in ["a", "a/b"] {
+            std::fs::create_dir_all(dir.join(sub)).unwrap();
+            std::fs::write(dir.join(sub).join("file"), "x").unwrap();
+        }
+        let at = |sub: &str| gio::File::for_path(dir.join(sub));
+        let pane = Pane::new(&at("a"));
+        let win = gtk::Window::new();
+        win.set_child(Some(&pane.root));
+        win.present();
+        assert!(settle(3000, || pane.info_at(1).is_some()), "the first folder never listed");
+        for _ in 0..3 {
+            pane.go(&at("a/b"), true);
+            settle(60, || false);
+            pane.back();
+            settle(60, || false);
+        }
+        assert!(settle(3000, || pane.stage.opacity() == 1.0 && !pane.layer.busy()), "stuck at {}", pane.stage.opacity());
+        assert!(pane.location().equal(&at("a")) && pane.info_at(1).is_some());
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
