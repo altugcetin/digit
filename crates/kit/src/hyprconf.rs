@@ -508,22 +508,24 @@ fn compositor_with(t: &toml::Table, motion: bool, reduced: bool) -> String {
     let enabled = !motion;
     let windows = text("window_anim", "popin");
     let spaces = text("workspace_anim", "vertical");
-    if windows.is_some() || spaces.is_some() {
-        out.push_str("hl.curve(\"md3_standard\", { type = \"bezier\", points = { { 0.2, 0 }, { 0, 1.0 } } })\n");
-        out.push_str("hl.curve(\"md3_decel\", { type = \"bezier\", points = { { 0.05, 0.7 }, { 0.1, 1 } } })\n");
-        out.push_str("hl.curve(\"md3_accel\", { type = \"bezier\", points = { { 0.3, 0 }, { 0.8, 0.15 } } })\n");
+    let (key, default) = crate::prefs::HYPR_SPRINGS;
+    let springs = crate::prefs::flag(t, key, default);
+    let (opens, switches) = if springs { ("spring = \"spring240\"", "spring = \"spring350\"") } else { ("bezier = \"md3_decel\"", "bezier = \"md3_standard\"") };
+    // "none" turns that one animation off and leaves the rest moving. The curves and springs are
+    // digit-decorations.lua's.
+    if springs {
+        out.push_str(&format!("hl.animation({{ leaf = \"windows\", enabled = {enabled}, speed = 3, spring = \"spring280\" }})\n"));
     }
-    // "none" turns that one animation off and leaves the rest moving.
     if let Some(w) = windows {
         let on = enabled && w != "none";
         let style = if w == "slide" { "slide" } else { "popin 85%" };
-        out.push_str(&format!("hl.animation({{ leaf = \"windowsIn\", enabled = {on}, speed = 3, bezier = \"md3_decel\", style = \"{style}\" }})\n"));
+        out.push_str(&format!("hl.animation({{ leaf = \"windowsIn\", enabled = {on}, speed = 3, {opens}, style = \"{style}\" }})\n"));
         out.push_str(&format!("hl.animation({{ leaf = \"windowsOut\", enabled = {on}, speed = 3, bezier = \"md3_accel\", style = \"{style}\" }})\n"));
     }
     if let Some(sp) = spaces {
         let on = enabled && sp != "none";
         let style = workspace_style(&sp);
-        out.push_str(&format!("hl.animation({{ leaf = \"workspaces\", enabled = {on}, speed = 3, bezier = \"md3_standard\", style = \"{style}\" }})\n"));
+        out.push_str(&format!("hl.animation({{ leaf = \"workspaces\", enabled = {on}, speed = 3, {switches}, style = \"{style}\" }})\n"));
     }
     if flag("gesture", true) == Some(true) {
         out.push_str("-- Three fingers sideways switch workspaces.\nhl.gesture({ fingers = 3, direction = \"horizontal\", action = \"workspace\" })\n");
@@ -693,6 +695,24 @@ mod tests {
         let out = compositor_with(&"hypr_window_anim = 'none'".parse().unwrap(), false, false);
         assert!(leaf(&out, "windowsIn").contains("enabled = false") && leaf(&out, "windowsOut").contains("enabled = false"));
         assert!(leaf(&out, "workspaces").contains("enabled = true"));
+    }
+
+    #[test]
+    fn every_curve_and_spring_an_animation_names_is_made_before_it() {
+        let with = |prefs: &str| compositor_with(&prefs.parse().unwrap(), false, false);
+        let (curves, springs) = (with(""), with("hypr_springs = true"));
+        assert!(!curves.contains("spring = ") && springs.matches("spring = ").count() == 3, "springs are a choice");
+        assert!(with("hypr_springs = true\ncompositor_motion = false").lines().filter(|l| l.starts_with("hl.animation(")).all(|l| l.contains("enabled = false")));
+        let full = fill(DECORATIONS, &[("rounding", "20"), ("settings", &(curves + &springs))]);
+        let quoted = |line: &str, after: &str| line.split_once(after).and_then(|(_, rest)| rest.split('"').next()).map(str::to_string);
+        let mut made = vec!["default".to_string()];
+        for line in full.lines() {
+            made.extend(quoted(line, "hl.curve(\"").or_else(|| line.strip_prefix("spring(\"").and_then(|l| l.split('"').next()).map(str::to_string)));
+            if line.starts_with("hl.animation(") {
+                let name = quoted(line, "bezier = \"").or_else(|| quoted(line, "spring = \"")).unwrap();
+                assert!(made.contains(&name), "{line}");
+            }
+        }
     }
 
     #[test]

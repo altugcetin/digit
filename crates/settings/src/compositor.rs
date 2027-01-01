@@ -86,6 +86,8 @@ pub fn build() -> gtk::Widget {
         let items = SWITCHES.iter().map(|(v, name)| (*name, kit::pictures::workspace_motion(v).upcast())).collect();
         let row = tiles(&motion, "view_carousel", "Switching workspaces", detail.unwrap_or(""), items, SWITCHES.iter().position(|o| o.0 == current).unwrap_or(0), |i| save("hypr_workspace_anim", toml::Value::String(SWITCHES[i].0.into())));
         crate::desktop::controlled_row(&row, "hypr_workspace_anim", "");
+        let (key, default) = kit::prefs::HYPR_SPRINGS;
+        toggle(&motion, "animation", "Spring motion", "Windows and workspaces move softer, a little slower", key, b(key, default));
         body.append(&motion);
     }
 

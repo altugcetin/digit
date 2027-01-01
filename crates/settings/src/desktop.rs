@@ -130,9 +130,9 @@ pub(crate) fn controlled(key: &str) -> Option<&'static str> {
 /// `still`: Compositor animations is off, which stops the compositor's animations on its own.
 fn controlled_in(key: &str, motion: bool, effects: bool, still: bool) -> Option<&'static str> {
     match key {
-        "smooth_scroll" | "smooth_caret" | "intro" | "intro_sound" | "compositor_motion" | "hypr_window_anim" | "hypr_workspace_anim" | "niri_motion" | "desktop_motion" | "desktop_lyrics_beat" | "desktop_glow" | "desktop_snow" | "lock_motion" if motion => Some("Off while Reduce motion is on"),
+        "smooth_scroll" | "smooth_caret" | "intro" | "intro_sound" | "compositor_motion" | "hypr_window_anim" | "hypr_workspace_anim" | "hypr_springs" | "niri_motion" | "desktop_motion" | "desktop_lyrics_beat" | "desktop_glow" | "desktop_snow" | "lock_motion" if motion => Some("Off while Reduce motion is on"),
         key if motion && Part::ALL.iter().any(|p| p.key() == key) => Some("Off while Reduce motion is on"),
-        "hypr_window_anim" | "hypr_workspace_anim" | "niri_motion" if still => Some("Off while Compositor animations is off"),
+        "hypr_window_anim" | "hypr_workspace_anim" | "hypr_springs" | "niri_motion" if still => Some("Off while Compositor animations is off"),
         "hypr_blur" | "hypr_shadow" | "menubar_look" | "desktop_glow" | "desktop_snow" if effects => Some("Off while Reduce effects is on"),
         _ => None,
     }
@@ -2910,7 +2910,7 @@ mod reduction_tests {
 
     #[test]
     fn compositor_animations_off_greys_only_the_compositor_animations() {
-        for key in ["hypr_window_anim", "hypr_workspace_anim", "niri_motion"] {
+        for key in ["hypr_window_anim", "hypr_workspace_anim", "hypr_springs", "niri_motion"] {
             assert_eq!(controlled_in(key, false, false, true), Some("Off while Compositor animations is off"));
             assert_eq!(controlled_in(key, true, false, true), Some("Off while Reduce motion is on"));
         }

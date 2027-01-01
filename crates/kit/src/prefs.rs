@@ -121,6 +121,8 @@ pub const DESKTOP_FOLDER_PREVIEW: (&str, bool) = ("desktop_folder_preview", true
 pub const DESKTOP_THUMBNAILS: (&str, bool) = ("desktop_thumbnails", true);
 /// Wallpapers are looked for in the folders inside the wallpaper folder too.
 pub const WALL_SUBFOLDERS: (&str, bool) = ("wall_subfolders", false);
+/// Hyprland moves windows and workspaces on springs instead of curves.
+pub const HYPR_SPRINGS: (&str, bool) = ("hypr_springs", false);
 pub const PICKER_STYLE: &str = "picker_style";
 
 /// How the wallpaper picker shows its pictures: "rectangle" or "slanted" in a row, "grid", "fan",
