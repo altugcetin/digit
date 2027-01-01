@@ -159,6 +159,8 @@ pub struct Prefs {
     /// How each panel closes: "leave" when the pointer leaves it, "click" on a click elsewhere.
     pub notch_close: String,
     pub spaces_close: String,
+    /// How workspaces open: in a "panel", or as "spread" over the whole screen.
+    pub spaces_style: String,
     pub spaces_always: i64,
     pub control_close: String,
     pub calendar_close: String,
@@ -295,6 +297,7 @@ impl From<&Config> for Prefs {
             notch_round: c.notch_round,
             notch_close: c.notch_close.clone(),
             spaces_close: c.spaces_close.clone(),
+            spaces_style: c.spaces_style.clone(),
             spaces_always: c.spaces_always.clamp(0, 10),
             control_close: c.control_close.clone(),
             calendar_close: c.calendar_close.clone(),

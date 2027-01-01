@@ -1387,6 +1387,9 @@ fn workspaces(body: &gtk::Box, t: &toml::Table) {
     let current = prefs::get_str(t, "menubar_spaces", "notch");
     let items = SPACES.iter().map(|(v, name)| (*name, kit::pictures::menubar_spaces(v).upcast())).collect();
     tiles(&card, "workspaces", "Workspace pill", "", items, SPACES.iter().position(|s| s.0 == current).unwrap_or(0), |i| save("menubar_spaces", toml::Value::String(SPACES[i].0.into())));
+    if kit::wm::which() == kit::wm::Wm::Hyprland {
+        choice(&card, "overview", "Workspaces open as", "Full screen shows every window live, side by side", "spaces_style", &[("panel", "Panel"), ("spread", "Full screen")], &prefs::get_str(t, "spaces_style", "panel"));
+    }
     let always = t.get("spaces_always").and_then(toml::Value::as_integer).unwrap_or(0).clamp(0, 10).to_string();
     choice(&card, "push_pin", "Always show", "In the Workspaces panel, even when empty", "spaces_always", &[("0", "Used only"), ("2", "1–2"), ("3", "1–3"), ("4", "1–4"), ("5", "1–5"), ("6", "1–6"), ("7", "1–7"), ("8", "1–8"), ("9", "1–9"), ("10", "1–10")], &always);
 }

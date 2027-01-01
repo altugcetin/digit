@@ -952,6 +952,11 @@ impl Notch {
         self.0.borrow_mut().panel_triggers = crate::panel_corner::triggers(&app, &monitor);
     }
 
+    /// Shows it over the workspaces that cover the screen while they're open (`on`).
+    pub fn lift(&self, on: bool) {
+        self.0.borrow().window.set_layer(if on { Layer::Overlay } else { Layer::Top });
+    }
+
     pub fn surface(&self) -> Option<gdk::Surface> {
         self.0.borrow().window.surface()
     }

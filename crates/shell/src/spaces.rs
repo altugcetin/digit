@@ -25,20 +25,20 @@ const CHIP_ICON: f64 = 18.0;
 const SURFACE_H: f64 = TOP + ROWS as f64 * CARD_H + (ROWS - 1) as f64 * GAP + GAP + CHIP_H + PAD + FILLET;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Target {
+pub(crate) enum Target {
     Id(u64),
     Index(u64),
 }
 
 #[derive(Debug, PartialEq)]
-struct CardPlan {
-    target: Target,
-    idx: u64,
-    active: bool,
+pub(crate) struct CardPlan {
+    pub target: Target,
+    pub idx: u64,
+    pub active: bool,
 }
 
 // Select by priority before sorting for display: used/active, trailing, then pins.
-fn card_list(spaces: &[compositor::Space], output: &str, niri: bool, always: i64, cap: usize) -> Vec<CardPlan> {
+pub(crate) fn card_list(spaces: &[compositor::Space], output: &str, niri: bool, always: i64, cap: usize) -> Vec<CardPlan> {
     let mut local: Vec<_> = spaces.iter().filter(|s| s.output == output).collect();
     local.sort_by_key(|s| s.idx);
     let mut cards: Vec<_> = local.iter().filter(|s| s.filled || s.active).map(|s| CardPlan { target: Target::Id(s.id), idx: s.idx, active: s.active }).collect();
@@ -68,7 +68,7 @@ fn card_list(spaces: &[compositor::Space], output: &str, niri: bool, always: i64
 /// dropping the empty workspace just left slides every card after it under the pointer. A slot
 /// isn't kept for a number another workspace now has, here (niri numbers them by place) or on
 /// another screen (`elsewhere`, Hyprland's numbers being shared by all screens).
-fn steady(old: &[(Target, u64)], fresh: Vec<CardPlan>, cap: usize, elsewhere: &[u64]) -> Vec<CardPlan> {
+pub(crate) fn steady(old: &[(Target, u64)], fresh: Vec<CardPlan>, cap: usize, elsewhere: &[u64]) -> Vec<CardPlan> {
     let held: Vec<u64> = fresh.iter().map(|f| f.idx).chain(elsewhere.iter().copied()).collect();
     let mut fresh: Vec<Option<CardPlan>> = fresh.into_iter().map(Some).collect();
     let mut take = |want: &dyn Fn(&CardPlan) -> bool| fresh.iter().position(|f| f.as_ref().is_some_and(want)).and_then(|i| fresh[i].take());
@@ -155,9 +155,17 @@ fn get(app: &Rc<App>) -> Shared {
     ONE.with(|one| one.borrow_mut().get_or_insert_with(|| build(app)).clone())
 }
 
+/// Whether workspaces open over the whole screen instead of in this panel.
+fn spread(app: &App) -> bool {
+    app.prefs.borrow().spaces_style == "spread" && kit::wm::which() == kit::wm::Wm::Hyprland
+}
+
 /// Super+Tab: the first press opens the panel; each press while it is open goes to the next
 /// workspace that is in use, wrapping around to the first.
 pub fn cycle(app: &Rc<App>) {
+    if spread(app) {
+        return crate::overview::toggle(app, compositor::focused_output());
+    }
     let st = get(app);
     if !st.borrow().open {
         show(&st, compositor::focused_output());
@@ -197,6 +205,7 @@ fn next_used(used: &[(u64, u64)], at: Option<u64>) -> Option<(u64, u64)> {
 }
 
 pub fn changed(_app: &App) {
+    crate::overview::changed();
     let st = ONE.with(|one| one.borrow().clone());
     if let Some(st) = st {
         let open = st.borrow().open;
@@ -209,6 +218,9 @@ pub fn changed(_app: &App) {
 }
 
 pub fn show_on(app: &Rc<App>, output: Option<String>) {
+    if spread(app) {
+        return crate::overview::toggle(app, output);
+    }
     let st = get(app);
     if !st.borrow().open {
         show(&st, output);
@@ -574,7 +586,7 @@ thread_local! {
 
 /// Sends switches to the compositor one at a time, in the order they were asked for. Picks
 /// faster than it answers keep only the last, which is where the user means to end up.
-fn send(job: impl FnOnce() + Send + 'static) {
+pub(crate) fn send(job: impl FnOnce() + Send + 'static) {
     NEXT.with(|n| *n.borrow_mut() = Some(Box::new(job)));
     if SENDING.with(|s| s.replace(true)) {
         return;

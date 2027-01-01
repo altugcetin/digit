@@ -102,7 +102,7 @@ fn folder_name(app: &App, ids: &[String]) -> String {
 }
 
 /// How long a page takes to turn.
-const PAGE_MS: i64 = 460;
+pub const PAGE_MS: i64 = 460;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Hit {

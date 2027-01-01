@@ -91,7 +91,7 @@ pub fn refresh_palette(until: i64) {
         }
         if !matches!(layer_namespace(&window).as_deref(), Some(
             "digit-control" | "digit-dock" | "digit-dock-menu" | "digit-layouts" |
-            "digit-desktop-icons" | "digit-menu" | "digit-session" | "digit-spaces" | "digit-switcher" | "digit-wallpapers"
+            "digit-desktop-icons" | "digit-menu" | "digit-session" | "digit-overview" | "digit-spaces" | "digit-switcher" | "digit-wallpapers"
         )) {
             continue;
         }
