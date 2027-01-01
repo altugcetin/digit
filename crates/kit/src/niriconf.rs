@@ -126,6 +126,34 @@ fn action(b: &Bind) -> Option<String> {
     })
 }
 
+/// What niri's own window switcher does for a shortcut of Digit's. It shows the windows live, so
+/// it takes the place of Digit's while that would show pictures too; `None` for other shortcuts
+/// and for keys niri wouldn't take there (it has to be held open by a modifier).
+fn recent(b: &Bind) -> Option<&'static str> {
+    let Act::Ctl(args) = &b.act else { return None };
+    let does = match args.as_str() {
+        "key windows" => "next-window;",
+        "key windows-back" => "previous-window;",
+        "key app-windows" => "next-window filter=\"app-id\";",
+        _ => return None,
+    };
+    let keys = keybinds::normalize(&b.keys);
+    let held = keys.split(['+', ' ']).any(|k| matches!(k, "SUPER" | "CTRL" | "ALT"));
+    (held && !keys.contains("MOUSE")).then_some(does)
+}
+
+/// Whether the niri installed has a window switcher of its own (since 25.11).
+fn switches(version: &str) -> bool {
+    let number = version.split_whitespace().nth(1).unwrap_or_default();
+    let mut parts = number.split('.').map(|p| p.parse::<u32>().unwrap_or(0));
+    (parts.next().unwrap_or(0), parts.next().unwrap_or(0)) >= (25, 11)
+}
+
+fn own_switcher() -> bool {
+    crate::prefs::flag(&crate::prefs::read(), "switcher_pictures", true)
+        && std::process::Command::new("niri").arg("--version").output().is_ok_and(|o| switches(&String::from_utf8_lossy(&o.stdout)))
+}
+
 /// Whether niri can do what a shortcut does, for the Keyboard page.
 pub fn supports(b: &Bind) -> bool {
     action(b).is_some()
@@ -133,6 +161,12 @@ pub fn supports(b: &Bind) -> bool {
 
 /// digit-keybinds.kdl: every shortcut in effect that niri can do.
 pub fn render_keybinds(binds: &[Bind]) -> String {
+    render_with(binds, false)
+}
+
+/// `native`: niri's own window switcher takes the shortcuts that switch windows.
+fn render_with(binds: &[Bind], native: bool) -> String {
+    let mut switcher = String::new();
     // A shortcut on several combinations is bound once for each.
     let binds = &keybinds::expand(binds);
     let mut out = String::from(
@@ -163,6 +197,10 @@ pub fn render_keybinds(binds: &[Bind]) -> String {
         if !own {
             taken.push(k);
         }
+        if let Some(does) = recent(b).filter(|_| native) {
+            switcher.push_str(&format!("        {} {{ {does} }}\n", keys(&b.keys)));
+            continue;
+        }
         if b.group != group {
             group = b.group;
             out.push_str(&format!("    // {group}\n"));
@@ -186,6 +224,19 @@ pub fn render_keybinds(binds: &[Bind]) -> String {
         out.push_str(&format!("    {}{props} hotkey-overlay-title={} {{ {act} }}\n", keys(&b.keys), kdl_str(&b.label)));
     }
     out.push_str("}\n");
+    if native {
+        // Keys named here take the place of all of niri's: its own for one app's windows stay
+        // until the shortcut for that is set.
+        if !binds.iter().any(|b| b.id == "app-windows" && !b.keys.trim().is_empty()) && !placed.iter().any(|k| *k == keybinds::normalize("ALT + GRAVE")) {
+            switcher.push_str("        Alt+grave { next-window filter=\"app-id\"; }\n");
+        }
+        let (pad, round) = (16, rounding());
+        out.push_str(&format!(
+            "\nrecent-windows {{\n    highlight {{\n        active-color {}\n        padding {pad}\n        corner-radius {}\n    }}\n    binds {{\n{switcher}    }}\n}}\n",
+            kdl_str(&accent()),
+            round + pad,
+        ));
+    }
     out
 }
 
@@ -445,7 +496,7 @@ fn generate(root: &std::path::Path) -> Result<bool, String> {
     changed |= write_if_changed(&outputs_path, &primary(&crate::prefs::read(), &outputs)).map_err(e)?;
     let rules = format!("{RULES}{}", crate::winrules::kdl(&crate::winrules::read(&crate::prefs::read())));
     changed |= write_if_changed(&d.join("digit-rules.kdl"), &rules).map_err(e)?;
-    changed |= write_if_changed(&d.join("digit-keybinds.kdl"), &render_keybinds(&binds)).map_err(e)?;
+    changed |= write_if_changed(&d.join("digit-keybinds.kdl"), &render_with(&binds, own_switcher())).map_err(e)?;
     changed |= write_if_changed(&d.join("digit-autostart.kdl"), &fill(AUTOSTART, &[("digit", &kdl_str(&bin().join("digitctl").display().to_string()))])).map_err(e)?;
     Ok(changed)
 }
@@ -463,6 +514,23 @@ mod tests {
     fn kdl_strings_spell_out_control_characters() {
         assert_eq!(kdl_str("a\rb\tc\u{7}d\"e\\f\ng"), "\"a\\u{d}b\\u{9}c\\u{7}d\\\"e\\\\f\\ng\"");
         assert!(!kdl_str("x\u{0}\u{1b}\u{85}y").chars().any(char::is_control));
+    }
+
+    #[test]
+    fn niris_own_switcher_takes_the_window_shortcuts_where_it_can() {
+        let bind = |id: &str, keys: &str| Bind { keys: keys.into(), ..keybinds::defaults().into_iter().find(|b| b.id == id).unwrap() };
+        let binds = [bind("launcher", "ALT + SPACE"), bind("windows", "ALT + TAB"), bind("windows-back", "ALT + SHIFT + TAB"), bind("app-windows", "")];
+        let own = render_with(&binds, true);
+        let (usual, switcher) = own.split_once("recent-windows").unwrap();
+        assert!(usual.contains("launcher") && !usual.contains("Tab"), "{own}");
+        assert!(switcher.contains("Alt+Tab { next-window; }") && switcher.contains("Alt+Shift+Tab { previous-window; }"), "{own}");
+        assert!(switcher.contains("Alt+grave { next-window filter=\"app-id\"; }"), "{own}");
+        // Set to a key of its own, or one with no modifier, which only Digit's can take.
+        let own = render_with(&[bind("app-windows", "SUPER + U")], true);
+        assert!(own.contains("Super+U { next-window filter=\"app-id\"; }") && !own.contains("grave"), "{own}");
+        assert!(recent(&bind("windows", "F1")).is_none() && recent(&bind("windows", "SHIFT + F1")).is_none());
+        assert!(!render_with(&binds, false).contains("recent-windows"));
+        assert!(switches("niri 25.11 (abc)") && switches("niri 26.04.1") && !switches("niri 25.08 (v25.08)") && !switches(""));
     }
 
     #[test]

@@ -43,7 +43,7 @@ pub(crate) fn save_many(values: &[(&str, toml::Value)]) -> bool {
     }
     // Compositor settings (and the accent, which colors niri's window border) go straight into
     // digit's part of the compositor config.
-    if values.iter().any(|(key, _)| key.starts_with("hypr_") || key.starts_with("niri_") || matches!(*key, "spaces_always" | "window_rules" | "ui_accent" | "border_color" | "reduce_motion" | "reduced_effects" | "compositor_motion" | "terminal" | "theme_qt" | "nvidia_env" | "cursor_theme" | "cursor_size" | "hdr_fullscreen")) {
+    if values.iter().any(|(key, _)| key.starts_with("hypr_") || key.starts_with("niri_") || matches!(*key, "spaces_always" | "window_rules" | "ui_accent" | "border_color" | "reduce_motion" | "reduced_effects" | "compositor_motion" | "terminal" | "theme_qt" | "nvidia_env" | "cursor_theme" | "cursor_size" | "hdr_fullscreen" | "switcher_pictures")) {
         apply_compositor();
     }
     if values.iter().any(|(key, _)| matches!(*key, "button_maximize" | "button_close")) {
@@ -697,7 +697,7 @@ pub fn sections(page: &str) -> &'static [Section] {
         "appearance" => &[shell_look, app_look, roundness, window_buttons, app_themes, effects],
         "dock" => &[dock],
         "notch" => &[notch, menu_bar, workspaces],
-        "desktop" => &[crate::wallpaper::section_for, desktop, desktop_effects, screen_edges],
+        "desktop" => &[crate::wallpaper::section_for, desktop, desktop_effects, screen_edges, window_switcher],
         "spotlight" => &[search, scopes, clipboard],
         "compositor" => &[session],
         "displays" => &[night_light],
@@ -1147,6 +1147,17 @@ fn dock(body: &gtk::Box, t: &toml::Table) {
     toggle(&dock, "apps", "Apps button", &kit::keybinds::shown("appgrid").map_or(String::new(), |k| format!("{k} opens them too")), "dock_apps", prefs::get_bool(t, "dock_apps", true));
     toggle(&dock, "history", "Recent files", "", "dock_recent", prefs::get_bool(&t, "dock_recent", true));
     toggle(&dock, "notifications", "Notification badges", "", "dock_badges", prefs::get_bool(&t, "dock_badges", true));
+}
+
+fn window_switcher(body: &gtk::Box, t: &toml::Table) {
+    let card = section(body, "Window switcher");
+    let (row, end) = ui::row(Some("select_window"), "Switch windows", "Hold the modifier to keep it open");
+    end.append(&shortcut("windows"));
+    card.append(&row);
+    let (row, end) = ui::row(Some("filter_none"), "Switch this app's windows", "");
+    end.append(&shortcut("app-windows"));
+    card.append(&row);
+    toggle(&card, "image", "Window pictures", "Shows the windows themselves, not only their app icons", "switcher_pictures", prefs::get_bool(t, "switcher_pictures", true));
 }
 
 /// Three installed apps whose own icons aren't already plates, so the styles visibly reshape

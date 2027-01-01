@@ -101,6 +101,7 @@ mod theming;
 mod tray;
 mod wallpaper;
 mod weather;
+mod winshot;
 
 use app::App;
 use gtk::{gdk, gio, glib, prelude::*};

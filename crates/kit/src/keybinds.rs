@@ -186,6 +186,7 @@ pub fn defaults() -> Vec<Bind> {
         bind("spaces", "Shell", "Workspaces", "SUPER + TAB", ctl("key spaces"), n, false),
         bind("windows", "Shell", "Switch windows", "ALT + TAB", ctl("key windows"), n, false),
         bind("windows-back", "Shell", "Switch windows backwards", "ALT + SHIFT + TAB", ctl("key windows-back"), n, false),
+        bind("app-windows", "Shell", "Switch this app's windows", "", ctl("key app-windows"), n, false),
         bind("dock", "Shell", "Show or hide the dock", "", ctl("key dock"), n, false),
         bind("wallpaper", "Shell", "Wallpapers", "SUPER + W", ctl("key wallpaper"), n, false),
         bind("settings", "Shell", "Settings", "ALT + COMMA", ctl("key settings"), n, false),

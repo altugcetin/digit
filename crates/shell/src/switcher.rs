@@ -1,27 +1,69 @@
+//! Switching windows with a key held down (Alt+Tab): all of them or one app's, latest used first,
+//! as pictures where the compositor gives them and as app icons elsewhere.
+
 use crate::app::App;
 use crate::compositor;
 use crate::draw::{self, Face};
 use crate::paint::Paint;
-use gtk::{cairo, gdk, gio, glib, pango, prelude::*};
+use crate::winshot;
+use gtk::{cairo, gdk, gio, glib, graphene, gsk, pango, prelude::*};
 use gtk4_layer_shell::{KeyboardMode, Layer, LayerShell};
 use kit::motion::{self, Tween};
 use std::cell::RefCell;
 use std::rc::Rc;
 
-const CELL: f64 = 96.0;
-const ICON: f64 = 60.0;
 const PAD: f64 = 14.0;
 const LABEL: f64 = 54.0;
-const MAX: usize = 9;
 const MARGIN: f64 = 24.0;
-const W: f64 = MAX as f64 * CELL + 2.0 * PAD + 2.0 * MARGIN;
-const H: f64 = PAD + CELL + LABEL + 2.0 * MARGIN;
+/// The least room left beside the panel on a narrow screen.
+const ASIDE: f64 = 24.0;
+const ICON: f64 = 60.0;
+/// The box a picture fits in, and the icon on its lower edge that says whose window it is.
+const PICTURE: (f64, f64) = (208.0, 118.0);
+const BADGE: f64 = 34.0;
+/// How long a picture takes to come in over its app's icon, in µs.
+const ARRIVE: i64 = 140_000;
+
+/// How each window is shown: the cell it has, and how many there are room for.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Look {
+    pictures: bool,
+    cell: (f64, f64),
+    max: usize,
+}
+
+impl Look {
+    fn new(pictures: bool, screen: f64) -> Self {
+        let (cell, most) = if pictures { ((PICTURE.0 + 24.0, PICTURE.1 + 12.0 + BADGE / 2.0 + 10.0), 7) } else { ((96.0, 96.0), 9) };
+        let fit = ((screen - 2.0 * (PAD + ASIDE)) / cell.0).floor().max(1.0) as usize;
+        Self { pictures, cell, max: fit.min(most) }
+    }
+
+    fn size(&self) -> (f64, f64) {
+        (self.max as f64 * self.cell.0 + 2.0 * (PAD + MARGIN), PAD + self.cell.1 + LABEL + 2.0 * MARGIN)
+    }
+}
 
 struct Item {
     id: u64,
     name: String,
     title: String,
     icon: Option<gdk::Paintable>,
+    /// Width over height.
+    aspect: f64,
+    /// Its picture, and when it came.
+    picture: Option<(gdk::Texture, i64)>,
+}
+
+impl Item {
+    /// How far in its picture is.
+    fn arrived(&self, now: i64) -> f64 {
+        match &self.picture {
+            Some(_) if motion::reduced() => 1.0,
+            Some((_, at)) => motion::STANDARD.at(((now - at) as f64 / ARRIVE as f64).clamp(0.0, 1.0)),
+            None => 0.0,
+        }
+    }
 }
 
 struct State {
@@ -29,6 +71,7 @@ struct State {
     window: gtk::Window,
     paint: Paint,
     open: bool,
+    look: Look,
     items: Vec<Item>,
     selected: usize,
     fade: Tween,
@@ -43,13 +86,14 @@ thread_local! {
     static ONE: RefCell<Option<Shared>> = const { RefCell::new(None) };
 }
 
-pub fn key(app: &Rc<App>, by: i32) {
+/// `same`: between the windows of the app in front. While the switcher is open, either steps.
+pub fn key(app: &Rc<App>, by: i32, same: bool) {
     let st = ONE.with(|one| one.borrow_mut().get_or_insert_with(|| build(app)).clone());
     let open = st.borrow().open;
     if open {
         step(&st, by);
     } else {
-        show(&st, by);
+        show(&st, by, same);
     }
 }
 
@@ -61,14 +105,14 @@ fn build(app: &Rc<App>) -> Shared {
     window.set_exclusive_zone(-1);
     window.set_keyboard_mode(KeyboardMode::None);
     window.add_css_class("digit");
-    window.set_default_size(W as i32, H as i32);
-    let paint = Paint::new(W as i32, H as i32);
+    let paint = Paint::new(1, 1);
     window.set_child(Some(&paint));
     let st = Rc::new(RefCell::new(State {
         app: app.clone(),
         window: window.clone(),
         paint: paint.clone(),
         open: false,
+        look: Look::new(false, 1920.0),
         items: Vec::new(),
         selected: 0,
         fade: Tween::still(0.0),
@@ -101,7 +145,7 @@ fn build(app: &Rc<App>) -> Shared {
     });
     let weak = Rc::downgrade(&st);
     keys.connect_key_released(move |_, key, _, _| {
-        if matches!(key, gdk::Key::Alt_L | gdk::Key::Alt_R | gdk::Key::Meta_L | gdk::Key::Meta_R) {
+        if matches!(key, gdk::Key::Alt_L | gdk::Key::Alt_R | gdk::Key::Meta_L | gdk::Key::Meta_R | gdk::Key::Super_L | gdk::Key::Super_R | gdk::Key::Control_L | gdk::Key::Control_R) {
             if let Some(st) = weak.upgrade() {
                 commit(&st);
             }
@@ -115,7 +159,7 @@ fn build(app: &Rc<App>) -> Shared {
         }
         let weak = weak.clone();
         glib::idle_add_local_once(move || {
-            if let (false, Some(st)) = (alt_held(), weak.upgrade()) {
+            if let (false, Some(st)) = (held(), weak.upgrade()) {
                 commit(&st);
             }
         });
@@ -149,35 +193,59 @@ fn build(app: &Rc<App>) -> Shared {
     st
 }
 
-fn show(st: &Shared, by: i32) {
-    let windows = compositor::windows();
-    if windows.is_empty() {
+/// Which of `windows`, latest used first, are offered: all, or those of the first one's app.
+fn offered(mut windows: Vec<kit::wm::Win>, same: bool) -> Vec<kit::wm::Win> {
+    if same {
+        let front = windows.first().map(|w| w.app_id.clone());
+        windows.retain(|w| Some(&w.app_id) == front.as_ref());
+    }
+    windows
+}
+
+fn show(st: &Shared, by: i32, same: bool) {
+    let windows = offered(kit::wm::windows(), same);
+    // With one window of the app there is nothing to switch to.
+    if windows.is_empty() || (same && windows.len() < 2) {
         return;
     }
     let output = compositor::focused_output();
-    {
+    let monitor = crate::screens::for_output(output.as_deref());
+    let wants = {
         let mut s = st.borrow_mut();
-        let scale = s.window.scale_factor().max(1);
+        let pictures = s.app.prefs.borrow().switcher_pictures && winshot::able();
+        let scale = monitor.as_ref().map_or(1, |m| m.scale_factor()).max(1);
+        s.look = Look::new(pictures, monitor.as_ref().map_or(1920.0, |m| m.geometry().width() as f64));
+        let (w, h) = s.look.size();
+        s.paint.set_size_request(w as i32, h as i32);
+        s.window.set_default_size(w as i32, h as i32);
+        let wants = if pictures { windows.iter().filter(|w| !w.private).map(|w| winshot::Want { id: w.id, app_id: w.app_id.clone(), title: w.title.clone() }).collect() } else { Vec::new() };
         let apps = s.app.apps.clone();
         s.items = windows
             .into_iter()
-            .map(|w| Item { id: w.id, name: apps.display_name(&w.app_id), icon: draw::app_icon(&apps, &w.app_id, ICON as i32, scale), title: w.title })
+            .map(|w| Item {
+                id: w.id,
+                name: apps.display_name(&w.app_id),
+                icon: draw::app_icon(&apps, &w.app_id, ICON as i32, scale),
+                aspect: w.rect.filter(|r| r.2 > 0.0 && r.3 > 0.0).map_or(1.6, |r| r.2 / r.3),
+                title: w.title,
+                picture: None,
+            })
             .collect();
         let n = s.items.len();
         s.selected = if n < 2 { 0 } else if by < 0 { n - 1 } else { 1 };
         let selected = s.selected;
+        let first = first_for(selected, n, s.look.max);
         s.pick.set(selected as f64);
-        s.shift.set(first_for(selected, n));
+        s.shift.set(first);
         s.open = true;
         s.fade.go(1.0, glib::monotonic_time(), 160, motion::STANDARD);
         if !s.window.is_visible() {
-            {
-                let monitor = crate::screens::for_output(output.as_deref());
-                s.window.set_monitor(monitor.as_ref());
-            }
+            s.window.set_monitor(monitor.as_ref());
         }
         s.window.set_keyboard_mode(KeyboardMode::Exclusive);
-    }
+        (wants, scale)
+    };
+    picture(st, wants.0, wants.1);
     let window = st.borrow().window.clone();
     window.present();
     region(st);
@@ -192,7 +260,7 @@ fn show(st: &Shared, by: i32) {
         if !open {
             return glib::ControlFlow::Break;
         }
-        if active && !alt_held() {
+        if active && !held() {
             commit(&st);
             return glib::ControlFlow::Break;
         }
@@ -200,18 +268,46 @@ fn show(st: &Shared, by: i32) {
     });
 }
 
-fn alt_held() -> bool {
-    gdk::Display::default()
-        .and_then(|d| d.default_seat())
-        .and_then(|s| s.keyboard())
-        .is_some_and(|k| k.modifier_state().contains(gdk::ModifierType::ALT_MASK))
+/// Puts the pictures of `wants` in as they come.
+fn picture(st: &Shared, wants: Vec<winshot::Want>, scale: i32) {
+    if wants.is_empty() {
+        return;
+    }
+    // Twice what is drawn: scaled down by whole steps, it stays sharp.
+    let pictures = winshot::capture(wants, (PICTURE.0 * 2.0) as usize * scale as usize);
+    let weak = Rc::downgrade(st);
+    glib::spawn_future_local(async move {
+        while let Ok(p) = pictures.recv().await {
+            let Some(st) = weak.upgrade() else { return };
+            {
+                let mut s = st.borrow_mut();
+                let Some(item) = s.items.iter_mut().find(|i| i.id == p.id) else { continue };
+                let texture = gdk::MemoryTexture::new(p.w, p.h, p.format, &glib::Bytes::from_owned(p.data), p.w as usize * 4);
+                item.aspect = p.w as f64 / p.h as f64;
+                item.picture = Some((texture.upcast(), glib::monotonic_time()));
+            }
+            kick(&st);
+        }
+    });
 }
 
-fn first_for(selected: usize, n: usize) -> f64 {
-    if n <= MAX {
+/// The keys that can hold the switcher open.
+const HOLDS: gdk::ModifierType = gdk::ModifierType::ALT_MASK.union(gdk::ModifierType::SUPER_MASK).union(gdk::ModifierType::META_MASK).union(gdk::ModifierType::CONTROL_MASK);
+
+fn modifiers() -> gdk::ModifierType {
+    gdk::Display::default().and_then(|d| d.default_seat()).and_then(|s| s.keyboard()).map_or(gdk::ModifierType::empty(), |k| k.modifier_state())
+}
+
+/// Whether a key that opened the switcher is still down.
+fn held() -> bool {
+    modifiers().intersects(HOLDS)
+}
+
+fn first_for(selected: usize, n: usize, max: usize) -> f64 {
+    if n <= max {
         return 0.0;
     }
-    (selected as f64 - (MAX as f64 - 1.0) / 2.0).clamp(0.0, (n - MAX) as f64).round()
+    (selected as f64 - (max as f64 - 1.0) / 2.0).clamp(0.0, (n - max) as f64).round()
 }
 
 fn select(st: &Shared, i: usize) {
@@ -222,7 +318,7 @@ fn select(st: &Shared, i: usize) {
         }
         s.selected = i;
         let now = glib::monotonic_time();
-        let first = first_for(i, s.items.len());
+        let first = first_for(i, s.items.len(), s.look.max);
         s.pick.go(i as f64, now, 260, motion::EMPHASIZED_DECEL);
         s.shift.go(first, now, 260, motion::EMPHASIZED_DECEL);
     }
@@ -301,7 +397,7 @@ fn kick(st: &Shared) {
         let Ok(mut s) = st.try_borrow_mut() else { return glib::ControlFlow::Continue };
         let now = clock.frame_time();
         w.queue_draw();
-        let busy = [&s.fade, &s.pick, &s.shift].iter().any(|t| !t.settled(now));
+        let busy = [&s.fade, &s.pick, &s.shift].iter().any(|t| !t.settled(now)) || s.items.iter().any(|i| i.picture.is_some() && i.arrived(now) < 1.0);
         if busy {
             return glib::ControlFlow::Continue;
         }
@@ -329,23 +425,59 @@ fn kick(st: &Shared) {
 
 impl State {
     fn panel(&self) -> (f64, f64, f64, f64) {
-        let shown = self.items.len().clamp(1, MAX) as f64;
-        let w = (shown * CELL + 2.0 * PAD).max(300.0);
-        ((W - w) / 2.0, MARGIN, w, PAD + CELL + LABEL)
+        let shown = self.items.len().clamp(1, self.look.max) as f64;
+        let w = (shown * self.look.cell.0 + 2.0 * PAD).max(300.0);
+        ((self.look.size().0 - w) / 2.0, MARGIN, w, PAD + self.look.cell.1 + LABEL)
     }
 
     fn cell_at(&self, x: f64, y: f64) -> Option<usize> {
         let (px, py, pw, _) = self.panel();
-        if y < py + PAD || y > py + PAD + CELL {
+        let cell = self.look.cell;
+        if y < py + PAD || y > py + PAD + cell.1 {
             return None;
         }
-        let row = self.items.len().min(MAX) as f64 * CELL;
+        let row = self.items.len().min(self.look.max) as f64 * cell.0;
         let left = px + (pw - row) / 2.0;
         if x < left || x >= left + row {
             return None;
         }
-        let i = ((x - left) / CELL + self.shift.target()).floor() as usize;
+        let i = ((x - left) / cell.0 + self.shift.target()).floor() as usize;
         (i < self.items.len()).then_some(i)
+    }
+
+    fn icon(&self, s: &gtk::Snapshot, item: &Item, (x, y): (f64, f64), size: f64, pal: &kit::palette::Palette) {
+        let (x, y) = ((x - size / 2.0).round(), (y - size / 2.0).round());
+        match &item.icon {
+            Some(p) => draw::paintable(s, p, x, y, size),
+            None => draw::monogram(s, &self.paint, &self.app.cfg, &item.name, x, y, size, pal.raised, pal.ink_main),
+        }
+    }
+
+    /// A window in its cell at `x`, `y`: its app's icon until the picture is in, then the picture
+    /// with the icon on its lower edge.
+    fn window(&self, s: &gtk::Snapshot, item: &Item, (x, y): (f64, f64), now: i64, pal: &kit::palette::Palette) {
+        let (bw, bh) = PICTURE;
+        let w = bw.min(bh * item.aspect).max(BADGE * 1.5).round();
+        let h = bh.min(w / item.aspect).max(BADGE).round();
+        let middle = x + self.look.cell.0 / 2.0;
+        // Pictures stand on one line, whatever their height.
+        let (left, top) = ((middle - w / 2.0).round(), (y + 12.0 + bh - h).round());
+        let shape = draw::round(left, top, w, h, 10.0 * self.app.round());
+        let t = item.arrived(now);
+        if t < 1.0 {
+            draw::fill(s, &shape, pal.ink_main.alpha(0.07));
+            s.push_opacity(1.0 - t);
+            self.icon(s, item, (middle, top + h / 2.0), ICON.min(h - 8.0), pal);
+            s.pop();
+        }
+        if let Some((texture, _)) = item.picture.as_ref().filter(|_| t > 0.0) {
+            s.push_opacity(t);
+            s.push_rounded_clip(&shape);
+            s.append_scaled_texture(texture, gsk::ScalingFilter::Trilinear, &graphene::Rect::new(left as f32, top as f32, w as f32, h as f32));
+            s.pop();
+            self.icon(s, item, (middle, top + h - 2.0), BADGE, pal);
+            s.pop();
+        }
     }
 
     fn draw(&self, s: &gtk::Snapshot) {
@@ -357,33 +489,65 @@ impl State {
         let pal = self.app.palette_at(now);
         let cfg = &self.app.cfg;
         let (px, py, pw, ph) = self.panel();
+        let (cw, ch) = self.look.cell;
         let shape = draw::round(px, py, pw, ph, 28.0);
         s.push_opacity(fade);
         draw::fill(s, &shape, pal.body);
         s.push_rounded_clip(&shape);
-        let row = self.items.len().min(MAX) as f64 * CELL;
+        let row = self.items.len().min(self.look.max) as f64 * cw;
         let left = px + (pw - row) / 2.0;
         let shift = self.shift.value(now);
-        let hx = left + (self.pick.value(now) - shift) * CELL;
-        draw::fill(s, &draw::round(hx + 6.0, py + PAD + 6.0, CELL - 12.0, CELL - 12.0, 22.0), pal.ink_main.alpha(0.13));
+        let hx = left + (self.pick.value(now) - shift) * cw;
+        let inset = if self.look.pictures { 2.0 } else { 6.0 };
+        draw::fill(s, &draw::round(hx + inset, py + PAD + inset, cw - 2.0 * inset, ch - 2.0 * inset, 22.0), pal.ink_main.alpha(0.13));
         for (i, item) in self.items.iter().enumerate() {
-            let cx = left + (i as f64 - shift) * CELL;
-            if cx + CELL < px || cx > px + pw {
+            let cx = left + (i as f64 - shift) * cw;
+            if cx + cw < px || cx > px + pw {
                 continue;
             }
-            let (ix, iy) = ((cx + (CELL - ICON) / 2.0).round(), (py + PAD + (CELL - ICON) / 2.0).round());
-            match &item.icon {
-                Some(p) => draw::paintable(s, p, ix, iy, ICON),
-                None => draw::monogram(s, &self.paint, cfg, &item.name, ix, iy, ICON, pal.raised, pal.ink_main),
+            if self.look.pictures {
+                self.window(s, item, (cx, py + PAD), now, &pal);
+            } else {
+                self.icon(s, item, (cx + cw / 2.0, py + PAD + ch / 2.0), ICON, &pal);
             }
         }
         if let Some(item) = self.items.get(self.selected) {
-            let ly = py + PAD + CELL + 14.0;
+            let ly = py + PAD + ch + 14.0;
             let center = pango::Alignment::Center;
             draw::text(s, &self.paint, cfg, &item.name, 15.0, Face::Text(600), pal.ink_main, px + PAD, ly, pw - 2.0 * PAD, center);
             draw::text(s, &self.paint, cfg, &item.title, 13.0, Face::Text(450), pal.ink_meta, px + 2.0 * PAD, ly + 21.0, pw - 4.0 * PAD, center);
         }
         s.pop();
         s.pop();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn one_apps_windows_are_those_of_the_one_in_front() {
+        let window = |id, app: &str| kit::wm::Win { id, app_id: app.into(), ..Default::default() };
+        let all = || vec![window(1, "foot"), window(2, "files"), window(3, "foot")];
+        let ids = |same| offered(all(), same).iter().map(|w| w.id).collect::<Vec<_>>();
+        assert_eq!(ids(false), [1, 2, 3]);
+        assert_eq!(ids(true), [1, 3]);
+    }
+
+    #[test]
+    fn the_panel_fits_the_screen_and_the_chosen_window_stays_in_it() {
+        for screen in [360.0, 1080.0, 1366.0, 1920.0, 5120.0] {
+            for pictures in [false, true] {
+                let look = Look::new(pictures, screen);
+                assert!(look.max >= 1 && look.max as f64 * look.cell.0 + 2.0 * PAD <= screen, "{screen} {look:?}");
+                for n in 1..20 {
+                    for at in 0..n {
+                        let first = first_for(at, n, look.max) as usize;
+                        assert!((first..first + look.max).contains(&at));
+                    }
+                }
+            }
+        }
     }
 }

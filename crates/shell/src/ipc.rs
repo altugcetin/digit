@@ -255,11 +255,15 @@ async fn handle(app: &Rc<App>, words: &[String]) -> String {
                     "ok".into()
                 }
                 "windows" => {
-                    crate::switcher::key(app, 1);
+                    crate::switcher::key(app, 1, false);
                     "ok".into()
                 }
                 "windows-back" => {
-                    crate::switcher::key(app, -1);
+                    crate::switcher::key(app, -1, false);
+                    "ok".into()
+                }
+                "app-windows" => {
+                    crate::switcher::key(app, 1, true);
                     "ok".into()
                 }
                 "settings" => {

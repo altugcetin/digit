@@ -34,6 +34,7 @@ pub struct Prefs {
     pub dock: DockPrefs,
     pub surface: String,
     pub hover: bool,
+    pub switcher_pictures: bool,
     pub corners: [kit::corners::Panel; 4],
     pub primary_monitor: String,
     /// The screens whose hot corners are their own, by connector.
@@ -185,6 +186,7 @@ impl From<&Config> for Prefs {
             dock,
             surface: c.surface.clone(),
             hover: c.hover,
+            switcher_pictures: c.switcher_pictures,
             corners: kit::corners::read(&[
                 ("corner_top_left".into(), toml::Value::String(c.corner_top_left.clone())),
                 ("corner_top_right".into(), toml::Value::String(c.corner_top_right.clone())),

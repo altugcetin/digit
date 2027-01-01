@@ -57,6 +57,8 @@ pub struct Config {
     pub monitor_corners: toml::Table,
     pub icon_theme: Option<String>,
     pub hover: bool,
+    /// Switching windows shows pictures of them, not only their app icons.
+    pub switcher_pictures: bool,
     pub intro: bool,
     pub intro_sound: bool,
     pub smooth_caret: bool,
@@ -235,6 +237,7 @@ impl Default for Config {
             monitor_corners: toml::Table::new(),
             icon_theme: None,
             hover: true,
+            switcher_pictures: true,
             intro: true,
             intro_sound: true,
             smooth_caret: true,
