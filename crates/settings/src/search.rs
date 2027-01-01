@@ -89,6 +89,8 @@ fn row_words(title: &str) -> &'static str {
         "Snowfall" => "winter flakes",
         "Mark-up editor" => "annotate window overlay",
         "Also save copies" => "file screenshot clipboard",
+        "Where it opens" => "clipboard history pointer mouse cursor menu",
+        "Paste right away" => "clipboard automatic insert",
         "Magnifier" => "loupe pixel zoom coordinates",
         "Focus follows the mouse" => "pointer keyboard hover",
         "Layouts" => "keyboard language input variant qwerty dvorak colemak",

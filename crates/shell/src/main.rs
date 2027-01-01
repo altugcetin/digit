@@ -16,6 +16,7 @@ mod calendar;
 mod chart;
 mod child;
 mod clip;
+mod clipmenu;
 mod compositor;
 mod config;
 mod confignote;

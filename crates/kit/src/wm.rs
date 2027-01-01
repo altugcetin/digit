@@ -630,6 +630,28 @@ pub fn place(id: u64, zone: Zone, output: &str) -> bool {
         && hypr_dispatch(&format!("movewindowpixel exact {x} {y},{address}"), &format!(r#"hl.dsp.window.move({{ x = {x}, y = {y}, relative = false, window = "{address}" }})"#))
 }
 
+/// The output the pointer is on, and where, from that output's top left corner. Only Hyprland
+/// tells.
+pub fn pointer() -> Option<(String, f64, f64)> {
+    if which() != Wm::Hyprland {
+        return None;
+    }
+    let at = hypr_json("cursorpos")?;
+    under(&hypr_outputs(), at["x"].as_f64()?, at["y"].as_f64()?)
+}
+
+fn under(outputs: &[Value], x: f64, y: f64) -> Option<(String, f64, f64)> {
+    outputs.iter().find_map(|m| {
+        let scale = m["scale"].as_f64().filter(|s| *s > 0.0)?;
+        let (mut w, mut h) = (m["width"].as_f64()? / scale, m["height"].as_f64()? / scale);
+        if matches!(m["transform"].as_u64(), Some(1 | 3 | 5 | 7)) {
+            std::mem::swap(&mut w, &mut h);
+        }
+        let (x, y) = (x - m["x"].as_f64()?, y - m["y"].as_f64()?);
+        ((0.0..w).contains(&x) && (0.0..h).contains(&y)).then(|| Some((m["name"].as_str()?.to_string(), x, y)))?
+    })
+}
+
 /// Where the pointer is on `output`, from its top left corner.
 pub fn pointer_on(output: &str) -> Option<(f64, f64)> {
     if which() != Wm::Hyprland {
@@ -865,6 +887,18 @@ pub fn layouts() -> Option<(Vec<String>, usize)> {
 #[cfg(test)]
 mod minimized_tests {
     use super::*;
+
+    #[test]
+    fn the_pointer_is_found_on_scaled_and_turned_outputs() {
+        let outputs = [
+            serde_json::json!({ "name": "A", "x": 0, "y": 0, "width": 2560, "height": 1440, "scale": 1.25, "transform": 0 }),
+            serde_json::json!({ "name": "B", "x": 2048, "y": -200, "width": 1920, "height": 1080, "scale": 1.0, "transform": 1 }),
+        ];
+        assert_eq!(under(&outputs, 2047.0, 10.0), Some(("A".into(), 2047.0, 10.0)));
+        assert_eq!(under(&outputs, 2048.0, 1700.0), Some(("B".into(), 0.0, 1900.0)));
+        assert_eq!(under(&outputs, 3200.0, 0.0), None);
+        assert_eq!(under(&outputs, 100.0, 1200.0), None);
+    }
 
     #[test]
     fn the_center_floats_and_the_rest_of_the_screen_tiles() {

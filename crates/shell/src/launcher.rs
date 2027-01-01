@@ -397,6 +397,8 @@ struct State {
     providers: Vec<providers::Provider>,
     scopes: Vec<providers::Scope>,
     files_focus: bool,
+    /// The window it was opened from, where a copy picked from the history is pasted.
+    target: Option<(u64, String)>,
     files_folder: Option<String>,
     /// PrismLauncher's instances, read as Spotlight opens while Settings has `/pl` on.
     prism: Vec<crate::prism::Instance>,
@@ -434,6 +436,12 @@ pub fn clipboard(app: &Rc<App>) {
         l.close();
         return;
     }
+    if kit::clipmenu::at_pointer(&crate::config::table()) {
+        if open {
+            l.close();
+        }
+        return crate::clipmenu::toggle(app);
+    }
     if !open {
         l.open();
     }
@@ -452,7 +460,7 @@ pub fn clips_changed(app: &Rc<App>) {
     }
 }
 
-fn ago(at: i64) -> String {
+pub(crate) fn ago(at: i64) -> String {
     let secs = (glib::real_time() - at).max(0) / 1_000_000;
     match secs {
         0..=59 => "now".into(),
@@ -479,11 +487,11 @@ fn clip_items(items: &mut Vec<Item>, colors: &mut Vec<(usize, Copied)>, query: &
     let scale = crate::images::scale();
     for (n, c) in all.iter().enumerate() {
         let score = 10_000 - n as i32 * 10;
+        if !c.matches(&q) {
+            continue;
+        }
         match &c.data {
             crate::clip::Data::Text(text) => {
-                if !q.is_empty() && !fold(text).contains(&q) {
-                    continue;
-                }
                 let line: String = text.trim().lines().next().unwrap_or("").chars().take(90).collect();
                 let lines = text.lines().count();
                 if let Some(color) = kit::color::parse(text) {
@@ -496,9 +504,6 @@ fn clip_items(items: &mut Vec<Item>, colors: &mut Vec<(usize, Copied)>, query: &
                 items.push(Item { kind: Kind::Clip, act: Act::Clip(c.clone()), title: line, detail, look: Look::Symbol("content_paste".into()), score });
             }
             crate::clip::Data::Image(_) => {
-                if !q.is_empty() && !"image picture screenshot".contains(q.as_str()) {
-                    continue;
-                }
                 if let Some(t) = c.preview(scale) {
                     let (w, h) = c.dimensions().unwrap_or((t.width() as usize, t.height() as usize));
                     let title = format!("Image {w} × {h}");
@@ -631,6 +636,7 @@ impl Launcher {
             providers: Vec::new(),
             scopes: Vec::new(),
             files_focus: false,
+            target: None,
             files_folder: None,
             prism: Vec::new(),
             prism_on: false,
@@ -859,6 +865,7 @@ impl Launcher {
     }
 
     fn open(&self) {
+        crate::clipmenu::close();
         let app = self.0.borrow().app.clone();
         // Snapshot the compositor event cache before taking keyboard focus. The IPC
         // lookup below runs on a worker; panel focus must not change its target.
@@ -888,6 +895,7 @@ impl Launcher {
             s.opening = s.opening.wrapping_add(1);
             s.files_focus = focused.as_ref().is_some_and(|(_, id)| id.eq_ignore_ascii_case("dev.digit.Files"));
             s.files_folder = None;
+            s.target = focused.clone();
             if s.scrim.is_none() {
                 let monitor = s.window.monitor();
                 let weak = Rc::downgrade(&self.0);
@@ -1484,11 +1492,13 @@ impl Launcher {
         }
     }
 
+    /// For the colors in the clipboard history.
     fn copy_and_close(&self, text: &str) {
-        self.0.borrow_mut().lines.clear();
+        let target = { let mut s = self.0.borrow_mut(); s.lines.clear(); s.target.take() };
         self.close();
         if let Some(display) = gdk::Display::default() {
             display.clipboard().set_text(text);
+            crate::clip::paste(target, false);
         }
     }
 
@@ -1620,17 +1630,10 @@ impl Launcher {
                     display.clipboard().set_text(&text);
                 }
             }
-            Act::Clip(c) => {
-                if let crate::clip::Data::Text(text) = &c.data && let Some(display) = gdk::Display::default() {
-                    display.clipboard().set_text(text);
-                }
-            }
-            Act::Image(c) => {
-                if let crate::clip::Data::Image(png) = &c.data && let Some(display) = gdk::Display::default() {
-                    let bytes = glib::Bytes::from_owned(png.clone());
-                    let provider = gdk::ContentProvider::for_bytes("image/png", &bytes);
-                    let _ = display.clipboard().set_content(Some(&provider));
-                }
+            Act::Clip(c) | Act::Image(c) => {
+                c.take();
+                let target = self.0.borrow_mut().target.take();
+                c.paste(target);
             }
             Act::Clear => crate::clip::clear(),
             Act::Open(url) => {
@@ -2070,7 +2073,7 @@ impl State {
                             let (w, h) = (tw * k, th * k);
                             let x = (PAD + INSET + 11.0) as f32 + (30.0 - w) / 2.0;
                             let y = (mid - 15.0) as f32 + (30.0 - h) / 2.0;
-                            s.append_texture(t, &graphene::Rect::new(x, y, w, h));
+                            s.append_scaled_texture(t, gsk::ScalingFilter::Trilinear, &graphene::Rect::new(x, y, w, h));
                             s.pop();
                             None
                         }

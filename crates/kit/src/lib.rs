@@ -12,6 +12,7 @@ pub mod receivers;
 pub mod device_support;
 pub mod calc;
 pub mod calendars;
+pub mod clipmenu;
 pub mod clock;
 pub mod color;
 pub mod control;

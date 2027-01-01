@@ -33,6 +33,22 @@ const DRAWN: [(&str, &[&str]); 11] = [
     ("xterm", &["xterm"]),
 ];
 
+/// Terminals digit doesn't start itself, by the last part of their id.
+const OTHER: [&str; 14] = ["footclient", "gnome-terminal-server", "console", "terminal", "st", "st-256color", "urxvt", "rxvt", "terminator", "tilix", "yakuake", "guake", "cosmicterm", "warp"];
+
+/// Whether the app `id` is a terminal.
+pub fn is(id: &str) -> bool {
+    let low = id.to_ascii_lowercase();
+    let last = low.rsplit('.').next().unwrap_or_default();
+    if last.is_empty() { return false; }
+    DRAWN.iter().any(|(name, ids)| *name == last || ids.contains(&last)) || OTHER.contains(&last)
+        || DesktopAppInfo::new(&format!("{id}.desktop")).is_some_and(|d| terminal(&d))
+}
+
+fn terminal(info: &DesktopAppInfo) -> bool {
+    info.categories().is_some_and(|c| c.split(';').any(|c| c == "TerminalEmulator"))
+}
+
 fn drawn(id: &str) -> String {
     let id = id.to_ascii_lowercase();
     match DRAWN.iter().find(|(_, ids)| ids.iter().any(|i| id.contains(i))) {
@@ -43,7 +59,7 @@ fn drawn(id: &str) -> String {
 
 pub fn icon(info: &impl IsA<gio::AppInfo>) -> Option<gio::Icon> {
     let own = info.as_ref().icon();
-    let terminal = info.dynamic_cast_ref::<DesktopAppInfo>().and_then(|d| d.categories()).is_some_and(|c| c.split(';').any(|c| c == "TerminalEmulator"));
+    let terminal = info.dynamic_cast_ref::<DesktopAppInfo>().is_some_and(terminal);
     let themed = own.as_ref().and_then(|i| i.downcast_ref::<gio::ThemedIcon>());
     if !terminal || own.is_some() && themed.is_none() || Style::parse(&crate::prefs::text(&crate::prefs::read(), "dock_icons", "")) == Style::Native {
         return own;

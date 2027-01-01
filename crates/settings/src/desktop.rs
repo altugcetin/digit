@@ -2552,6 +2552,10 @@ fn clipboard(body: &gtk::Box, t: &toml::Table) {
     let clip = section(body, "Clipboard");
     let lists = keys("clipboard").map(|k| format!("{k} lists")).unwrap_or_else(|| "Lists".into());
     toggle(&clip, "content_paste", "Clipboard history", &format!("{lists} recent copies with color conversions. Kept only in memory; password managers' copies are skipped. Applies after digit restarts"), "clipboard", prefs::get_bool(&t, "clipboard", true));
+    if kit::clipmenu::offered() {
+        choice(&clip, "arrow_selector_tool", "Where it opens", "At the pointer it's a small list: type to narrow it down, 1 to 9 picks", kit::clipmenu::AT, &[("spotlight", "In Spotlight"), ("pointer", "At the pointer")], if kit::clipmenu::at_pointer(t) { "pointer" } else { "spotlight" });
+        toggle(&clip, "content_paste_go", "Paste right away", "What you pick goes into the window you were in", kit::clipmenu::PASTE, kit::clipmenu::pastes(t));
+    }
 }
 
 fn screenshots(body: &gtk::Box, t: &toml::Table) {

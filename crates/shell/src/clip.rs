@@ -1,5 +1,5 @@
 use crate::app::App;
-use gtk::{gdk, glib};
+use gtk::{gdk, glib, prelude::*};
 use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, VecDeque};
 use std::io::Read;
@@ -16,6 +16,7 @@ const IMAGES: usize = 8;
 const TEXT_MAX: usize = 512 * 1024;
 const IMAGE_MAX: usize = 16 * 1024 * 1024;
 const HISTORY_MAX: usize = 16 * 1024 * 1024;
+const PREVIEW: i32 = 300;
 const PIXELS_MAX: usize = 16 * 1024 * 1024;
 const TEXT: [&str; 4] = ["text/plain;charset=utf-8", "UTF8_STRING", "text/plain", "STRING"];
 
@@ -32,9 +33,10 @@ pub struct Clip {
 }
 
 impl Clip {
+    /// The picture, as wide as the list at the pointer shows it at most.
     pub fn preview(&self, scale: i32) -> Option<gdk::Texture> {
         let Data::Image(png) = &self.data else { return None };
-        let px = 60 * scale;
+        let px = PREVIEW * scale;
         let cached = self.texture.borrow().clone();
         if let Some((_, t)) = cached.filter(|(n, _)| *n == px) { return Some(t); }
         let t = crate::images::decode(png, px);
@@ -47,6 +49,44 @@ impl Clip {
         let size = imagesize::blob_size(png).ok()?;
         Some((size.width, size.height))
     }
+
+    /// Whether it goes with a search, folded as `kit::fuzzy::fold` does.
+    pub fn matches(&self, query: &str) -> bool {
+        query.is_empty() || match &self.data {
+            Data::Text(text) => kit::fuzzy::fold(text).contains(query),
+            Data::Image(_) => "image picture screenshot".contains(query),
+        }
+    }
+
+    /// Makes its preview off the main thread, so the history opens at once.
+    fn warm(self: &Rc<Self>) {
+        let Data::Image(png) = &self.data else { return };
+        let (png, px, clip) = (png.clone(), PREVIEW * crate::images::scale(), Rc::downgrade(self));
+        glib::spawn_future_local(async move {
+            let made = gtk::gio::spawn_blocking(move || crate::images::decode(&png, px)).await.ok().flatten();
+            if let (Some(t), Some(clip)) = (made, clip.upgrade()) {
+                clip.texture.borrow_mut().get_or_insert((px, t));
+            }
+        });
+    }
+
+    /// Pastes it where the keyboard was, in the window and app of `target`, if Settings has it so.
+    /// It has to be on the clipboard already, and the panel it was picked in on its way out.
+    pub fn paste(&self, target: Option<(u64, String)>) {
+        paste(target, matches!(self.data, Data::Image(_)));
+    }
+
+    /// Puts it on the clipboard.
+    pub fn take(&self) {
+        let Some(display) = gdk::Display::default() else { return };
+        match &self.data {
+            Data::Text(text) => display.clipboard().set_text(text),
+            Data::Image(png) => {
+                let provider = gdk::ContentProvider::for_bytes("image/png", &glib::Bytes::from_owned(png.clone()));
+                let _ = display.clipboard().set_content(Some(&provider));
+            }
+        }
+    }
 }
 
 thread_local! {
@@ -56,6 +96,17 @@ thread_local! {
 
 pub fn history() -> Vec<Rc<Clip>> {
     HISTORY.with(|h| h.borrow().iter().cloned().collect())
+}
+
+/// See `Clip::paste`.
+pub fn paste(target: Option<(u64, String)>, picture: bool) {
+    if let Some((id, app)) = target && kit::clipmenu::pastes(&crate::config::table()) && let Some(keys) = kit::clipmenu::paste_keys(&app, picture) {
+        crate::appmenu::send(id, keys);
+    }
+}
+
+pub fn forget(id: u64) {
+    HISTORY.with(|h| h.borrow_mut().retain(|c| c.id != id));
 }
 
 pub fn clear() {
@@ -139,8 +190,12 @@ pub fn start(app: &Rc<App>) {
     glib::spawn_future_local(async move {
         while let Ok(data) = rx.recv().await {
             push(data);
+            if let Some(c) = HISTORY.with(|h| h.borrow().front().cloned()) {
+                c.warm();
+            }
             if let Some(app) = weak.upgrade() {
                 crate::launcher::clips_changed(&app);
+                crate::clipmenu::changed();
             }
         }
     });
@@ -303,7 +358,6 @@ fn slurp(fd: OwnedFd, limit: usize) -> Option<Vec<u8>> {
 #[cfg(test)]
 mod preview_tests {
     use super::*;
-    use gtk::prelude::*;
 
     #[test]
     fn history_evicts_oldest_by_bytes() {
@@ -342,9 +396,9 @@ mod preview_tests {
         };
         let clip = Clip { id: 1, data: Data::Image(bytes.clone()), at: 0, texture: RefCell::new(None) };
         let preview = clip.preview(1).unwrap();
-        assert_eq!((preview.width(), preview.height()), (60, 30));
+        assert_eq!((preview.width(), preview.height()), (300, 150));
         let preview = clip.preview(2).unwrap();
-        assert_eq!((preview.width(), preview.height()), (120, 60));
+        assert_eq!((preview.width(), preview.height()), (600, 300));
         assert!(image_allowed(&bytes));
         assert_eq!(clip.dimensions(), Some((800, 400)));
         assert!(matches!(clip.data, Data::Image(ref png) if *png == bytes));

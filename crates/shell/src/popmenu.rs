@@ -459,6 +459,7 @@ pub fn show_desktop(app: &Rc<App>, monitor: Option<gdk::Monitor>, x: f64, y: f64
 #[allow(clippy::too_many_arguments)]
 fn show_inner(app: &Rc<App>, monitor: Option<gdk::Monitor>, x: f64, y: f64, title: &str, rows: Vec<Row>, leave_bar: bool, live: Option<Live>) -> Option<u64> {
     close();
+    crate::clipmenu::close();
     crate::datepop::close();
     let hook = NEXT.with(|n| n.borrow_mut().take());
     if rows.is_empty() {
