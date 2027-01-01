@@ -133,7 +133,9 @@ impl Link {
         stream.set_read_timeout(Some(Duration::from_secs(3))).ok()?;
         stream.set_write_timeout(Some(Duration::from_secs(3))).ok()?;
         let mut sock = BufReader::new(stream);
-        let cookie = pulseaudio::cookie_path_from_env().and_then(|p| std::fs::read(p).ok()).unwrap_or_default();
+        // PipeWire doesn't check the cookie but turns away one of another length, and on a new
+        // system no app may have written one yet.
+        let cookie = pulseaudio::cookie_path_from_env().and_then(|p| std::fs::read(p).ok()).filter(|c| c.len() == 256).unwrap_or_else(|| vec![0; 256]);
         let auth = protocol::AuthParams { version: protocol::MAX_VERSION, supports_shm: false, supports_memfd: false, cookie };
         protocol::write_command_message(sock.get_mut(), 0, &protocol::Command::Auth(auth), protocol::MAX_VERSION).ok()?;
         let (_, reply) = protocol::read_reply_message::<protocol::AuthReply>(&mut sock, protocol::MAX_VERSION).ok()?;
