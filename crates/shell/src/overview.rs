@@ -213,6 +213,7 @@ struct Shot {
     id: u64,
     app_id: String,
     title: String,
+    stable: String,
     name: String,
     private: bool,
     /// On the screen, from its corner.
@@ -450,7 +451,7 @@ fn load(st: &Shared, mut windows: Vec<kit::wm::Win>, keep: bool) {
                 (shot.rect, shot.slot) = (rect, slot);
                 shot
             }
-            None => Shot { id: w.id, app_id: w.app_id.clone(), title: w.title.clone(), name: app.apps.display_name(&w.app_id), private: w.private, rect, slot, was: slot, icon: draw::app_icon(&app.apps, &w.app_id, ICON as i32, scale), picture: None, small: None },
+            None => Shot { id: w.id, app_id: w.app_id.clone(), title: w.title.clone(), stable: w.stable.clone(), name: app.apps.display_name(&w.app_id), private: w.private, rect, slot, was: slot, icon: draw::app_icon(&app.apps, &w.app_id, ICON as i32, scale), picture: None, small: None },
         });
         s.cards.push(Card { target: plan.target, idx: plan.idx, active: plan.active, windows: shots.collect() });
     }
@@ -1063,7 +1064,7 @@ impl State {
                 _ => ELSEWHERE,
             };
             for w in c.windows.iter().filter(|w| !w.private) {
-                let want = |gap, small| Want { id: w.id, app_id: w.app_id.clone(), title: w.title.clone(), gap, small };
+                let want = |gap, small| Want { id: w.id, app_id: w.app_id.clone(), title: w.title.clone(), stable: w.stable.clone(), gap, small };
                 out.push((i.abs_diff(middle), want(gap, false)));
                 // The strip has the large ones until it's open.
                 if self.lively || w.small.is_some() {

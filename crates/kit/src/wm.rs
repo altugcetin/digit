@@ -53,6 +53,8 @@ pub struct Win {
     pub output: String,
     pub rect: Option<(f64, f64, f64, f64)>,
     pub pid: Option<u32>,
+    /// What the compositor calls it in its list of toplevels too. Only known on Hyprland.
+    pub stable: String,
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -198,6 +200,7 @@ pub fn windows() -> Vec<Win> {
                     output: String::new(),
                     rect: None,
                     pid: w.get("pid").and_then(Value::as_u64).map(|p| p as u32),
+                    stable: String::new(),
                 })
             })
             .collect(),
@@ -229,6 +232,7 @@ pub fn windows() -> Vec<Win> {
                         output: name_of(c.get("monitor").and_then(Value::as_i64).unwrap_or(-1)),
                         rect: at.zip(size).map(|(a, s)| (a.0, a.1, s.0, s.1)),
                         pid: c.get("pid").and_then(Value::as_i64).filter(|p| *p > 0).map(|p| p as u32),
+                        stable: text(c, "stableId"),
                     })
                 })
                 .collect()

@@ -223,7 +223,7 @@ fn show(st: &Shared, by: i32, same: bool) {
         let (w, h) = s.look.size();
         s.paint.set_size_request(w as i32, h as i32);
         s.window.set_default_size(w as i32, h as i32);
-        let wants = if pictures { windows.iter().filter(|w| !w.private).map(|w| winshot::Want { id: w.id, app_id: w.app_id.clone(), title: w.title.clone(), gap: AGAIN, small: true }).collect() } else { Vec::new() };
+        let wants = if pictures { windows.iter().filter(|w| !w.private).map(|w| winshot::Want { id: w.id, app_id: w.app_id.clone(), title: w.title.clone(), stable: w.stable.clone(), gap: AGAIN, small: true }).collect() } else { Vec::new() };
         let apps = s.app.apps.clone();
         s.items = windows
             .into_iter()

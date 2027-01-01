@@ -16,8 +16,10 @@ use wayland_protocols::ext::foreign_toplevel_list::v1::client::{ext_foreign_topl
 use wayland_protocols::ext::image_capture_source::v1::client::{ext_foreign_toplevel_image_capture_source_manager_v1 as sources, ext_image_capture_source_v1 as source};
 use wayland_protocols::ext::image_copy_capture::v1::client::{ext_image_copy_capture_frame_v1 as frame, ext_image_copy_capture_manager_v1 as copier, ext_image_copy_capture_session_v1 as session};
 
-/// How often a window is tried again that couldn't be pictured.
+/// After this many failures in a row a window is left alone for a while: one that has just opened
+/// or changes size can't be pictured at once.
 const TRIES: usize = 5;
+const REST: Duration = Duration::from_secs(1);
 
 /// A window to picture, and again once `gap` has passed.
 #[derive(Clone)]
@@ -25,6 +27,8 @@ pub struct Want {
     pub id: u64,
     pub app_id: String,
     pub title: String,
+    /// See [`kit::wm::Win::stable`].
+    pub stable: String,
     pub gap: Duration,
     /// A small picture (see [`Live::new`]), besides the full one or instead of it.
     pub small: bool,
@@ -150,6 +154,7 @@ struct Job {
     frame: Option<frame::ExtImageCopyCaptureFrameV1>,
     ready: bool,
     failed: bool,
+    stopped: bool,
     fails: usize,
     over: bool,
     due: Instant,
@@ -170,6 +175,7 @@ impl Job {
     fn told_anew(&mut self) {
         if std::mem::take(&mut self.constrained) {
             self.card.clear();
+            self.fails = 0;
         }
     }
 
@@ -271,14 +277,22 @@ pub fn able() -> bool {
     })
 }
 
-/// Which toplevel (by index) is each window: the same app and title, the one naming the window's
+/// Which toplevel (by index) is each window: the one the compositor calls the same, where it tells
+/// (and only that, as its title may have changed since), or else the same app and title, the one naming the window's
 /// address among several such, else in order. A title that changed meanwhile still matches by address.
 fn pair(wants: &[Want], tops: &[(&str, &str, &str)]) -> Vec<Option<usize>> {
     let mut used = vec![false; tops.len()];
     let mut out = vec![None; wants.len()];
+    for (w, want) in wants.iter().enumerate() {
+        if let Some(i) = tops.iter().position(|t| !want.stable.is_empty() && t.2 == want.stable) {
+            used[i] = true;
+            out[w] = Some(i);
+        }
+    }
+    let told = |want: &Want| !want.stable.is_empty() && tops.iter().all(|t| t.2.len() == want.stable.len());
     for pass in 0..3 {
         for (w, want) in wants.iter().enumerate() {
-            if out[w].is_some() {
+            if out[w].is_some() || told(want) {
                 continue;
             }
             let address = format!("{:x}", want.id);
@@ -464,10 +478,18 @@ fn run(wants: &mut Vec<Want>, asked: &std::sync::mpsc::Receiver<Vec<Want>>, smal
                 source.destroy();
                 // Small ones are copied through memory: one after the other.
                 let due = Instant::now() + Duration::from_millis(if small { 15 * st.jobs.iter().filter(|j| j.want.small).count() as u64 } else { 0 });
-                st.jobs.push(Job { want, top, session, size: (0, 0), format: None, card: Vec::new(), constrained: false, buffers: Vec::new(), into: 0, frame: None, ready: false, failed: false, fails: 0, over: false, due, begun: false, last: None });
+                st.jobs.push(Job { want, top, session, size: (0, 0), format: None, card: Vec::new(), constrained: false, buffers: Vec::new(), into: 0, frame: None, ready: false, failed: false, stopped: false, fails: 0, over: false, due, begun: false, last: None });
             }
         }
-        let mut next = Instant::now() + Duration::from_millis(50);
+        // Given up on for now: from the start once it has rested.
+        let now = Instant::now();
+        for job in &mut st.jobs {
+            if std::mem::take(&mut job.stopped) {
+                (job.over, job.due) = (true, now + REST);
+            }
+        }
+        st.jobs.extract_if(.., |j| j.over && j.due <= now).for_each(Job::end);
+        let mut next = now + Duration::from_millis(50);
         for job in &mut st.jobs {
             if job.over {
                 continue;
@@ -481,7 +503,7 @@ fn run(wants: &mut Vec<Want>, asked: &std::sync::mpsc::Receiver<Vec<Want>>, smal
                     job.card.clear();
                 }
                 job.over = job.fails >= TRIES;
-                job.due = Instant::now() + Duration::from_millis(50);
+                job.due = Instant::now() + if job.over { REST } else { Duration::from_millis(50) };
             }
             if std::mem::take(&mut job.ready) {
                 job.leave_frame();
@@ -508,7 +530,7 @@ fn run(wants: &mut Vec<Want>, asked: &std::sync::mpsc::Receiver<Vec<Want>>, smal
                     let card = if on_card { device.get_or_insert_with(|| st.device.and_then(gbm::Device::open)).as_ref().zip(st.dmabuf.as_ref()) } else { None };
                     let buffer = card.and_then(|(device, dmabuf)| Buffer::on_card(device, dmabuf, &qh, job.size, &job.card, shown));
                     let Some(buffer) = buffer.or_else(|| Buffer::in_memory(&shm, &qh, job.size, job.format?)) else {
-                        job.over = true;
+                        (job.over, job.due) = (true, now + REST);
                         continue;
                     };
                     job.buffers.push(buffer);
@@ -623,7 +645,7 @@ impl Dispatch<session::ExtImageCopyCaptureSessionV1, (u64, bool)> for St {
             }
             session::Event::ShmFormat { format: WEnum::Value(f) } if memory(f).is_some() && job.format.is_none() => job.format = Some(f),
             session::Event::Done => job.constrained = true,
-            session::Event::Stopped => job.over = true,
+            session::Event::Stopped => job.stopped = true,
             _ => {}
         }
     }
@@ -654,7 +676,7 @@ mod tests {
     use super::*;
 
     fn want(id: u64, title: &str) -> Want {
-        Want { id, app_id: "term".into(), title: title.into(), gap: Duration::ZERO, small: false }
+        Want { id, app_id: "term".into(), title: title.into(), stable: String::new(), gap: Duration::ZERO, small: false }
     }
 
     #[test]
@@ -663,6 +685,15 @@ mod tests {
         assert_eq!(pair(&[want(0xaa, "sh"), want(0xbb, "sh"), want(0xee, "vim")], &tops), [Some(2), Some(0), Some(1)]);
         assert_eq!(pair(&[want(1, "sh"), want(2, "sh"), want(3, "sh")], &tops), [Some(0), Some(2), None]);
         assert_eq!(pair(&[want(0xcc, "renamed")], &tops), [Some(1)]);
+    }
+
+    #[test]
+    fn a_window_the_compositor_names_is_only_ever_that_one() {
+        let tops = [("kitty", "~", "18000202"), ("kitty", "kitty", "18000009")];
+        let named = |stable: &str| Want { stable: stable.into(), ..want(1, "kitty") };
+        assert_eq!(pair(&[named("18000202"), named("18000009")], &tops), [Some(0), Some(1)]);
+        // One that isn't in the list yet takes no other's place.
+        assert_eq!(pair(&[named("18000300")], &tops), [None]);
     }
 
     #[test]
