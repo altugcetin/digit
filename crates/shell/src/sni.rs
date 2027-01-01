@@ -258,16 +258,7 @@ async fn watch(weak: &Weak<App>) {
     if !dbus.name_has_owner(zbus::names::BusName::try_from(WATCHER).unwrap()).await.unwrap_or(false) {
         own = serve(&conn).await;
     }
-    let keys = register(&conn, &host).await;
-    let mut items: Vec<Item> = Vec::new();
-    for k in keys.iter().take(32) {
-        if let Some(i) = load(&conn, k).await {
-            items.push(i);
-        }
-    }
-    let Some(app) = weak.upgrade() else { return };
-    publish(&app, &items);
-    drop(app);
+    // Before the list is read: an app that registers in between would be missed.
     let rule = |iface: &'static str| zbus::MatchRule::builder().msg_type(zbus::message::Type::Signal).interface(iface).build();
     let streams: Vec<_> = {
         let mut v = Vec::new();
@@ -281,6 +272,16 @@ async fn watch(weak: &Weak<App>) {
         v
     };
     let all = kit::signals::drained(futures_util::stream::select_all(streams));
+    let keys = register(&conn, &host).await;
+    let mut items: Vec<Item> = Vec::new();
+    for k in keys.iter().take(32) {
+        if let Some(i) = load(&conn, k).await {
+            items.push(i);
+        }
+    }
+    let Some(app) = weak.upgrade() else { return };
+    publish(&app, &items);
+    drop(app);
     while let Ok(msg) = all.recv().await {
         let Ok(msg) = msg else { continue };
         let header = msg.header();
