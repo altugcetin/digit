@@ -255,6 +255,18 @@ pub fn refresh_all() {
     }
 }
 
+/// Shows the icons `dirs` were given, read again.
+pub fn refresh_icons(dirs: Vec<gio::File>) {
+    glib::spawn_future_local(async move {
+        let paths: Vec<(gio::File, std::path::PathBuf)> = dirs.into_iter().filter(|f| f.is_native()).filter_map(|f| f.path().map(|p| (f, p))).collect();
+        let Ok(dirs) = gio::spawn_blocking(move || paths.into_iter().map(|(f, p)| (f, kit::foldericon::read(&p))).collect::<Vec<_>>()).await else { return };
+        for p in panes() {
+            p.give(&dirs);
+        }
+        art::refresh_given();
+    });
+}
+
 pub fn set_cut(uris: Vec<String>) {
     for p in panes() {
         *p.cut.borrow_mut() = uris.clone();
@@ -2050,6 +2062,8 @@ fn main() -> glib::ExitCode {
         if let Some(display) = gdk::Display::default() {
             kit::style::live_with(&display, css, art::refresh_accent);
         }
+        // A folder given a color in Dolphin shows it here at once.
+        kit::foldericon::follow(refresh_icons);
         accels(app);
         serve(app);
         tools::learn();

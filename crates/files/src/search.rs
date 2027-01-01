@@ -169,6 +169,8 @@ fn byte_attribute(info: &gio::FileInfo, name: &str) -> Option<CString> {
 
 pub struct Hit {
     path: PathBuf,
+    /// The icon it was given, for a folder.
+    icon: Option<String>,
     attributes: Vec<(&'static str, Attribute)>,
 }
 
@@ -213,7 +215,8 @@ impl Hit {
                 Some((name, value))
             })
             .collect();
-        Some(Self { path, attributes })
+        let icon = crate::pane::is_dir(&info).then(|| kit::foldericon::read(&path)).flatten();
+        Some(Self { path, icon, attributes })
     }
 
     /// This only reconstructs data already read by the worker; no filesystem IO.
@@ -236,6 +239,7 @@ impl Hit {
             }
         }
         info.set_attribute_object("standard::file", &gio::File::for_path(self.path));
+        crate::art::give(&info, self.icon.as_deref());
         info
     }
 }

@@ -1,5 +1,5 @@
-//! Digit's folder artwork: the accent-colored folder with an optional glyph, used by Files and
-//! the desktop.
+//! Digit's folder artwork: the folder in the accent color or one of its own, with an optional
+//! glyph, used by Files and the desktop.
 
 use crate::paint::{layout, mix, rgb, rounded, show};
 use gtk::{cairo, gdk, gio, glib, prelude::*};
@@ -52,6 +52,61 @@ pub fn glyph(file: &gio::File) -> &'static str {
         "recordings" | "podcasts" => "mic",
         _ => "",
     }
+}
+
+/// The colors a folder can be given: the end of KDE's icon name for it, what it's called, and
+/// the shade Digit draws it in.
+pub const COLORS: [(&str, &str, &str); 9] = [
+    ("red", "Red", "#ff6b6b"),
+    ("orange", "Orange", "#ff9f43"),
+    ("yellow", "Yellow", "#f7d154"),
+    ("green", "Green", "#4cd486"),
+    ("cyan", "Cyan", "#45cfe0"),
+    ("blue", "Blue", "#5b93ff"),
+    ("violet", "Violet", "#b07cff"),
+    ("brown", "Brown", "#ab7d55"),
+    ("grey", "Grey", "#a7afb8"),
+];
+
+/// How a folder is drawn: its color, by its name in [`COLORS`] or empty for the accent, and
+/// its glyph.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct Look {
+    pub color: &'static str,
+    pub glyph: &'static str,
+}
+
+impl Look {
+    /// `file`'s look with the icon it was given (see [`crate::foldericon`]). KDE's folder icons
+    /// with a picture on them show as Digit's glyph for it; an icon unknown here changes nothing.
+    pub fn of(file: &gio::File, icon: Option<&str>) -> Self {
+        let kind = icon.and_then(|i| i.strip_prefix("folder-")).unwrap_or_default();
+        let color = COLORS.iter().map(|c| c.0).find(|c| *c == kind).unwrap_or_default();
+        let glyph = match kind {
+            "bookmark" => "bookmark",
+            "cloud" => "cloud",
+            "development" => "code",
+            "games" => "sports_esports",
+            "mail" => "mail",
+            "music" => "music_note",
+            "print" => "print",
+            "tar" => "folder_zip",
+            "temp" => "schedule",
+            "important" => "priority_high",
+            _ => glyph(file),
+        };
+        Self { color, glyph }
+    }
+
+    /// Draws it, where `accent` is the color of folders without their own.
+    pub fn texture(self, accent: &str, size: i32) -> Option<gdk::Texture> {
+        texture(shade(self.color).unwrap_or(accent), self.glyph, size)
+    }
+}
+
+/// The shade a color of [`COLORS`] is drawn in.
+pub fn shade(color: &str) -> Option<&'static str> {
+    COLORS.iter().find(|c| c.0 == color).map(|c| c.2)
 }
 
 /// Draws the folder for an accent color ("#rrggbb"). Callers keep their own cache.
@@ -143,4 +198,22 @@ pub fn texture(accent: &str, glyph: &str, size: i32) -> Option<gdk::Texture> {
     let data = surface.data().ok()?.to_vec();
     let texture: gdk::Texture = gdk::MemoryTexture::new(size, size, gdk::MemoryFormat::B8g8r8a8Premultiplied, &glib::Bytes::from_owned(data), stride).upcast();
     Some(texture)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_given_icon_sets_the_color_or_the_glyph() {
+        let games = gio::File::for_path("/nowhere/games");
+        let look = |icon| Look::of(&games, icon);
+        assert_eq!(look(None), Look { color: "", glyph: "sports_esports" });
+        // A color leaves the glyph its name earns it.
+        assert_eq!(look(Some("folder-red")), Look { color: "red", glyph: "sports_esports" });
+        assert_eq!(look(Some("folder-development")), Look { color: "", glyph: "code" });
+        for other in ["folder", "inode-directory", "firefox", "/home/me/icon.png", ""] {
+            assert_eq!(look(Some(other)), look(None), "{other}");
+        }
+    }
 }

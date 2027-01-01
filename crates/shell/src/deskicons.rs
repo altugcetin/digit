@@ -39,6 +39,8 @@ struct FileData {
     label: String,
     icon: Option<String>,
     directory: bool,
+    /// The color and glyph a folder is drawn with.
+    folder: Option<kit::folder::Look>,
     launcher: bool,
     trusted: bool,
     /// The file itself, whatever it's called, as its device, inode and birth (seconds, then
@@ -79,7 +81,9 @@ fn visit_files(path: &Path, cancel: Option<&gio::Cancellable>, mut visit: impl F
         let app = trusted
             .then(|| gio_unix::DesktopAppInfo::from_filename(&file))
             .flatten();
+        let directory = info.file_type() == gio::FileType::Directory;
         visit(FileData {
+            folder: directory.then(|| kit::folder::Look::of(&gio::File::for_path(&file), kit::foldericon::read(&file).as_deref())),
             name: name_key(info.name().as_os_str()),
             path: file,
             label: app
@@ -92,7 +96,7 @@ fn visit_files(path: &Path, cancel: Option<&gio::Cancellable>, mut visit: impl F
                 .or_else(|| info.icon())
                 .and_then(|i| i.to_string())
                 .map(|i| i.to_string()),
-            directory: info.file_type() == gio::FileType::Directory,
+            directory,
             id: (info.attribute_uint32("unix::device"), info.attribute_uint64("unix::inode"), info.attribute_uint64("time::created"), info.attribute_uint32("time::created-usec")),
             launcher,
             trusted,
@@ -1359,8 +1363,18 @@ fn watch_folder(shared: &Rc<RefCell<Folder>>, folder: &Path) {
         shared.borrow_mut().pending = Some(id);
     });
     shared.borrow_mut().monitor = Some(monitor);
+    if !FOLLOWING.replace(true) {
+        // A folder given a color in Dolphin changes inside, where the watch doesn't look.
+        kit::foldericon::follow(|files| {
+            let d = surfaces().first().cloned();
+            if let Some(d) = d && files.iter().any(|f| f.parent().and_then(|p| p.path()).is_some_and(|p| p == d.borrow().folder)) {
+                refresh(&d);
+            }
+        });
+    }
 }
 thread_local! {
+    static FOLLOWING: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     /// Counts icon theme and accent changes: icons made before one aren't kept.
     static ICON_LOOK: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
 }
@@ -1466,7 +1480,7 @@ async fn materialize(d: Rc<RefCell<Desktop>>, files: Vec<FileData>) {
     let scale = paint.scale_factor().max(1);
     let theme = gtk::IconTheme::for_display(&paint.display());
     let accent = kit::style::ink().accent;
-    let mut folders: HashMap<&'static str, gdk::Texture> = HashMap::new();
+    let mut folders: HashMap<kit::folder::Look, gdk::Texture> = HashMap::new();
     let mut items = Vec::with_capacity(files.len());
     for (n, data) in files.into_iter().enumerate() {
         let icon = data
@@ -1481,16 +1495,13 @@ async fn materialize(d: Rc<RefCell<Desktop>>, files: Vec<FileData>) {
                 })
                 .upcast()
             });
-        // Folders are drawn like the ones in Files, in the accent color.
-        let drawn = data
-            .directory
-            .then(|| kit::folder::glyph(&gio::File::for_path(&data.path)))
-            .and_then(|glyph| {
-                if !folders.contains_key(glyph) {
-                    folders.insert(glyph, kit::folder::texture(&accent, glyph, ICON * scale)?);
-                }
-                folders.get(glyph).cloned()
-            });
+        // Folders are drawn like the ones in Files, in the accent color or their own.
+        let drawn = data.folder.and_then(|look| {
+            if !folders.contains_key(&look) {
+                folders.insert(look, look.texture(&accent, ICON * scale)?);
+            }
+            folders.get(&look).cloned()
+        });
         let icon: gdk::Paintable = match drawn {
             Some(texture) => texture.upcast(),
             None => theme

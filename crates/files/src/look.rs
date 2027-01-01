@@ -195,6 +195,9 @@ fn current() -> Option<(gio::FileInfo, Option<u32>)> {
         let file = h.files.get(h.at.get())?.clone();
         let info = file.query_info(crate::pane::ATTRS, gio::FileQueryInfoFlags::NONE, gio::Cancellable::NONE).ok()?;
         info.set_attribute_object("standard::file", &file);
+        if is_dir(&info) {
+            crate::art::give(&info, file.path().and_then(|p| kit::foldericon::read(&p)).as_deref());
+        }
         return Some((info, Some(h.at.get() as u32)));
     }
     let p = crate::active()?;
@@ -500,7 +503,7 @@ pub fn update() {
     let (maxw, maxh) = ((w as f64 * 0.78) as i32, (h as f64 * 0.70) as i32);
     if is_dir(&info) {
         let img = gtk::Image::new();
-        crate::art::set(&img, &file, 196);
+        crate::art::set(&img, &info, 196);
         look.stage.append(&img);
         let l = kit::ui::text("Counting…", "sub");
         l.set_halign(gtk::Align::Center);

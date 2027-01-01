@@ -674,7 +674,8 @@ impl Pane {
             let Some(point) = image.compute_point(&window, &center) else { continue };
             // Folders show Digit's own folder art; tell the shell which one so it flies as drawn.
             let icon = if info.file_type() == gio::FileType::Directory {
-                format!("digit-folder:{}", kit::folder::glyph(&file))
+                let look = crate::art::look(&info);
+                if look.color.is_empty() { format!("digit-folder:{}", look.glyph) } else { format!("digit-folder:{}:{}", look.glyph, look.color) }
             } else {
                 let icon = thumbs::icon(&image).or_else(|| image.gicon()).unwrap_or_else(|| icon_for(&info));
                 let Some(icon) = icon.to_string() else { continue };
@@ -730,9 +731,9 @@ impl Pane {
             let px = me.upgrade().map(|p| SIZES[p.zoom.get()]).unwrap_or(72);
             let room = square(px);
             frame.set_size_request(room, room);
-            match is_dir(&info).then(|| target_of(&info)).flatten() {
-                Some(dir) => crate::art::set_low(&img, &dir, px),
-                None => {
+            match is_dir(&info) {
+                true => crate::art::set_low(&img, &info, px),
+                false => {
                     img.set_pixel_size(px);
                     img.set_from_gicon(&icon_for(&info));
                 }
@@ -806,9 +807,9 @@ impl Pane {
                     0 => {
                         if let Some(img) = b.first_child().and_downcast::<gtk::Image>() {
                             let px = me.upgrade().map_or(22, |p| LIST_SIZES[p.list_zoom.get()]);
-                            match is_dir(&info).then(|| target_of(&info)).flatten() {
-                                Some(dir) => crate::art::set(&img, &dir, px),
-                                None => {
+                            match is_dir(&info) {
+                                true => crate::art::set(&img, &info, px),
+                                false => {
                                     img.set_from_gicon(&icon_for(&info));
                                     img.set_pixel_size(px);
                                 }
@@ -995,11 +996,10 @@ impl Pane {
             let image = item_image(&widget)?;
             // Reuse loaded thumbnails. Request folders and themed icons at 64 px
             // as list artwork may only have been loaded at 22 px.
-            let folder = is_dir(&info).then(|| target_of(&info)).flatten();
-            let icon = folder.as_ref()
-                .and_then(|f| crate::art::folder(kit::folder::glyph(f), DRAG_ICON as i32 * view.scale_factor()))
+            let folder = is_dir(&info);
+            let icon = folder.then(|| crate::art::folder(&info, DRAG_ICON as i32 * view.scale_factor())).flatten()
                 .map(|t| t.upcast::<gdk::Paintable>())
-                .or_else(|| folder.is_none().then(|| image.paintable()).flatten())
+                .or_else(|| (!folder).then(|| image.paintable()).flatten())
                 .unwrap_or_else(|| theme.lookup_by_gicon(&icon_for(&info), DRAG_ICON as i32,
                     view.scale_factor(), view.direction(), gtk::IconLookupFlags::empty()).upcast());
             let label = view.create_pango_layout(Some(&info.display_name()));
@@ -1722,6 +1722,21 @@ impl Pane {
         self.view.get()
     }
 
+    /// Keeps the icons `dirs` were given with their entries here, shown or not.
+    pub fn give(&self, dirs: &[(gio::File, Option<String>)]) {
+        let give = |info: gio::FileInfo| {
+            if is_dir(&info)
+                && let Some(file) = target_of(&info)
+                && let Some((_, icon)) = dirs.iter().find(|(f, _)| f.equal(&file))
+            {
+                crate::art::give(&info, icon.as_deref());
+            }
+        };
+        let listed = self.dir.model();
+        (0..listed.n_items()).filter_map(|i| listed.item(i).and_downcast()).for_each(give);
+        (0..self.sel.n_items()).filter_map(|i| self.info_at(i)).for_each(give);
+    }
+
     /// The file at `pos` in the views.
     pub fn info_at(&self, pos: u32) -> Option<gio::FileInfo> {
         row_info(self.tree.item(pos))
@@ -1867,9 +1882,9 @@ impl Pane {
         let px = LIST_SIZES[self.list_zoom.get()];
         for (pos, cell) in item_widgets(self.list.upcast_ref()) {
             let (Some(img), Some(info)) = (cell.first_child().and_downcast::<gtk::Image>(), self.info_at(pos)) else { continue };
-            match is_dir(&info).then(|| target_of(&info)).flatten() {
-                Some(dir) => crate::art::set(&img, &dir, px),
-                None => img.set_pixel_size(px),
+            match is_dir(&info) {
+                true => crate::art::set(&img, &info, px),
+                false => img.set_pixel_size(px),
             }
         }
     }

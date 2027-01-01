@@ -493,11 +493,14 @@ async fn handle(app: &Rc<App>, words: &[String]) -> String {
     }
 }
 
-/// The icon a trashed item flies as. Files sends `digit-folder:<glyph>` for folders so they fly as
-/// the accent folder it draws, not the icon theme's.
+/// The icon a trashed item flies as. Files sends `digit-folder:<glyph>` for folders, with
+/// `:<color>` for one of its own, so they fly as the folder it draws, not the icon theme's.
 fn flight_icon(name: &str, size: f64) -> Option<gio::Icon> {
     match name.strip_prefix("digit-folder:") {
-        Some(glyph) => crate::dock::folder_icon(glyph, size),
+        Some(look) => {
+            let (glyph, color) = look.split_once(':').unwrap_or((look, ""));
+            crate::dock::folder_icon(glyph, color, size)
+        }
         None => gio::Icon::for_string(name).ok(),
     }
 }

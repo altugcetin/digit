@@ -25,6 +25,7 @@ pub mod logo;
 pub mod drag;
 pub mod effects;
 pub mod folder;
+pub mod foldericon;
 pub mod gamescope;
 pub mod fuzzy;
 pub mod guard;

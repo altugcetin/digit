@@ -93,7 +93,7 @@ impl Info {
             [] => {
                 let f = here.clone();
                 let picture = gtk::Image::new();
-                crate::art::set(&picture, &f, 128);
+                crate::art::set(&picture, &crate::art::alone(&f), 128);
                 let name = f.query_info("standard::display-name", gio::FileQueryInfoFlags::NONE, None::<&gio::Cancellable>).map(|i| i.display_name().to_string()).unwrap_or_default();
                 head(&self.body, &picture, &name, "");
                 let facts = tile(&self.body, "");
@@ -137,7 +137,7 @@ impl Info {
         img.set_pixel_size(160);
         let target = target_of(info).unwrap_or(file.clone());
         if is_dir(info) {
-            crate::art::set(&img, &target, 160);
+            crate::art::set(&img, info, 160);
         }
         let im = img.clone();
         crate::thumbs::texture_for(&target, info, move |t| {

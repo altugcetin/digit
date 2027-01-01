@@ -180,6 +180,10 @@ impl Listing {
                     if batch.is_empty() {
                         return Ok::<(), glib::Error>(());
                     }
+                    for i in &batch {
+                        i.set_attribute_object("standard::file", &dir.child(i.name()));
+                    }
+                    give_icons(Some(&dir), &batch).await;
                     let Some(l) = me.upgrade() else { return Ok(()) };
                     if l.generation.get() != generation {
                         return Ok(());
@@ -190,10 +194,6 @@ impl Listing {
                             .into_iter()
                             // Something the watch already added while this was reading.
                             .filter(|i| names.insert(i.name().to_string_lossy().into_owned()))
-                            .map(|i| {
-                                i.set_attribute_object("standard::file", &dir.child(i.name()));
-                                i
-                            })
                             .collect()
                     };
                     l.put(&infos);
@@ -295,6 +295,10 @@ impl Listing {
         glib::spawn_future_local(async move {
             let Some(attrs) = me.upgrade().map(|l| l.attrs.clone()) else { return };
             let read = file.query_info_future(&attrs, gio::FileQueryInfoFlags::NONE, glib::Priority::DEFAULT).await;
+            if let Ok(info) = &read {
+                info.set_attribute_object("standard::file", &file);
+                give_icons(None, std::slice::from_ref(info)).await;
+            }
             let Some(l) = me.upgrade() else { return };
             if l.generation.get() != generation {
                 return;
@@ -306,7 +310,6 @@ impl Listing {
                 }
                 return;
             };
-            info.set_attribute_object("standard::file", &file);
             let name = info.name().to_string_lossy().into_owned();
             // Read while the folder before still shows: it joins the entries held back.
             if let Some(held) = l.held.borrow_mut().as_mut() {
@@ -331,6 +334,13 @@ impl Listing {
                 }
             }
             match l.position(&name) {
+                // A folder that only looks different keeps its entry, and with it its selection.
+                Some(at) if l.store.item(at).and_downcast::<gio::FileInfo>().is_some_and(|old| same_folder(&old, &info, &attrs)) => {
+                    if let Some(old) = l.store.item(at).and_downcast::<gio::FileInfo>() {
+                        crate::art::give(&old, crate::art::given(&info).as_deref());
+                        crate::art::refresh_given();
+                    }
+                }
                 Some(at) => l.store.splice(at, 1, &[info]),
                 None => {
                     l.names.borrow_mut().insert(name);
@@ -339,6 +349,32 @@ impl Listing {
             }
         });
     }
+}
+
+/// Reads the icons the folders among `infos` were given, on a worker.
+async fn give_icons(parent: Option<&gio::File>, infos: &[gio::FileInfo]) {
+    let (dirs, paths): (Vec<&gio::FileInfo>, Vec<std::path::PathBuf>) = infos
+        .iter()
+        .filter(|i| crate::pane::is_dir(i))
+        .filter_map(|i| Some((i, crate::pane::target_of(i).filter(|f| f.is_native())?.path()?)))
+        .unzip();
+    if dirs.is_empty() {
+        return;
+    }
+    let parent = parent.cloned();
+    let icons = gio::spawn_blocking(move || kit::foldericon::read_all(parent.as_ref(), &paths)).await.unwrap_or_default();
+    for (info, icon) in dirs.into_iter().zip(icons) {
+        crate::art::give(info, icon.as_deref());
+    }
+}
+
+/// Whether two readings of a folder say the same in all of `attrs`.
+fn same_folder(a: &gio::FileInfo, b: &gio::FileInfo, attrs: &str) -> bool {
+    crate::pane::is_dir(a)
+        && crate::pane::is_dir(b)
+        // Its themed icon isn't shown, and is an object of its own in each reading; its size is
+        // the room its list of names takes, which isn't shown either.
+        && attrs.split(',').filter(|n| !matches!(*n, "standard::icon" | "standard::size")).all(|n| a.attribute_as_string(n) == b.attribute_as_string(n))
 }
 
 #[cfg(test)]
@@ -413,5 +449,29 @@ mod tests {
         assert_eq!(names, ["saved.txt"]);
         let _ = std::fs::remove_dir_all(&dir);
         let _ = std::fs::remove_dir_all(&away);
+    }
+
+    #[test]
+    fn a_folder_given_a_color_shows_it_and_keeps_its_entry() {
+        let ctx = glib::MainContext::new();
+        ctx.with_thread_default(colored).expect("thread-default context");
+    }
+
+    fn colored() {
+        let root = std::env::temp_dir().join(format!("digit-listing-color-{}", std::process::id()));
+        for dir in ["red", "plain"] {
+            std::fs::create_dir_all(root.join(dir)).unwrap();
+        }
+        std::fs::write(root.join("red/.directory"), "[Desktop Entry]\nIcon=folder-red\n").unwrap();
+        let l = Listing::new(crate::pane::ATTRS, &gio::File::for_path(&root));
+        assert!(wait(|| !l.is_loading() && l.n_items() == 2));
+        let entry = |name: &str| l.position(name).and_then(|at| l.model().item(at)).and_downcast::<gio::FileInfo>().unwrap();
+        assert_eq!(crate::art::look(&entry("red")).color, "red");
+        let plain = entry("plain");
+        assert_eq!(crate::art::look(&plain).color, "");
+        kit::foldericon::write(&root.join("plain"), Some("folder-blue")).unwrap();
+        assert!(wait(|| crate::art::look(&entry("plain")).color == "blue"), "the new color isn't shown");
+        assert_eq!(entry("plain"), plain, "its entry was replaced, and its selection with it");
+        std::fs::remove_dir_all(&root).unwrap();
     }
 }
