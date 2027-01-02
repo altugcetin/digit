@@ -11,6 +11,7 @@ mod niri_place;
 mod niri_preview;
 use hypr_preview::HyprPreview;
 use niri_preview::NiriPreview;
+pub use niri_preview::gap as column_gap;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Wm {
@@ -56,6 +57,8 @@ pub struct Win {
     pub pid: Option<u32>,
     /// What the compositor calls it in its list of toplevels too.
     pub stable: String,
+    /// niri: the column it's tiled in and its place there, from 1.
+    pub cell: Option<(u64, u64)>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -226,6 +229,7 @@ fn list(placed: bool) -> Vec<Win> {
                     rect: None,
                     pid: w.get("pid").and_then(Value::as_u64).map(|p| p as u32),
                     stable: w.get("id")?.as_u64()?.to_string(),
+                    cell: w["layout"]["pos_in_scrolling_layout"][0].as_u64().zip(w["layout"]["pos_in_scrolling_layout"][1].as_u64()),
                 })
             })
             .collect(),
@@ -258,6 +262,7 @@ fn list(placed: bool) -> Vec<Win> {
                         rect: at.zip(size).map(|(a, s)| (a.0, a.1, s.0, s.1)),
                         pid: c.get("pid").and_then(Value::as_i64).filter(|p| *p > 0).map(|p| p as u32),
                         stable: text(c, "stableId"),
+                        cell: None,
                     })
                 })
                 .collect()
@@ -380,6 +385,46 @@ pub fn release_pointer_focus() {
     if let Some(value) = before {
         set_follow_mouse(value);
     }
+}
+
+/// Hyprland: the tiled window `id` trades places with `other`, and the pointer stays.
+pub fn swap(id: u64, other: u64) -> bool {
+    if which() != Wm::Hyprland {
+        return false;
+    }
+    let warps = hypr_json("getoption cursor:no_warps").is_some_and(|o| o["int"] == 0 || o["bool"] == false);
+    let keep = |on: bool| if warps { hypr(&format!("eval hl.config({{ cursor = {{ no_warps = {on} }} }})")); };
+    keep(true);
+    let done = hypr_dispatch(&format!("swapwindow address:0x{other:x}"), &format!("hl.dsp.window.swap({{ with = \"address:0x{other:x}\", window = \"address:0x{id:x}\" }})"));
+    keep(false);
+    done
+}
+
+/// niri: moves the window `id` to a column of its own on the workspace `space`, before the column
+/// `at` of the others there. The workspace in front stays.
+pub fn put_column(id: u64, space: u64, at: usize) -> bool {
+    if which() != Wm::Niri {
+        return false;
+    }
+    let act = |action: Value| niri(json!({ "Action": action })).is_some();
+    let front = workspaces().into_iter().find(|w| w.focused).map(|w| w.id);
+    let Some(from) = windows().into_iter().find(|w| w.id == id).map(|w| w.space) else { return false };
+    if from != space && !move_to_space(id, space) {
+        return false;
+    }
+    let all = windows();
+    let column = |w: &Win| w.cell.map(|c| c.0);
+    let Some(own) = all.iter().find(|w| w.id == id).and_then(column) else { return false };
+    // Out of a column it shares.
+    if all.iter().any(|w| w.id != id && w.space == space && column(w) == Some(own)) && !act(json!({ "ConsumeOrExpelWindowRight": { "id": id } })) {
+        return false;
+    }
+    // Only the focused column moves.
+    let done = focus(id) && act(json!({ "MoveColumnToIndex": { "index": at + 1 } }));
+    if let Some(front) = front.filter(|f| *f != space) {
+        focus_space(front);
+    }
+    done
 }
 
 pub fn close(id: u64) -> bool {

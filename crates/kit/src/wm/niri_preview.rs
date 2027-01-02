@@ -16,7 +16,7 @@ struct Columns {
 }
 
 /// How far apart columns are.
-pub(super) fn gap() -> f64 {
+pub fn gap() -> f64 {
     Columns::now().gap
 }
 

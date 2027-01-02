@@ -4,6 +4,7 @@
 //! panel instead.
 
 mod frame;
+mod order;
 mod spring;
 
 use crate::app::App;
@@ -112,6 +113,9 @@ struct Shot {
     stable: String,
     name: String,
     private: bool,
+    floating: bool,
+    /// See [`kit::wm::Win::cell`].
+    cell: Option<(u64, u64)>,
     /// On the screen, from its corner.
     rect: Rect,
     /// How much larger than it its picture is: niri's has the app's own shadow in it too.
@@ -141,8 +145,18 @@ fn key(c: &Card) -> Key {
     }
 }
 
+/// What letting go of a window does among the others, which show it already.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Over {
+    /// It trades places with that one.
+    Swap(u64),
+    /// It goes into the row of that card, before that column of the others.
+    Row(usize, usize),
+}
+
 struct Drag {
     window: u64,
+    over: Option<Over>,
     from: (f64, f64),
     at: (f64, f64),
     grown: Spring,
@@ -427,6 +441,7 @@ fn load(st: &Shared, mut windows: Vec<kit::wm::Win>, keep: bool) {
                 Some(mut shot) => {
                     shot.title = w.title.clone();
                     shot.private = w.private;
+                    (shot.floating, shot.cell) = (w.floating, w.cell);
                     if w.private {
                         // This may be seen where the window itself isn't to be.
                         (shot.picture, shot.small) = (None, None);
@@ -434,7 +449,7 @@ fn load(st: &Shared, mut windows: Vec<kit::wm::Win>, keep: bool) {
                     shot.rect = rect;
                     shot
                 }
-                None => Shot { id: w.id, app_id: w.app_id.clone(), title: w.title.clone(), stable: w.stable.clone(), name: app.apps.display_name(&w.app_id), private: w.private, rect, past: (1.0, 1.0), place: Place::still(rect), icon: draw::app_icon(&app.apps, &w.app_id, ICON as i32, scale), picture: None, small: None },
+                None => Shot { id: w.id, app_id: w.app_id.clone(), title: w.title.clone(), stable: w.stable.clone(), name: app.apps.display_name(&w.app_id), private: w.private, floating: w.floating, cell: w.cell, rect, past: (1.0, 1.0), place: Place::still(rect), icon: draw::app_icon(&app.apps, &w.app_id, ICON as i32, scale), picture: None, small: None },
             }
         });
         s.cards.push(Card { target: plan.target, idx: plan.idx, active: plan.active, windows: shots.collect() });
@@ -502,6 +517,11 @@ fn load(st: &Shared, mut windows: Vec<kit::wm::Win>, keep: bool) {
         }
         None => {}
     }
+}
+
+/// The windows tiled in columns, where they are at `rects`.
+fn tiles(windows: &[Shot], rects: &[Rect]) -> Vec<order::Tile> {
+    windows.iter().zip(rects).filter_map(|(w, &rect)| Some(order::Tile { id: w.id, cell: w.cell?, rect })).collect()
 }
 
 /// Where `w` is on `screen`, from its corner.
@@ -615,11 +635,12 @@ fn wire(st: &Shared) {
             if let Some(d) = s.drag.as_mut() {
                 d.hand.moved((at.0 - d.at.0, at.1 - d.at.1), now);
                 d.at = at;
+                s.seek(now);
             } else {
                 let Some(Spot::Window(window)) = s.press.filter(|_| s.open && dx.hypot(dy) >= 8.0) else { return };
                 let mut grown = Spring::still(0.0);
                 grown.go(1.0, now, span(0.0, 1.0));
-                s.drag = Some(Drag { window, from: (x, y), at, grown, hand: Hand::default() });
+                s.drag = Some(Drag { window, over: None, from: (x, y), at, grown, hand: Hand::default() });
                 s.point(None);
                 s.paint.set_cursor_from_name(Some("grabbing"));
             }
@@ -922,6 +943,12 @@ fn let_go(st: &Shared, at: (f64, f64)) {
         let (across, n, look) = (s.screen.w, s.cards.len(), s.look(now, true));
         let Some(i) = s.cards[from].windows.iter().position(|w| w.id == d.window) else { return };
         let mut shot = s.cards[from].windows.remove(i);
+        let over = d.over;
+        if let Some(Over::Swap(other)) = over
+            && let Some(other) = s.cards[from].windows.iter_mut().find(|w| w.id == other)
+        {
+            std::mem::swap(&mut shot.rect, &mut other.rect);
+        }
         let on = s.frame.card(to, look);
         let (k, speed) = (across / on.w, d.hand.let_go(now));
         // It's there at once, before the compositor has it: the others make room as it comes.
@@ -935,10 +962,27 @@ fn let_go(st: &Shared, at: (f64, f64)) {
         }
         let id = shot.id;
         if to == from { s.cards[to].windows.insert(i, shot) } else { s.cards[to].windows.push(shot) }
+        if let Some(Over::Row(card, at)) = over {
+            // As it's going to be, until the compositor tells.
+            let windows = &mut s.cards[card].windows;
+            let Some(w) = windows.iter_mut().find(|w| w.id == id) else { return };
+            if card != from {
+                // Where it was there says nothing here.
+                (w.cell, w.rect.x) = (Some((u64::MAX, 1)), f64::INFINITY);
+            }
+            let wide = w.rect.w;
+            let rects: Vec<Rect> = windows.iter().map(|w| w.rect).collect();
+            let row = order::put(&tiles(windows, &rects), id, wide, at, kit::wm::column_gap());
+            for t in row {
+                if let Some(w) = windows.iter_mut().find(|w| w.id == t.id) {
+                    (w.cell, w.rect.x) = (Some(t.cell), t.rect.x);
+                }
+            }
+        }
+        // Into the strip it's the one that flies there that's seen.
         if to != from {
             s.arrange(from, now, |_| false);
         }
-        // Into the strip it's the one that flies there that's seen.
         s.arrange(to, now, |w| w.id == id && into.is_some());
         if into.is_none()
             && let Some(w) = s.cards[to].windows.iter_mut().find(|w| w.id == id)
@@ -946,15 +990,17 @@ fn let_go(st: &Shared, at: (f64, f64)) {
             let slot = w.place.target();
             w.place.throw(slot, now, across, (speed.0 * k, speed.1 * k));
         }
-        s.sending = to != from;
-        (to != from).then(|| (d.window, s.cards[to].target, s.output.clone()))
+        s.sending = to != from || over.is_some();
+        s.sending.then(|| (d.window, s.cards[to].target, s.output.clone(), over))
     };
-    let Some((id, target, output)) = to else { return };
+    let Some((id, target, output, over)) = to else { return };
     let weak = Rc::downgrade(st);
     glib::spawn_future_local(async move {
-        let _ = gio::spawn_blocking(move || match target {
-            Target::Id(space) => kit::wm::move_to_space(id, space),
-            Target::Index(idx) => kit::wm::move_to_space_index(id, idx, &output),
+        let _ = gio::spawn_blocking(move || match (over, target) {
+            (Some(Over::Swap(other)), _) => kit::wm::swap(id, other),
+            (Some(Over::Row(_, at)), Target::Id(space)) => kit::wm::put_column(id, space, at),
+            (_, Target::Id(space)) => kit::wm::move_to_space(id, space),
+            (_, Target::Index(idx)) => kit::wm::move_to_space_index(id, idx, &output),
         })
         .await;
         if let Some(st) = weak.upgrade() {
@@ -1270,21 +1316,106 @@ impl State {
         self.pans.insert(key, to);
     }
 
+    /// Where the windows of the card `i` go, as the compositor has them.
+    fn slots(&self, i: usize) -> Vec<Rect> {
+        let (w, h) = (self.screen.w, self.screen.h);
+        let pan = self.pans.get(&key(&self.cards[i])).copied().unwrap_or(0.0);
+        let rects: Vec<Rect> = self.cards[i].windows.iter().map(|w| Rect { x: w.rect.x + pan, ..w.rect }).collect();
+        if self.spreads(&rects) { spread(&rects, w, h) } else { rects }
+    }
+
+    /// Whether windows at `rects` are laid side by side: only where there's one large card.
+    /// Elsewhere they are as on the screen, but for columns that go on past it, which couldn't be
+    /// seen.
+    fn spreads(&self, rects: &[Rect]) -> bool {
+        let (w, h) = (self.screen.w, self.screen.h);
+        let away = |r: &Rect| r.x >= w - 1.0 || r.y >= h - 1.0 || r.x + r.w <= 1.0 || r.y + r.h <= 1.0;
+        self.style == Style::Spread || self.style != Style::Column && rects.iter().any(away)
+    }
+
+    fn wide(&self, id: Option<u64>) -> f64 {
+        id.and_then(|id| self.shot(id)).map_or(0.0, |w| w.rect.w)
+    }
+
+    /// What letting go of the window in the hand would do where it is.
+    fn over(&self, d: &Drag) -> Option<Over> {
+        let (to, from) = (self.drop_at(d.at)?, self.cards.iter().position(|c| c.windows.iter().any(|w| w.id == d.window))?);
+        let shot = self.shot(d.window)?;
+        if shot.floating || self.fills(shot) || self.frame.mini(to, self.cards.len()).is_some_and(|m| m.contains(d.at.0, d.at.1)) {
+            return None;
+        }
+        let on = self.frame.card(to, self.look(glib::monotonic_time(), true));
+        let k = on.w / self.screen.w;
+        let (x, y) = ((d.at.0 - on.x) / k, (d.at.1 - on.y) / k);
+        let windows = &self.cards[to].windows;
+        if shot.cell.is_some() {
+            let rects: Vec<Rect> = windows.iter().map(|w| w.rect).collect();
+            if self.spreads(&rects) {
+                return None;
+            }
+            let seen: Vec<Rect> = windows.iter().map(|w| w.place.target()).collect();
+            return order::index(&tiles(windows, &seen), d.window, x).map(|at| Over::Row(to, at));
+        }
+        // As the compositor has them: those that made room would do so back and forth.
+        let under = windows.iter().zip(self.slots(to)).rev().filter(|_| to == from).find(|(w, r)| w.id != d.window && !w.floating && !self.fills(w) && r.contains(x, y));
+        under.map(|(w, _)| Over::Swap(w.id))
+    }
+
+    /// The window in the hand moved: the others make room where it would go.
+    fn seek(&mut self, now: i64) {
+        let Some(d) = &self.drag else { return };
+        let (was, over) = (d.over, self.over(d));
+        if was == over {
+            return;
+        }
+        let from = self.cards.iter().position(|c| c.windows.iter().any(|w| w.id == d.window));
+        if let Some(d) = &mut self.drag {
+            d.over = over;
+        }
+        let row = |o: Option<Over>| match o {
+            Some(Over::Row(card, _)) => Some(card),
+            _ => None,
+        };
+        let mut cards: Vec<usize> = [from, row(was), row(over)].into_iter().flatten().collect();
+        cards.sort_unstable();
+        cards.dedup();
+        for i in cards {
+            self.arrange(i, now, |_| false);
+        }
+    }
+
     /// Sends the windows of the card `i` to where they belong; those that are `new` are there.
     fn arrange(&mut self, i: usize, now: i64, new: impl Fn(&Shot) -> bool) {
-        let (w, h) = (self.screen.w, self.screen.h);
+        let w = self.screen.w;
         if self.pans.contains_key(&key(&self.cards[i])) {
             // There may be less to move across now.
             self.pan(i, 0.0, None);
         }
-        let pan = self.pans.get(&key(&self.cards[i])).copied().unwrap_or(0.0);
-        let windows = &mut self.cards[i].windows;
-        let rects: Vec<Rect> = windows.iter().map(|w| Rect { x: w.rect.x + pan, ..w.rect }).collect();
-        // Side by side only where there's one large card: elsewhere they are as on the screen, but
-        // for columns that go on past it, which couldn't be seen.
-        let away = |r: &Rect| r.x >= w - 1.0 || r.y >= h - 1.0 || r.x + r.w <= 1.0 || r.y + r.h <= 1.0;
-        let slots = if self.style == Style::Spread || self.style != Style::Column && rects.iter().any(away) { spread(&rects, w, h) } else { rects };
-        for (shot, slot) in windows.iter_mut().zip(slots) {
+        let mut slots = self.slots(i);
+        let (dragged, over) = self.drag.as_ref().map_or((None, None), |d| (Some(d.window), d.over));
+        let windows = &self.cards[i].windows;
+        match over {
+            Some(Over::Swap(other)) => {
+                let at = |id: u64| windows.iter().position(|w| w.id == id);
+                if let (Some(a), Some(b)) = (dragged.and_then(at), at(other)) {
+                    slots.swap(a, b);
+                }
+            }
+            Some(Over::Row(card, at)) if card == i => {
+                let row = order::put(&tiles(windows, &slots), dragged.unwrap_or(0), self.wide(dragged), at, kit::wm::column_gap());
+                for t in row {
+                    if let Some(k) = windows.iter().position(|w| w.id == t.id) {
+                        slots[k] = t.rect;
+                    }
+                }
+            }
+            _ => {}
+        }
+        for (shot, slot) in self.cards[i].windows.iter_mut().zip(slots) {
+            // The one in the hand is counted from where it was.
+            if Some(shot.id) == dragged && !new(shot) {
+                continue;
+            }
             if new(shot) {
                 shot.place = Place::still(slot);
             } else {
