@@ -130,6 +130,12 @@ struct Shot {
     small: Option<gdk::Texture>,
 }
 
+impl Shot {
+    fn want(&self, kind: Kind, gap: Duration, busy: Duration) -> Want {
+        Want { id: self.id, app_id: self.app_id.clone(), title: self.title.clone(), stable: self.stable.clone(), gap, busy, kind }
+    }
+}
+
 struct Card {
     target: Target,
     idx: u64,
@@ -233,6 +239,8 @@ struct State {
     /// How far the windows of a card in the column were moved across, to see those past the screen.
     pans: HashMap<Key, f64>,
     live: Option<Live>,
+    /// Missing full pictures on the workspace the overview is closing onto.
+    closing: Vec<u64>,
     /// Pictures that came while something moved: loading them would hold it up.
     later: HashMap<u64, Picture>,
     hot: Option<Spot>,
@@ -420,6 +428,8 @@ fn reopen(st: &Shared) {
                 (w.private, w.picture, w.small) = (true, None, None);
             }
         }
+        s.live = None;
+        s.closing.clear();
         s.open = true;
         s.turn += 1;
         s.lively = false;
@@ -632,7 +642,13 @@ fn listen(st: &Shared, live: &Live, turn: u64) {
             let Some(st) = weak.upgrade() else { return };
             let first = {
                 let mut s = st.borrow_mut();
-                if !s.open || s.turn != turn { return; }
+                if !s.open {
+                    // Only this opening's last requests may finish during the zoom.
+                    if s.live.as_ref().is_none_or(|live| !live.pictures.same_channel(&pictures)) { return; }
+                    s.finish_picture(p);
+                    continue;
+                }
+                if s.turn != turn { return; }
                 let Some(w) = s.shot(p.id).filter(|w| !w.private) else { continue };
                 let first = if p.small { w.small.is_none() } else { w.picture.is_none() };
                 if first && s.style.single() && (!p.small || compositor::niri_running()) {
@@ -1339,7 +1355,6 @@ fn close(st: &Shared, onto: usize, late: bool) {
         s.open = false;
         if s.start != Start::Started { s.start = Start::Waiting; }
         s.drag = None;
-        s.live = None;
         s.later.clear();
         s.point(None);
         s.turn += 1;
@@ -1349,8 +1364,21 @@ fn close(st: &Shared, onto: usize, late: bool) {
             // All of it grows around the ring: one still on its way would bend the way there.
             s.ring = Place::still(s.frame.cell(onto as f64));
         }
-        let ms = if s.style == Style::Ribbon { RIBBON_MS.1 } else { CLOSE_MS };
-        s.opening.go(0.0, now, ms);
+        // The slide starts immediately. Give the destination up to the same
+        // head start as on opening before its windows grow to screen size.
+        if s.prepare_close(onto) {
+            let (weak, turn) = (Rc::downgrade(st), s.turn);
+            glib::timeout_add_local_once(WAIT, move || {
+                let Some(st) = weak.upgrade() else { return };
+                let mut s = st.borrow_mut();
+                if !s.open && s.turn == turn && !s.closing.is_empty() {
+                    s.zoom_out(App::now());
+                }
+            });
+        } else {
+            s.live = None;
+            s.zoom_out(now);
+        }
         s.veil = if late { LATE_VEIL } else { VEIL };
         s.window.set_keyboard_mode(KeyboardMode::None);
         // Over a fullscreen app neither shows.
@@ -1468,6 +1496,15 @@ fn kick(st: &Shared) {
 }
 
 impl Frame {
+    /// A number key can jump past all prefetched neighbours. Include columns
+    /// that return to the screen as the overview pan unwinds.
+    fn destination(&self, card: &Card) -> Vec<Want> {
+        if !self.style.single() { return Vec::new(); }
+        card.windows.iter().filter(|w| {
+            !w.private && w.picture.is_none() && (self.in_view(w.slot, 0.0) || w.rect.x < self.w && w.rect.x + w.rect.w > 0.0)
+        }).map(|w| w.want(Kind::Full, NOT_NOW, NOT_NOW)).collect()
+    }
+
     /// The windows to picture: those in the middle and beside it more often.
     fn captures(&self, cards: &[Card], middle: usize, scale: i32, start: Start, lively: bool, niri: bool) -> Vec<Want> {
         let scale = f64::from(scale);
@@ -1477,8 +1514,7 @@ impl Frame {
             for w in c.windows.iter().filter(|w| !w.private) {
                 let mut ask = |priority, kind, gap, busy| {
                     let (gap, busy) = if lively { (gap, busy) } else { (NOT_NOW, NOT_NOW) };
-                    let want = Want { id: w.id, app_id: w.app_id.clone(), title: w.title.clone(), stable: w.stable.clone(), gap, busy, kind };
-                    out.push((priority, want));
+                    out.push((priority, w.want(kind, gap, busy)));
                 };
                 match self.style {
                     Style::Ribbon => {
@@ -1542,6 +1578,7 @@ impl State {
             cards: Vec::new(),
             pans: HashMap::new(),
             live: None,
+            closing: Vec::new(),
             later: HashMap::new(),
             hot: None,
             pointer: None,
@@ -1617,7 +1654,7 @@ impl State {
     fn moving(&self, now: i64) -> bool {
         // Closed, nothing else is waited for.
         if !self.open {
-            return !self.opening.within(now, 0.002);
+            return self.opening.target() != 0.0 || !self.opening.within(now, 0.002);
         }
         !self.opening.settled(now) || !self.at.settled(now) || !self.ring.settled(now) || self.held || !self.flights.is_empty() || self.drag.as_ref().is_some_and(|d| !d.grown.settled(now)) || self.cards.iter().flat_map(|c| &c.windows).any(|w| !w.place.settled(now))
     }
@@ -1778,6 +1815,41 @@ impl State {
             at => at.into_iter().collect(),
         };
         self.feel.hover(&keys, App::now());
+    }
+
+    fn prepare_close(&mut self, onto: usize) -> bool {
+        if self.start != Start::Started || motion::reduced() { return false; }
+        let (Some(live), Some(card)) = (&self.live, self.cards.get(onto)) else { return false };
+        let mut wants = self.frame.destination(card);
+        let running = self.app.running.borrow();
+        wants.retain(|w| !running.iter().any(|r| r.id == w.id && r.private));
+        if wants.is_empty() { return false; }
+        self.closing = wants.iter().map(|w| w.id).collect();
+        live.ask(wants);
+        true
+    }
+
+    fn finish_picture(&mut self, p: Picture) {
+        if p.small { return; }
+        let Some(i) = self.closing.iter().position(|&id| id == p.id) else { return };
+        let id = p.id;
+        if !self.app.running.borrow().iter().any(|r| r.id == id && r.private) {
+            self.take(p);
+            if self.shot(id).is_none_or(|w| w.picture.is_none()) { return; }
+        }
+        self.closing.swap_remove(i);
+        if self.closing.is_empty() {
+            self.live = None;
+            self.zoom_out(App::now());
+        }
+    }
+
+    fn zoom_out(&mut self, now: i64) {
+        // A late frame can still replace a thumbnail, without restarting the spring.
+        if self.opening.target() != 0.0 {
+            let ms = if self.style == Style::Ribbon { RIBBON_MS.1 } else { CLOSE_MS };
+            self.opening.go(0.0, now, ms);
+        }
     }
 
     fn take(&mut self, p: Picture) {
@@ -2241,6 +2313,28 @@ mod tests {
             slot: rect, icon: None, picture: None, small: None,
         };
         Card { target: Target::Id(id), idx: id, active: id == 1, scrolls: false, windows: vec![shot] }
+    }
+
+    #[test]
+    fn a_direct_jump_requests_only_full_pictures_of_the_destination() {
+        let screen = Rect { x: 0.0, y: 0.0, w: 1920.0, h: 1080.0 };
+        let mut cards: Vec<_> = (1..=7).map(|id| card(id, screen)).collect();
+        cards[6].windows.extend(card(8, screen).windows);
+        cards[6].windows[1].private = true;
+        for style in [Style::Spread, Style::Column, Style::Grid, Style::Ribbon] {
+            for strip in [false, true] {
+                let frame = Frame::new(style, screen.w, screen.h, [0.0; 4], 7, Size::Medium, strip);
+                let wants = frame.destination(&cards[6]);
+                if style.single() {
+                    let initial = frame.captures(&cards, 0, 1, Start::Started, true, false);
+                    assert!(!initial.iter().any(|w| w.id == 7 && w.kind == Kind::Full));
+                    assert_eq!(wants.len(), 1);
+                    assert_eq!((wants[0].id, wants[0].kind, wants[0].gap), (7, Kind::Full, NOT_NOW));
+                } else {
+                    assert!(wants.is_empty());
+                }
+            }
+        }
     }
 
     #[test]
