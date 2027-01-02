@@ -71,7 +71,7 @@ pub fn close() {
     {
         let mut pp = p.borrow_mut();
         pp.open = false;
-        let now = glib::monotonic_time();
+        let now = App::now();
         pp.slide.go(0.0, now, motion::PANEL_CLOSE_MS, motion::LEAVE);
         pp.fade.go(0.0, now, 180, motion::STANDARD);
         pp.window.set_keyboard_mode(KeyboardMode::None);
@@ -356,7 +356,7 @@ fn point(p: &Rc<RefCell<Pop>>, at: Option<Spot>) {
         let mut p = p.borrow_mut();
         p.hover = at;
         let keys: Vec<Spot> = at.into_iter().collect();
-        p.feel.hover(&keys, glib::monotonic_time());
+        p.feel.hover(&keys, App::now());
     }
     kick(p);
 }
@@ -390,7 +390,7 @@ pub fn show(app: &Rc<App>, monitor: Option<gdk::Monitor>, right: f64, y: f64) {
     let top = if app.wide() { app.reserve() as f64 } else { y };
     window.set_margin(Edge::Top, (top - FILLET).max(0.0).round() as i32);
     let paint = Paint::new(1, 1);
-    let now_us = glib::monotonic_time();
+    let now_us = App::now();
     let mut slide = Tween::still(0.0);
     slide.go(1.0, now_us, motion::PANEL_OPEN_MS, motion::SETTLE);
     let mut fade = Tween::still(0.0);
@@ -434,7 +434,7 @@ pub fn show(app: &Rc<App>, monitor: Option<gdk::Monitor>, right: f64, y: f64) {
                 p.draw(s);
             }
             // Another day may have been picked: it goes on from here.
-            if p.try_borrow().is_ok_and(|p| !p.ticking.get() && p.feel.busy(glib::monotonic_time())) {
+            if p.try_borrow().is_ok_and(|p| !p.ticking.get() && p.feel.busy(App::now())) {
                 glib::idle_add_local_once(move || kick(&p));
             }
         }
@@ -491,14 +491,14 @@ pub fn show(app: &Rc<App>, monitor: Option<gdk::Monitor>, right: f64, y: f64) {
     click.connect_pressed(move |_, _, x, y| {
         let Some(p) = weak.upgrade() else { return };
         if let Some(spot) = p.borrow().spot_at(x, y) {
-            p.borrow().feel.press(spot, glib::monotonic_time());
+            p.borrow().feel.press(spot, App::now());
         }
         kick(&p);
     });
     let weak = Rc::downgrade(&pop);
     click.connect_end(move |_, _| {
         let Some(p) = weak.upgrade() else { return };
-        p.borrow().feel.release(glib::monotonic_time());
+        p.borrow().feel.release(App::now());
         kick(&p);
     });
     let weak = Rc::downgrade(&pop);

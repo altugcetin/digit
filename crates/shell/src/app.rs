@@ -6,6 +6,40 @@ use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use std::time::Duration;
 
+thread_local! {
+    static FRAME: Cell<Option<i64>> = const { Cell::new(None) };
+}
+
+pub fn follow_frames() {
+    use gtk::prelude::*;
+    let windows = gtk::Window::toplevels();
+    windows.connect_items_changed(|windows, at, _, added| {
+        for n in at..at + added {
+            if let Some(window) = windows.item(n).and_downcast::<gtk::Window>() {
+                follow(&window);
+            }
+        }
+    });
+    for n in 0..windows.n_items() {
+        if let Some(window) = windows.item(n).and_downcast::<gtk::Window>() {
+            follow(&window);
+        }
+    }
+}
+
+fn follow(window: &gtk::Window) {
+    use gtk::prelude::*;
+    let pace = |window: &gtk::Window| {
+        let Some(clock) = window.frame_clock() else { return };
+        clock.connect_before_paint(|clock| FRAME.set(Some(clock.frame_time())));
+        clock.connect_after_paint(|_| FRAME.set(None));
+    };
+    window.connect_realize(pace);
+    if window.is_realized() {
+        pace(window);
+    }
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub enum Peek {
     Volume { level: f64, muted: bool },
@@ -442,7 +476,8 @@ impl App {
     }
 
     pub fn now() -> i64 {
-        glib::monotonic_time()
+        let now = glib::monotonic_time();
+        FRAME.get().filter(|&t| now - t < 50_000).unwrap_or(now)
     }
 
     /// Writes the time and the date anew, and shows them when they read differently.

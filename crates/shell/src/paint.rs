@@ -97,7 +97,7 @@ pub fn refresh_palette(until: i64) {
         }
         let Some(canvas) = window.child() else { continue };
         canvas.queue_draw();
-        if until > glib::monotonic_time() {
+        if until > crate::app::App::now() {
             canvas.add_tick_callback(move |canvas, clock| {
                 if GENERATION.get() != generation || !canvas.is_mapped() {
                     return glib::ControlFlow::Break;

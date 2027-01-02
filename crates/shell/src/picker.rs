@@ -782,7 +782,7 @@ impl Picker {
             if let Some(s) = weak.upgrade() {
                 let me = Picker(s);
                 if let Some(hit) = me.hit(x, y) {
-                    me.0.borrow().feel.press(hit, glib::monotonic_time());
+                    me.0.borrow().feel.press(hit, App::now());
                 }
                 me.kick();
             }
@@ -790,7 +790,7 @@ impl Picker {
         let weak = Rc::downgrade(&self.0);
         click.connect_end(move |_, _| {
             if let Some(s) = weak.upgrade() {
-                s.borrow().feel.release(glib::monotonic_time());
+                s.borrow().feel.release(App::now());
                 Picker(s).kick();
             }
         });
@@ -871,7 +871,7 @@ impl Picker {
         {
             let mut s = self.0.borrow_mut();
             let to = (s.scroll.target() + by).clamp(0.0, s.layout().reach(s.items.len()));
-            if motion::reduced() { s.scroll.set(to) } else { s.scroll.go(to, glib::monotonic_time(), 220, motion::STANDARD) }
+            if motion::reduced() { s.scroll.set(to) } else { s.scroll.go(to, App::now(), 220, motion::STANDARD) }
         }
         self.request_thumbs();
         self.kick();
@@ -921,7 +921,7 @@ impl Picker {
             s.search.set(0.0);
             s.hue = None;
             if s.colors.is_empty() { s.colors = Rc::new(load_colors()); }
-            let now = glib::monotonic_time();
+            let now = App::now();
             s.fade.go(1.0, now, 220, motion::STANDARD);
             s.rise.set(0.0);
             s.rise.go(1.0, now, 520, motion::EMPHASIZED_DECEL);
@@ -974,7 +974,7 @@ impl Picker {
                 s.focus.set(pointed);
                 s.show_pointed(None);
                 s.preview_wait += 1;
-                let now = glib::monotonic_time();
+                let now = App::now();
                 s.rise.set(0.0);
                 s.rise.go(1.0, now, 240, motion::STANDARD);
             }
@@ -992,7 +992,7 @@ impl Picker {
             }
             s.open = false;
             s.preview_wait += 1;
-            let now = glib::monotonic_time();
+            let now = App::now();
             s.fade.go(0.0, now, 180, motion::FAST_EFFECTS);
             s.rise.go(0.0, now, 220, motion::Curve::new(0.3, 0.0, 0.8, 0.15));
             s.queue.clear();
@@ -1080,7 +1080,7 @@ impl Picker {
             let mut s = self.0.borrow_mut();
             let out = if s.query.is_empty() { 0.0 } else { 1.0 };
             if s.search.target() != out {
-                if motion::reduced() { s.search.set(out) } else { s.search.go(out, glib::monotonic_time(), 240, motion::EMPHASIZED_DECEL) }
+                if motion::reduced() { s.search.set(out) } else { s.search.go(out, App::now(), 240, motion::EMPHASIZED_DECEL) }
             }
             let current = s.items.get(s.pointed).cloned().unwrap_or_else(|| s.original.clone());
             let q = s.query.clone();
@@ -1157,7 +1157,7 @@ impl Picker {
             if i >= s.items.len() {
                 return;
             }
-            let now = glib::monotonic_time();
+            let now = App::now();
             if s.pointed != i {
                 s.pointed = i;
                 s.focus.go(i as f64, now, 380, motion::EMPHASIZED_DECEL);
@@ -1287,7 +1287,7 @@ impl Picker {
                     return;
                 }
                 if s.open {
-                    let now = glib::monotonic_time();
+                    let now = App::now();
                     let warm = s.fade.value(now) < 0.05;
                     for (kind, t) in made {
                         if !s.wanted.keeps(&path, kind) { continue; }
@@ -1322,7 +1322,7 @@ impl Picker {
             }
             s.hover = hit;
             let keys: Vec<Hit> = hit.into_iter().collect();
-            s.feel.hover(&keys, glib::monotonic_time());
+            s.feel.hover(&keys, App::now());
         }
         self.kick();
     }

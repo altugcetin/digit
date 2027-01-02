@@ -347,7 +347,7 @@ impl Control {
             if s.edit.on == on {
                 return;
             }
-            let now = glib::monotonic_time();
+            let now = App::now();
             s.edit = Edit { on, swap: Tween::still(0.0), ..Edit::default() };
             s.edit.swap.go(1.0, now, 240, motion::STANDARD);
             s.scroll = 0.0;
@@ -369,7 +369,7 @@ impl Control {
     /// A press on an item may become a drag.
     pub(super) fn grab(&self, item: Item, x: f64, y: f64) {
         let mut s = self.0.borrow_mut();
-        let now = glib::monotonic_time();
+        let now = App::now();
         let (ox, oy) = s.origin(now);
         let Some((ix, iy)) = s.edit.slots.iter().find(|slot| slot.0 == item).map(|(_, ix, iy)| (ix.value(now), iy.value(now))) else { return };
         s.edit.drag = Some(Drag { item, grab: (x - ox - ix, y - oy - iy), pointer: (x, y), moved: false });
@@ -382,7 +382,7 @@ impl Control {
             let Some(d) = s.edit.drag.as_mut() else { return };
             d.pointer = (x + dx, y + dy);
             d.moved |= dx.hypot(dy) > SLACK;
-            s.follow_drag(glib::monotonic_time());
+            s.follow_drag(App::now());
         }
         self.kick();
     }
@@ -391,7 +391,7 @@ impl Control {
     pub(super) fn drop_item(&self) -> bool {
         {
             let mut s = self.0.borrow_mut();
-            let now = glib::monotonic_time();
+            let now = App::now();
             let at = s.dragged(now);
             s.edit.drag = None;
             let Some((item, x, y)) = at else { return false };
@@ -423,7 +423,7 @@ impl Control {
         {
             let mut s = self.0.borrow_mut();
             s.layout = kit::control::Layout::default();
-            s.arrange(glib::monotonic_time(), false);
+            s.arrange(App::now(), false);
         }
         self.keep_layout();
         self.kick();

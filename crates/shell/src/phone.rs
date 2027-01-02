@@ -85,12 +85,12 @@ pub fn phone() -> Option<Phone> {
 
 /// The last action's status line, for a few seconds after it was set.
 pub fn note() -> Option<String> {
-    let now = glib::monotonic_time();
+    let now = App::now();
     STATE.with(|s| s.borrow().note.clone()).filter(|(_, at)| now - at < 6_000_000).map(|(n, _)| n)
 }
 
 fn set_note(app: &Weak<App>, text: &str) {
-    STATE.with(|s| s.borrow_mut().note = Some((text.to_string(), glib::monotonic_time())));
+    STATE.with(|s| s.borrow_mut().note = Some((text.to_string(), App::now())));
     if let Some(app) = app.upgrade() {
         app.redraw();
         // Clear it from the screen once it expires.
@@ -135,7 +135,7 @@ pub fn daemon() -> bool {
 }
 
 pub fn call() -> Option<String> {
-    let now = glib::monotonic_time();
+    let now = App::now();
     STATE.with(|s| s.borrow().call.as_ref().filter(|c| c.until.is_none_or(|until| now < until)).map(|c| c.label.clone()))
 }
 
@@ -334,7 +334,7 @@ fn watch(app: &Rc<App>) {
                         }
                     });
                 }
-                STATE.with(|s| s.borrow_mut().call = line.map(|(label, secs)| Call { label, until: secs.map(|s| glib::monotonic_time() + s * 1_000_000) }));
+                STATE.with(|s| s.borrow_mut().call = line.map(|(label, secs)| Call { label, until: secs.map(|s| App::now() + s * 1_000_000) }));
             }
             if pending.replace(true) {
                 return;

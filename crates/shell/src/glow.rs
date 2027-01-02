@@ -88,7 +88,7 @@ fn colors(app: &App, output: &str, tints: &[Rgb]) -> [Rgba; 4] {
     let of = |c: Rgb| Rgba::new(c.r as f32, c.g as f32, c.b as f32, 1.0);
     let luma = app.wallpapers.top_luma(output, 1.0).unwrap_or(0.0);
     let behind = of(Rgb::new(luma, luma, luma));
-    let theme = Theme::new(of(app.palette_at(glib::monotonic_time()).accent), None, behind, behind).with_tints(&tints.iter().map(|c| of(*c)).collect::<Vec<_>>(), behind);
+    let theme = Theme::new(of(app.palette_at(App::now()).accent), None, behind, behind).with_tints(&tints.iter().map(|c| of(*c)).collect::<Vec<_>>(), behind);
     theme.tints.map(|c| lit(c, theme.dark))
 }
 
@@ -101,7 +101,7 @@ fn build(app: &Rc<App>, output: String) -> Paint {
     let had = Cell::new(None::<([Rgba; 4], i64)>);
     paint.on_draw(move |s| {
         let (Some(p), Some(app)) = (weak.upgrade(), a.upgrade()) else { return };
-        let now = glib::monotonic_time();
+        let now = App::now();
         let to = if app.media.borrow().playing && !app.covered(&output) && !motion::reduced() && !kit::effects::reduced() { 1.0 } else { 0.0 };
         let mut v = view.get();
         if v.target() != to {

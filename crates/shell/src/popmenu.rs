@@ -357,7 +357,7 @@ impl Menu {
     /// Highlights the row `at`.
     fn aim(&mut self, at: Option<usize>) {
         self.hover = at;
-        self.feel.hover_row(at.map(|i| key_of(&self.rows, i)), glib::monotonic_time());
+        self.feel.hover_row(at.map(|i| key_of(&self.rows, i)), App::now());
     }
 
     fn row_at(&self, y: f64) -> Option<usize> {
@@ -752,7 +752,7 @@ fn raise(app: &Rc<App>, monitor: Option<gdk::Monitor>, depth: usize, from: (Key,
     window.set_anchor(Edge::Left, true);
     let paint = Paint::new(1, 1);
     let mut fade = Tween::still(0.0);
-    fade.go(1.0, glib::monotonic_time(), 140, motion::STANDARD);
+    fade.go(1.0, App::now(), 140, motion::STANDARD);
     let menu = Rc::new(RefCell::new(Menu {
         app: app.clone(), window: window.clone(), monitor, paint: paint.clone(), depth, from, title: title.to_string(), rows,
         hover: None, feel: Feel::default(), ticking: Rc::default(), place: Place::Beside { y: 0.0, left: false }, at: (0.0, 0.0), width: 0.0, fade, limit: f64::MAX, scroll: 0.0,
@@ -799,7 +799,7 @@ fn raise(app: &Rc<App>, monitor: Option<gdk::Monitor>, depth: usize, from: (Key,
             m.pressed = m.row_at(y).map(|i| key_of(&m.rows, i));
             m.moved_on = false;
             if let Some(key) = m.pressed {
-                m.feel.press(key, glib::monotonic_time());
+                m.feel.press(key, App::now());
             }
         }
         kick(&m);
@@ -807,7 +807,7 @@ fn raise(app: &Rc<App>, monitor: Option<gdk::Monitor>, depth: usize, from: (Key,
     let weak = Rc::downgrade(&menu);
     click.connect_end(move |_, _| {
         let Some(m) = weak.upgrade() else { return };
-        m.borrow().feel.release(glib::monotonic_time());
+        m.borrow().feel.release(App::now());
         kick(&m);
     });
     let weak = Rc::downgrade(&menu);

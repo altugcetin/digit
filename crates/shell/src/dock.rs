@@ -351,7 +351,7 @@ pub fn cover(output: &str, screen: (f64, f64)) -> [f64; 3] {
 pub fn seen(screen: (f64, f64)) -> Option<(&'static str, f64, Vec<(String, (f64, f64))>)> {
     let st = current()?;
     let s = st.try_borrow().ok()?;
-    let now = glib::monotonic_time();
+    let now = App::now();
     let c = LIFT + s.geo.body() / 2.0;
     let apps = s.items.iter().zip(s.layout(now)).filter(|(i, _)| i.kind == Kind::App).map(|(i, (a, size))| (i.key.clone(), to_screen(s.geo.side, (a + size / 2.0, c), screen))).collect();
     let side = match s.geo.side {
@@ -383,7 +383,7 @@ pub fn pin_at(id: &str, at: (f64, f64), screen: (f64, f64)) {
             return;
         }
         let a = from_screen(s.geo.side, at, screen).0;
-        let now = glib::monotonic_time();
+        let now = App::now();
         let before = s.items.iter().zip(s.layout(now)).filter(|(i, (x, size))| i.pinned && x + size / 2.0 < a).count();
         let k = before.min(s.pins.len());
         s.pins.insert(k, id.to_string());
@@ -436,7 +436,7 @@ pub fn incoming(app: Option<(&str, Point, Point)>) {
                     return;
                 }
                 let p = from_screen(s.geo.side, at, screen);
-                let now = glib::monotonic_time();
+                let now = App::now();
                 let before = s.items.iter().zip(s.layout(now)).filter(|(i, (x, size))| i.pinned && i.key != id && x + size / 2.0 < p.0).count();
                 let had = s.pins.iter().position(|k| k == id);
                 let kept = (s.pins.clone(), s.order.clone());
@@ -477,7 +477,7 @@ pub fn keep_incoming() -> bool {
             return false;
         }
         s.drag = None;
-        s.dragged = glib::monotonic_time();
+        s.dragged = App::now();
         save_pins(&s.app, &s.pins);
     }
     rebuild(&st);
@@ -671,7 +671,7 @@ fn trigger(app: &Rc<App>, monitor: &gdk::Monitor, side: Side) -> gtk::Window {
 fn trash_action(st: &Shared, x: f64, y: f64) -> gdk::DragAction {
     let s = st.borrow();
     let (a, _) = s.local(x, y);
-    let on = s.index_at(a, glib::monotonic_time()).and_then(|i| s.items.get(i)).is_some_and(|i| i.kind == Kind::Trash);
+    let on = s.index_at(a, App::now()).and_then(|i| s.items.get(i)).is_some_and(|i| i.kind == Kind::Trash);
     if on { gdk::DragAction::COPY } else { gdk::DragAction::empty() }
 }
 
@@ -1079,7 +1079,7 @@ fn wire(st: &Shared) {
         release(&st);
         let at = {
             let s = st.borrow();
-            let now = glib::monotonic_time();
+            let now = App::now();
             let p = s.local(x, y);
             // The release that ends a drag isn't a click, nor is one away from the dock (an app
             // let go over the app grid).
@@ -1164,7 +1164,7 @@ fn wire(st: &Shared) {
             if ok {
                 kit::trash::put(paths);
                 if let Some(st) = weak.upgrade() {
-                    st.borrow_mut().gulp = Some(glib::monotonic_time());
+                    st.borrow_mut().gulp = Some(App::now());
                     kick(&st);
                 }
             }
@@ -1192,7 +1192,7 @@ fn wire(st: &Shared) {
 
 fn rebuild(st: &Shared) {
     let s = st.borrow();
-    let now = glib::monotonic_time();
+    let now = App::now();
     let before = s.centers(now);
     let app = s.app.clone();
     let list = app.apps.list();
@@ -1368,7 +1368,7 @@ fn wants(s: &State) -> bool {
 fn settle(st: &Shared) {
     {
         let mut s = st.borrow_mut();
-        let now = glib::monotonic_time();
+        let now = App::now();
         if wants(&s) {
             s.shown.go(1.0, now, 360, motion::EMPHASIZED_DECEL);
         } else {
@@ -1434,7 +1434,7 @@ fn moved_to(st: &Shared, p: Point) {
     {
         let Ok(mut s) = st.try_borrow_mut() else { return };
         s.pointer = Some(p);
-        let now = glib::monotonic_time();
+        let now = App::now();
         let over = s.over_body(p, now) && s.geo.mag > 1.0;
         s.magnify.go(if over { 1.0 } else { 0.0 }, now, if over { 220 } else { 300 }, motion::STANDARD);
         let at = if s.over_body(p, now) && s.drag.as_ref().is_none_or(|d| !d.moving) { s.index_at(p.0, now) } else { None };
@@ -1461,7 +1461,7 @@ fn left(st: &Shared) {
         s.hover = None;
         // Keep the last pointer position: the magnification shrinks around it as `magnify` fades.
         s.leave += 1;
-        let now = glib::monotonic_time();
+        let now = App::now();
         // A drag's drop target covers the dock and tells it where the pointer is.
         if !s.drag.as_ref().is_some_and(|d| d.preview.is_some()) {
             s.magnify.go(0.0, now, 300, motion::STANDARD);
@@ -1484,7 +1484,7 @@ fn left(st: &Shared) {
 
 fn drag_from(s: &State, x: f64, y: f64) -> Option<Drag> {
     let p = s.local(x, y);
-    let now = glib::monotonic_time();
+    let now = App::now();
     let i = s.index_at(p.0, now)?;
     let item = s.items.get(i).filter(|it| it.kind == Kind::App)?;
     let (a, size) = *s.layout(now).get(i)?;
@@ -1500,7 +1500,7 @@ fn drag_to(st: &Shared, x: f64, y: f64) {
         if launch_drag::enabled(&s) {
             // If the native drag cannot start, its release still must not activate an app.
             if s.drag.as_ref().is_some_and(|d| (p.0 - d.origin.0).hypot(p.1 - d.origin.1) >= 8.0) {
-                s.dragged = glib::monotonic_time();
+                s.dragged = App::now();
             }
             return;
         }
@@ -1526,7 +1526,7 @@ fn drag_at(st: &Shared, p: Point) {
                 return;
             }
             d.moving = true;
-            s.lively.release(glib::monotonic_time());
+            s.lively.release(App::now());
             s.hover = None;
             s.tip.set(0.0);
         }
@@ -1535,7 +1535,7 @@ fn drag_at(st: &Shared, p: Point) {
             return;
         }
         let key = s.drag.as_ref().map(|d| d.key.clone()).unwrap_or_default();
-        let now = glib::monotonic_time();
+        let now = App::now();
         let target = s.index_at(p.0, now).or_else(|| {
             // Beside the dock or on a separator: the nearest one.
             let away = |(a, size): (f64, f64)| (a + size / 2.0 - p.0).abs();
@@ -1601,7 +1601,7 @@ fn aimed_at_dock(s: &State, drag: &Drag) -> bool {
     let (a, c) = drag.at;
     // At least the resting dock, and as much more as its magnified icons take.
     let (start, width) = drag.dock_span;
-    let now = glib::monotonic_time();
+    let now = App::now();
     let grown = s.magnify.target() > 0.5 && c >= 0.0 && s.over_body(drag.at, now);
     grown || (0.0..=s.geo.reserve()).contains(&c) && (start..=start + width).contains(&a)
 }
@@ -1686,7 +1686,7 @@ fn open_in(st: &Shared, key: String, zone: kit::wm::Zone) {
         app.running.borrow().iter().filter(|r| app.apps.find(&r.app_id).and_then(|i| list.get(i)).is_some_and(|e| e.id == key)).map(|r| r.id).collect()
     };
     launch_key(st, key.clone());
-    let started = glib::monotonic_time();
+    let started = App::now();
     glib::timeout_add_local(Duration::from_millis(150), move || {
         // Two drops of one app each take a window of their own.
         let new = windows(&key).into_iter().find(|id| PLACED.with(|p| p.borrow_mut().insert(*id)));
@@ -1695,7 +1695,7 @@ fn open_in(st: &Shared, key: String, zone: kit::wm::Zone) {
             gio::spawn_blocking(move || kit::wm::place(id, zone, &output));
             return glib::ControlFlow::Break;
         }
-        if glib::monotonic_time() - started > 15_000_000 { glib::ControlFlow::Break } else { glib::ControlFlow::Continue }
+        if App::now() - started > 15_000_000 { glib::ControlFlow::Break } else { glib::ControlFlow::Continue }
     });
 }
 
@@ -1706,7 +1706,7 @@ fn land(st: &Shared, key: &str, at: Point, grab: Point) {
     }
     {
         let mut s = st.borrow_mut();
-        let now = glib::monotonic_time();
+        let now = App::now();
         let Some(i) = s.items.iter().position(|it| it.key == key) else { return };
         let Some(&(a, size)) = s.layout(now).get(i) else { return };
         let glide = |from: f64| {
@@ -1728,7 +1728,7 @@ fn drop_drag(st: &Shared, released: bool) {
         if !d.moving {
             return;
         }
-        s.dragged = glib::monotonic_time();
+        s.dragged = App::now();
         if d.out {
             crate::snapzone::hide();
         }
@@ -1836,14 +1836,14 @@ fn answer(st: &Shared, part: Part, start: impl FnOnce(&mut lively::Lively, i64))
     if !motion::on(part) {
         return;
     }
-    start(&mut st.borrow_mut().lively, glib::monotonic_time());
+    start(&mut st.borrow_mut().lively, App::now());
     kick(st);
 }
 
 fn press(st: &Shared, x: f64, y: f64) {
     let key = {
         let s = st.borrow();
-        let (p, now) = (s.local(x, y), glib::monotonic_time());
+        let (p, now) = (s.local(x, y), App::now());
         s.index_at(p.0, now).filter(|_| s.over_body(p, now)).map(|i| s.items[i].key.clone())
     };
     if let Some(key) = key {
@@ -1852,7 +1852,7 @@ fn press(st: &Shared, x: f64, y: f64) {
 }
 
 fn release(st: &Shared) {
-    let held = st.try_borrow_mut().is_ok_and(|mut s| s.lively.release(glib::monotonic_time()));
+    let held = st.try_borrow_mut().is_ok_and(|mut s| s.lively.release(App::now()));
     if held {
         kick(st);
     }
@@ -1919,10 +1919,10 @@ fn kick(st: &Shared) {
         s.paint.clone()
     };
     let weak = Rc::downgrade(st);
-    paint.add_tick_callback(move |w, clock| {
+    paint.add_tick_callback(move |w, _| {
         let Some(st) = weak.upgrade() else { return glib::ControlFlow::Break };
         let Ok(mut s) = st.try_borrow_mut() else { return glib::ControlFlow::Continue };
-        let now = glib::monotonic_time().max(clock.frame_time());
+        let now = App::now();
         w.queue_draw();
         if motion::reduced() {
             s.lively.still();
@@ -2070,7 +2070,7 @@ impl State {
     }
 
     fn draw(&self, s: &gtk::Snapshot) {
-        let now = glib::monotonic_time();
+        let now = App::now();
         if self.items.is_empty() {
             return;
         }
@@ -2143,7 +2143,7 @@ impl State {
 
     /// The icon of the dragged app as the dock draws it now, and where on it the pointer is.
     fn drag_icon(&self, drag: &Drag) -> Option<(gdk::Paintable, (i32, i32))> {
-        let now = glib::monotonic_time();
+        let now = App::now();
         let i = self.items.iter().position(|i| i.key == drag.key)?;
         let size = self.layout(now).get(i)?.1.round();
         let icon = self.icon_of(&self.items[i], size, &self.app.palette_at(now))?;
@@ -2288,7 +2288,7 @@ fn open_menu(st: &Shared, i: usize) {
             rows.push(("Quit".into(), Act::Quit(Vec::new()), true));
         }
         let h = 18.0 + 30.0 + rows.len() as f64 * ROW;
-        let now = glib::monotonic_time();
+        let now = App::now();
         let layout = s.layout(now);
         let center = layout.get(i).map_or(s.along_len() / 2.0, |(a, size)| a + size / 2.0);
         let g = s.geo;
@@ -2317,7 +2317,7 @@ fn open_menu(st: &Shared, i: usize) {
     let paint = Paint::new(MENU_W as i32, h as i32);
     window.set_child(Some(&paint));
     let mut fade = Tween::still(0.0);
-    fade.go(1.0, glib::monotonic_time(), 160, motion::STANDARD);
+    fade.go(1.0, App::now(), 160, motion::STANDARD);
     let scrim = crate::paint::scrim(monitor.as_ref(), close_menu);
     let menu = Rc::new(RefCell::new(Menu { dock: Rc::downgrade(st), window: window.clone(), scrim, paint: paint.clone(), title, key, rows, hover: None, feel: Feel::default(), ticking: Rc::default(), fade }));
     let weak = Rc::downgrade(&menu);
@@ -2351,7 +2351,7 @@ fn open_menu(st: &Shared, i: usize) {
     click.connect_pressed(move |_, _, _, y| {
         if let Some(m) = weak.upgrade() {
             if let Some(i) = m.borrow().row_at(y) {
-                m.borrow().feel.press(i, glib::monotonic_time());
+                m.borrow().feel.press(i, App::now());
             }
             kick_menu(&m);
         }
@@ -2359,7 +2359,7 @@ fn open_menu(st: &Shared, i: usize) {
     let weak = Rc::downgrade(&menu);
     click.connect_end(move |_, _| {
         if let Some(m) = weak.upgrade() {
-            m.borrow().feel.release(glib::monotonic_time());
+            m.borrow().feel.release(App::now());
             kick_menu(&m);
         }
     });
@@ -2417,7 +2417,7 @@ fn aim_menu(m: &Rc<RefCell<Menu>>, at: Option<usize>) {
     {
         let mut m = m.borrow_mut();
         m.hover = at;
-        m.feel.hover_row(at, glib::monotonic_time());
+        m.feel.hover_row(at, App::now());
     }
     kick_menu(m);
 }

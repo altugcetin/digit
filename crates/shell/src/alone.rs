@@ -104,7 +104,7 @@ pub fn keep(kept: &[String], on: bool) {
 }
 
 fn turn(output: &str, away: bool, on: bool) {
-    let now = glib::monotonic_time();
+    let now = crate::app::App::now();
     let turned = SCREENS.with_borrow_mut(|list| {
         if !list.iter().any(|s| s.output == output) {
             if !away {
@@ -141,14 +141,14 @@ fn turn(output: &str, away: bool, on: bool) {
 
 /// Shows `paint` as much as the others on the screen `output` are seen, all the way there.
 fn ease(paint: &Paint, output: &str) {
-    let (now, settled) = seen(output, glib::monotonic_time());
+    let (now, settled) = seen(output, crate::app::App::now());
     paint.set_opacity(now);
     if settled {
         return;
     }
     let output = output.to_string();
     paint.add_tick_callback(move |p, _| {
-        let (seen, settled) = seen(&output, glib::monotonic_time());
+        let (seen, settled) = seen(&output, crate::app::App::now());
         p.set_opacity(seen);
         if settled { glib::ControlFlow::Break } else { glib::ControlFlow::Continue }
     });

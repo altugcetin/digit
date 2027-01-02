@@ -349,7 +349,7 @@ fn watch(st: &Shared) {
 fn reopen(st: &Shared) {
     {
         let mut s = st.borrow_mut();
-        let now = glib::monotonic_time();
+        let now = App::now();
         s.open = true;
         s.turn += 1;
         s.lively = false;
@@ -415,7 +415,7 @@ fn load(st: &Shared, mut windows: Vec<kit::wm::Win>, keep: bool) {
     let mut s = st.borrow_mut();
     let s = &mut *s;
     let app = s.app.clone();
-    let now = glib::monotonic_time();
+    let now = App::now();
     let scale = s.window.scale_factor().max(1);
     let niri = compositor::niri_running();
     let mut plans = spaces::card_list(&app.spaces.borrow(), &s.output, niri, app.prefs.borrow().spaces_always, MOST);
@@ -600,7 +600,7 @@ fn wire(st: &Shared) {
         {
             let Ok(mut s) = st.try_borrow_mut() else { return };
             // It moves under a still pointer while it opens.
-            if s.drag.is_some() || !s.open || !s.opening.within(glib::monotonic_time(), 0.02) {
+            if s.drag.is_some() || !s.open || !s.opening.within(App::now(), 0.02) {
                 return;
             }
             let at = s.spot(x, y);
@@ -620,7 +620,7 @@ fn wire(st: &Shared) {
         let mut s = st.borrow_mut();
         s.press = s.spot(x, y);
         if let Some(p) = s.press {
-            s.feel.press(p, glib::monotonic_time());
+            s.feel.press(p, App::now());
         }
         drop(s);
         kick(&st);
@@ -631,7 +631,7 @@ fn wire(st: &Shared) {
         {
             let mut s = st.borrow_mut();
             let at = (x + dx, y + dy);
-            let now = glib::monotonic_time();
+            let now = App::now();
             if let Some(d) = s.drag.as_mut() {
                 d.hand.moved((at.0 - d.at.0, at.1 - d.at.1), now);
                 d.at = at;
@@ -652,7 +652,7 @@ fn wire(st: &Shared) {
         let (Some(st), Some((x, y))) = (weak.upgrade(), g.start_point()) else { return };
         let (press, dragged, open) = {
             let mut s = st.borrow_mut();
-            s.feel.release(glib::monotonic_time());
+            s.feel.release(App::now());
             (s.press.take(), s.drag.is_some(), s.open)
         };
         if open {
@@ -691,7 +691,7 @@ fn panned(st: &Shared, by: f64, fingers: bool) {
         if !s.open {
             return;
         }
-        let (i, now) = (s.middle(), glib::monotonic_time());
+        let (i, now) = (s.middle(), App::now());
         let by = if fingers { by * s.screen.w / s.frame.card.w } else { by * s.screen.w * 0.4 };
         s.pan(i, -by, None);
         s.arrange(i, now, |_| fingers);
@@ -702,7 +702,7 @@ fn panned(st: &Shared, by: f64, fingers: bool) {
 
 /// A wheel turns one card at a time; two fingers move them along.
 fn scrolled(st: &Shared, by: f64, fingers: bool) {
-    let now = glib::monotonic_time();
+    let now = App::now();
     let mut s = st.borrow_mut();
     if !s.open || s.cards.is_empty() {
         return;
@@ -746,7 +746,7 @@ fn rest(st: &Shared) {
         if !std::mem::take(&mut s.held) {
             return;
         }
-        let now = glib::monotonic_time();
+        let now = App::now();
         let (speed, last) = (s.hand.let_go(now).0, s.cards.len().saturating_sub(1) as f64);
         let to = (s.at.target() + speed * CARRY).round().clamp(0.0, last);
         s.aim(to, now, Some(speed));
@@ -759,7 +759,7 @@ fn rest(st: &Shared) {
 fn slide(st: &Shared, to: usize) {
     {
         let mut s = st.borrow_mut();
-        s.aim(to as f64, glib::monotonic_time(), None);
+        s.aim(to as f64, App::now(), None);
         s.point(None);
     }
     kick(st);
@@ -777,7 +777,7 @@ fn follow(st: &Shared) {
         let Some(st) = weak.upgrade().filter(|st| st.try_borrow().is_ok_and(|s| s.open && !s.held && s.moves == moves)) else { return glib::ControlFlow::Break };
         // Not under moving cards: going there is a lot at once for the compositor and the rest of
         // the shell.
-        if !st.borrow().at.within(glib::monotonic_time(), 0.01) {
+        if !st.borrow().at.within(App::now(), 0.01) {
             return glib::ControlFlow::Continue;
         }
         let at = st.borrow().middle();
@@ -791,7 +791,7 @@ fn follow(st: &Shared) {
 fn send_to(st: &Shared, i: usize) -> bool {
     let (target, output) = {
         let mut s = st.borrow_mut();
-        let now = glib::monotonic_time();
+        let now = App::now();
         let Some(c) = s.cards.get(i) else { return false };
         let (target, key) = (c.target, key(c));
         if s.sent(now).or_else(|| s.cards.iter().find(|c| c.active).map(self::key)) == Some(key) {
@@ -860,7 +860,7 @@ fn press_key(st: &Shared, key: gdk::Key, mods: gdk::ModifierType) -> glib::Propa
                         s.point(Some(Spot::Window(id)));
                         if s.style == Style::Column {
                             s.pan(middle, 0.0, Some(id));
-                            s.arrange(middle, glib::monotonic_time(), |_| false);
+                            s.arrange(middle, App::now(), |_| false);
                         }
                     }
                     kick(st);
@@ -939,7 +939,7 @@ fn let_go(st: &Shared, at: (f64, f64)) {
         let mut s = st.borrow_mut();
         let s = &mut *s;
         s.paint.set_cursor_from_name(None);
-        let now = glib::monotonic_time();
+        let now = App::now();
         let to = s.drop_at(at);
         let lifted = s.lifted_rect(now);
         let (Some(d), Some(r)) = (s.drag.take(), lifted) else { return };
@@ -1090,7 +1090,7 @@ fn close(st: &Shared, onto: usize, late: bool) {
         if !s.open {
             return;
         }
-        let now = glib::monotonic_time();
+        let now = App::now();
         s.open = false;
         s.drag = None;
         s.live = None;
@@ -1349,7 +1349,7 @@ impl State {
         if shot.floating || self.fills(shot) || self.frame.mini(to, self.cards.len()).is_some_and(|m| m.contains(d.at.0, d.at.1)) {
             return None;
         }
-        let on = self.frame.card(to, self.look(glib::monotonic_time(), true));
+        let on = self.frame.card(to, self.look(App::now(), true));
         let k = on.w / self.screen.w;
         let (x, y) = ((d.at.0 - on.x) / k, (d.at.1 - on.y) / k);
         let windows = &self.cards[to].windows;
@@ -1436,7 +1436,7 @@ impl State {
             Some(Spot::Close(id)) => vec![Spot::Close(id), Spot::Window(id)],
             at => at.into_iter().collect(),
         };
-        self.feel.hover(&keys, glib::monotonic_time());
+        self.feel.hover(&keys, App::now());
     }
 
     fn take(&mut self, p: Picture) {
@@ -1506,7 +1506,7 @@ impl State {
     }
 
     fn spot(&self, x: f64, y: f64) -> Option<Spot> {
-        let now = glib::monotonic_time();
+        let now = App::now();
         let look = self.look(now, true);
         let n = self.cards.len();
         if let Some(i) = (0..n).find(|&i| self.frame.mini(i, n).is_some_and(|r| r.contains(x, y))) {

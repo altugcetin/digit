@@ -101,7 +101,7 @@ pub(super) fn rename(d: &Rc<RefCell<Desktop>>) {
                             item.data.path.clone(),
                             item.data.name.clone(),
                             item.data.directory,
-                            item.rect(glib::monotonic_time()),
+                            item.rect(App::now()),
                             state.monitor.clone(),
                             state.positions.get(&item.data.name).copied(),
                         )

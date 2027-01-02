@@ -243,7 +243,7 @@ fn show(st: &Shared, by: i32, same: bool) {
         s.pick.set(selected as f64);
         s.shift.set(first);
         s.open = true;
-        s.fade.go(1.0, glib::monotonic_time(), 160, motion::STANDARD);
+        s.fade.go(1.0, App::now(), 160, motion::STANDARD);
         if !s.window.is_visible() {
             s.window.set_monitor(monitor.as_ref());
         }
@@ -325,7 +325,7 @@ fn select(st: &Shared, i: usize) {
             return;
         }
         s.selected = i;
-        let now = glib::monotonic_time();
+        let now = App::now();
         let first = first_for(i, s.items.len(), s.look.max);
         s.pick.go(i as f64, now, 260, motion::EMPHASIZED_DECEL);
         s.shift.go(first, now, 260, motion::EMPHASIZED_DECEL);
@@ -372,7 +372,7 @@ fn close(st: &Shared) {
         }
         s.open = false;
         s.live = None;
-        s.fade.go(0.0, glib::monotonic_time(), 130, motion::FAST_EFFECTS);
+        s.fade.go(0.0, App::now(), 130, motion::FAST_EFFECTS);
         s.window.set_keyboard_mode(KeyboardMode::None);
     }
     region(st);

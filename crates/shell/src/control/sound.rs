@@ -69,7 +69,7 @@ impl State {
     pub(super) fn warm_sound(&mut self) {
         let snap = gtk::Snapshot::new();
         let mut hits = Vec::new();
-        self.draw_card(&snap, glib::monotonic_time(), 0.0, 0.0, super::W - 2.0 * super::PAD, 0.0, 1.0, &mut hits);
+        self.draw_card(&snap, crate::app::App::now(), 0.0, 0.0, super::W - 2.0 * super::PAD, 0.0, 1.0, &mut hits);
         let _ = snap.to_node();
     }
 
@@ -168,7 +168,7 @@ impl State {
 impl Control {
     /// Shows or hides the sound details, reading the devices and apps as it opens.
     pub(super) fn toggle_sound(&self) {
-        let now = glib::monotonic_time();
+        let now = crate::app::App::now();
         let opening = {
             let mut s = self.0.borrow_mut();
             let opening = !s.sound.open;

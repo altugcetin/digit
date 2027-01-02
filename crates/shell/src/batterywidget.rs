@@ -275,14 +275,14 @@ fn draw(s: &gtk::Snapshot, p: &Paint, app: &App, output: &str, left: bool, top: 
     list.sort_by_key(|g| !g.own);
     list.truncate(SHOWN);
     open.ids = list.iter().map(|g| g.id.clone()).collect();
-    let now = glib::monotonic_time();
+    let now = App::now();
     let (with_card, levels) = {
         let prefs = app.prefs.borrow();
         (prefs.desktop_battery_bg, prefs.desktop_battery_levels)
     };
     // Like the desktop clock, the ink follows the wallpaper behind it, or sits on a card.
     let look = crate::deskcards::look(app, output, top, with_card, "battery");
-    let mut pal = app.palette_at(glib::monotonic_time());
+    let mut pal = app.palette_at(App::now());
     pal.ink_main = look.ink;
     pal.ink_meta = look.ink;
     let w = card_width(list.len());
@@ -340,7 +340,7 @@ fn draw(s: &gtk::Snapshot, p: &Paint, app: &App, output: &str, left: bool, top: 
 fn keep_going(paint: &Paint, open: &Rc<RefCell<Open>>) {
     let start = {
         let Ok(mut o) = open.try_borrow_mut() else { return };
-        o.moving(glib::monotonic_time()) && !std::mem::replace(&mut o.ticking, true)
+        o.moving(App::now()) && !std::mem::replace(&mut o.ticking, true)
     };
     if !start {
         return;
@@ -398,7 +398,7 @@ fn input(app: &Rc<App>, paint: &Paint, open: &Rc<RefCell<Open>>, output: &str, k
     click.connect_pressed(move |_, _, x, y| {
         let Some(p) = weak.upgrade() else { return };
         if let Some(s) = spot(&o.borrow(), at(x, y)) {
-            o.borrow().spots.press(s, glib::monotonic_time());
+            o.borrow().spots.press(s, App::now());
             keep_going(&p, &o);
         }
     });
@@ -406,7 +406,7 @@ fn input(app: &Rc<App>, paint: &Paint, open: &Rc<RefCell<Open>>, output: &str, k
     click.connect_released(move |_, _, x, y| {
         let (Some(p), Some(app)) = (weak.upgrade(), a.upgrade()) else { return };
         let Some(s) = spot(&o.borrow(), at(x, y)) else { return };
-        let now = glib::monotonic_time();
+        let now = App::now();
         let opened = {
             let mut open = o.borrow_mut();
             let shown = open.reveal.target() > 0.0;
@@ -451,7 +451,7 @@ fn input(app: &Rc<App>, paint: &Paint, open: &Rc<RefCell<Open>>, output: &str, k
     let (weak, o) = (paint.downgrade(), open.clone());
     click.connect_end(move |_, _| {
         let Some(p) = weak.upgrade() else { return };
-        o.borrow().spots.release(glib::monotonic_time());
+        o.borrow().spots.release(App::now());
         keep_going(&p, &o);
     });
     paint.add_controller(click);
@@ -461,13 +461,13 @@ fn input(app: &Rc<App>, paint: &Paint, open: &Rc<RefCell<Open>>, output: &str, k
         let Some(p) = weak.upgrade() else { return };
         let hit = spot(&o.borrow(), at(x, y));
         p.set_cursor_from_name(hit.map(|_| "pointer"));
-        o.borrow().spots.hover(&hit.into_iter().collect::<Vec<_>>(), glib::monotonic_time());
+        o.borrow().spots.hover(&hit.into_iter().collect::<Vec<_>>(), App::now());
         keep_going(&p, &o);
     });
     let (weak, o) = (paint.downgrade(), open.clone());
     motion.connect_leave(move |_| {
         let Some(p) = weak.upgrade() else { return };
-        o.borrow().spots.hover(&[], glib::monotonic_time());
+        o.borrow().spots.hover(&[], App::now());
         keep_going(&p, &o);
     });
     paint.add_controller(motion);

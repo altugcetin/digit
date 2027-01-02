@@ -133,7 +133,7 @@ pub fn paced_us(us: i64) -> i64 {
 /// How far motion that usually takes `span` µs and began at `start` is by `now`, in its usual
 /// time.
 pub fn since(start: i64, now: i64, span: i64) -> i64 {
-    ((now - start) as f64 * span as f64 / paced_us(span) as f64).round() as i64
+    ((now - start).max(0) as f64 * span as f64 / paced_us(span) as f64).round() as i64
 }
 
 /// A style sheet with its transitions at the chosen speed.

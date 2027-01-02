@@ -4,7 +4,7 @@
 
 use super::{Control, Hit, State};
 use crate::chart::{self, Colors, Look};
-use gtk::{glib, prelude::*};
+use gtk::prelude::*;
 use kit::motion::{self, Tween};
 
 pub(super) struct Charge {
@@ -45,7 +45,7 @@ impl Control {
     /// Opens the history of the device behind ring `i`, closes it when it shows already, or
     /// shows the last day or week.
     pub(super) fn charge_act(&self, hit: Hit) {
-        let now = glib::monotonic_time();
+        let now = crate::app::App::now();
         let resize = match hit {
             Hit::Battery(i) => {
                 let app = self.0.borrow().app.clone();

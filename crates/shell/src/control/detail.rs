@@ -463,7 +463,7 @@ impl State {
 
 impl Control {
     pub(super) fn expand(&self, t: Tile) {
-        let now = glib::monotonic_time();
+        let now = crate::app::App::now();
         let opening = {
             let mut s = self.0.borrow_mut();
             let opening = !(s.expand == Some(t) && s.reveal.target() > 0.5);

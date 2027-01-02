@@ -303,7 +303,7 @@ fn show(app: &Rc<App>) {
         state.art.retain(|id, _| state.names.contains_key(id));
         s.art_key = key;
         s.search.set_text("");
-        let now = glib::monotonic_time();
+        let now = App::now();
         s.fade.go(1.0, now, if motion::reduced() { 160 } else { 420 }, motion::EMPHASIZED_DECEL);
         s.window.set_keyboard_mode(KeyboardMode::Exclusive);
         s.window.set_visible(true);
@@ -334,7 +334,7 @@ fn close(st: &Shared) {
     s.folder = None;
     let dragged = s.drag.take().is_some();
     s.press = None;
-    let now = glib::monotonic_time();
+    let now = App::now();
     s.fade.go(0.0, now, if motion::reduced() { 140 } else { 300 }, motion::STANDARD);
     s.window.set_keyboard_mode(KeyboardMode::None);
     // It covers the whole screen: from here on clicks are for what's under it.
@@ -351,7 +351,7 @@ fn close(st: &Shared) {
     let weak = Rc::downgrade(st);
     glib::timeout_add_local_once(std::time::Duration::from_millis(motion::paced(600) as u64), move || {
         if let Some(st) = weak.upgrade() {
-            finish(&st, glib::monotonic_time());
+            finish(&st, App::now());
         }
     });
 }
@@ -488,7 +488,7 @@ fn build(app: &Rc<App>) -> Shared {
             let hit = st.borrow().hit(x, y);
             st.borrow_mut().press = Some((x, y, hit));
             if matches!(hit, Hit::Item(_) | Hit::Dot(_)) {
-                st.borrow().feel.press(hit, glib::monotonic_time());
+                st.borrow().feel.press(hit, App::now());
                 kick(&st);
             }
         }
@@ -502,7 +502,7 @@ fn build(app: &Rc<App>) -> Shared {
     let weak = Rc::downgrade(&st);
     drag.connect_drag_end(move |g, dx, dy| {
         let Some(st) = weak.upgrade() else { return };
-        st.borrow().feel.release(glib::monotonic_time());
+        st.borrow().feel.release(App::now());
         kick(&st);
         let Some((x, y)) = g.start_point() else { return };
         released(&st, x + dx, y + dy, dx.hypot(dy) < 8.0);
@@ -540,7 +540,7 @@ fn build(app: &Rc<App>) -> Shared {
         let smooth = c.unit() == gdk::ScrollUnit::Surface;
         let step = if dx.abs() > dy.abs() { dx } else { dy };
         let mut s = st.borrow_mut();
-        let now = glib::monotonic_time();
+        let now = App::now();
         if s.folder.is_some() || now - s.turned < 320_000 {
             return glib::Propagation::Stop;
         }
@@ -613,7 +613,7 @@ impl State {
         // Preserve positions for apps that stay, and grow new matches in.
         let keep: std::collections::HashSet<_> = self.results.as_deref().unwrap_or(&self.slots).iter().map(Slot::key_ref).collect();
         self.shown.retain(|k, _| keep.contains(k.as_str()));
-        self.searched = glib::monotonic_time();
+        self.searched = App::now();
         self.moving = true;
         self.page.set(0.0);
     }
@@ -1109,7 +1109,7 @@ fn point(st: &Shared, hit: Option<Hit>) {
         if changed {
             s.hover = hit;
             let keys: Vec<Hit> = hit.into_iter().collect();
-            s.feel.hover(&keys, glib::monotonic_time());
+            s.feel.hover(&keys, App::now());
         }
         changed
     };
@@ -1122,7 +1122,7 @@ fn turn(st: &Shared, by: i32) {
     let mut s = st.borrow_mut();
     let pages = s.pages() as i32;
     let to = (s.current_page() as i32 + by).clamp(0, pages - 1);
-    let now = glib::monotonic_time();
+    let now = App::now();
     turn_to(&mut s.page, to as usize, now);
     // Other items are under the pointer now; they start as they are.
     s.feel.retain(|h| !matches!(h, Hit::Item(_)));
@@ -1142,7 +1142,7 @@ fn launch(st: &Shared, id: &str) {
 fn open_folder(st: &Shared, index: usize) {
     let mut s = st.borrow_mut();
     let mut open = Tween::still(0.0);
-    open.go(1.0, glib::monotonic_time(), if motion::reduced() { 1 } else { 260 }, motion::EMPHASIZED_DECEL);
+    open.go(1.0, App::now(), if motion::reduced() { 1 } else { 260 }, motion::EMPHASIZED_DECEL);
     s.folder = Some(Folder { index, open, renaming: false });
     drop(s);
     kick(st);
@@ -1161,7 +1161,7 @@ fn moved(st: &Shared, x: f64, y: f64) {
     if !s.open {
         return;
     }
-    let now = glib::monotonic_time();
+    let now = App::now();
     if s.drag.is_none() {
         let Some((px, py, Hit::Item(i))) = s.press else { return };
         if (x - px).hypot(y - py) < 8.0 || !s.query.trim().is_empty() {
@@ -1244,7 +1244,7 @@ fn released(st: &Shared, x: f64, y: f64, click: bool) {
     if dragging {
         let mut s = st.borrow_mut();
         let d = s.drag.take();
-        let now = glib::monotonic_time();
+        let now = App::now();
         // Let go over the dock: it's kept there, and leaves the grid.
         if let Some(Drag { slot: Slot::App(id), from_folder, at, .. }) = d.as_ref().filter(|d| crate::dock::over(d.at, s.size)) {
             let (id, at, size) = (id.clone(), *at, s.size);
@@ -1434,7 +1434,7 @@ fn press_key(st: &Shared, key: gdk::Key) -> bool {
             let next = if s.selected.is_none() { at } else { (at + step).clamp(0, len as i64 - 1) } as usize;
             s.selected = Some(next);
             let page = next / g.per_page();
-            let now = glib::monotonic_time();
+            let now = App::now();
             if page != s.current_page() {
                 turn_to(&mut s.page, page, now);
             }
@@ -1620,7 +1620,7 @@ pub fn take_from_dock(id: &str, at: impl Fn((f64, f64)) -> (f64, f64)) -> bool {
     let index = index.min(s.slots.len());
     s.slots.insert(index, Slot::App(id.to_string()));
     // It settles into its place from where it was let go.
-    let offset = s.page.value(glib::monotonic_time()) * s.size.0;
+    let offset = s.page.value(App::now()) * s.size.0;
     s.shown.insert(id.to_string(), (x - g.icon / 2.0 + offset, y - g.icon / 2.0));
     s.moving = true;
     let slots = s.slots.clone();

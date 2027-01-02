@@ -171,7 +171,7 @@ impl Card {
         if let Some(timer) = self.timer.take() {
             timer.remove();
             let mut fade = self.fade.get();
-            fade.go(1.0, glib::monotonic_time(), motion::DIALOG_OPEN_MS, motion::SETTLE);
+            fade.go(1.0, App::now(), motion::DIALOG_OPEN_MS, motion::SETTLE);
             self.fade.set(fade);
             self.tick();
         }
@@ -182,7 +182,7 @@ impl Card {
         if self.timer.borrow().is_some() { return; }
         if !motion::reduced() && !kit::effects::reduced() {
             let mut fade = self.fade.get();
-            fade.after(0.0, glib::monotonic_time(), 150, motion::DIALOG_CLOSE_MS, motion::LEAVE);
+            fade.after(0.0, App::now(), 150, motion::DIALOG_CLOSE_MS, motion::LEAVE);
             self.fade.set(fade);
             self.tick();
         }
@@ -214,7 +214,7 @@ impl Card {
     }
 
     fn light(self: &Rc<Self>, at: Option<usize>) {
-        self.feel.hover(at.as_slice(), glib::monotonic_time());
+        self.feel.hover(at.as_slice(), App::now());
         self.tick();
     }
 
@@ -225,7 +225,7 @@ impl Card {
 
     fn draw(&self, s: &gtk::Snapshot) {
         let Some(app) = self.desktop.upgrade().and_then(|d| d.try_borrow().ok()?.app.upgrade()) else { return };
-        let now = glib::monotonic_time();
+        let now = App::now();
         let pal = app.palette_at(now);
         let (w, h) = self.size;
         let radius = 20.0 * app.round();
@@ -262,7 +262,7 @@ fn show(d: &Rc<RefCell<Desktop>>, files: Vec<FileData>, more: usize) {
     let (monitor, screen, icon, path, id, scale) = {
         let state = d.borrow();
         let Some(item) = hovered(&state) else { return };
-        (state.monitor.clone(), (state.geometry.0, state.geometry.1), item.rect(glib::monotonic_time()),
+        (state.monitor.clone(), (state.geometry.0, state.geometry.1), item.rect(App::now()),
             item.data.path.clone(), item.data.id, state.paint.scale_factor().max(1))
     };
     let w = files.len().clamp(2, COLS) as f64 * WIDTH + INSET * 2.0;
@@ -294,7 +294,7 @@ fn show(d: &Rc<RefCell<Desktop>>, files: Vec<FileData>, more: usize) {
     if kit::effects::reduced() {
         fade.set(1.0);
     } else {
-        fade.go(1.0, glib::monotonic_time(), motion::DIALOG_OPEN_MS, motion::SETTLE);
+        fade.go(1.0, App::now(), motion::DIALOG_OPEN_MS, motion::SETTLE);
     }
     let card = Rc::new(Card {
         desktop: Rc::downgrade(d), path, id, window, paint, tiles, size: (w, h),

@@ -2,6 +2,7 @@
 //! into the Trash icon. Both draw in their own overlay on the dock's monitor.
 
 use super::{Kind, LIFT, Shared, Side, State, kick};
+use crate::app::App;
 use crate::draw::{self, Face};
 use crate::feel::{self, Feel};
 use crate::paint::Paint;
@@ -273,7 +274,7 @@ impl Stack {
     fn draw(&self, s: &gtk::Snapshot) {
         let Some(st) = self.dock.upgrade() else { return };
         let Ok(dock) = st.try_borrow() else { return };
-        let now = glib::monotonic_time();
+        let now = App::now();
         let pal = dock.app.palette_at(now);
         let cfg = &dock.app.cfg;
         s.save();
@@ -332,7 +333,7 @@ pub fn open(st: &Shared, i: usize) {
         return;
     }
     super::close_menu();
-    let now = glib::monotonic_time();
+    let now = App::now();
     let (monitor, from, side) = {
         let s = st.borrow();
         let Some((from, size)) = point(&s, i, now) else { return };
@@ -429,7 +430,7 @@ fn show(st: &Shared, monitor: Option<gdk::Monitor>, from: ((f64, f64), f64), sid
         hover: None,
         feel: Feel::default(),
         ticking: Rc::default(),
-        opened: glib::monotonic_time(),
+        opened: App::now(),
         closing: None,
     }));
     let weak = Rc::downgrade(&stack);
@@ -451,7 +452,7 @@ fn show(st: &Shared, monitor: Option<gdk::Monitor>, from: ((f64, f64), f64), sid
             if changed {
                 m.hover = at;
                 let keys: Vec<usize> = at.into_iter().collect();
-                m.feel.hover(&keys, glib::monotonic_time());
+                m.feel.hover(&keys, App::now());
                 m.paint.set_cursor_from_name(at.map(|_| "pointer"));
             }
             changed
@@ -467,7 +468,7 @@ fn show(st: &Shared, monitor: Option<gdk::Monitor>, from: ((f64, f64), f64), sid
     click.connect_pressed(move |_, _, x, y| {
         let Some(m) = weak.upgrade() else { return };
         if let Some(i) = m.borrow().at(x, y) {
-            m.borrow().feel.press(i, glib::monotonic_time());
+            m.borrow().feel.press(i, App::now());
         }
         light(&m);
     });
@@ -536,7 +537,7 @@ fn show(st: &Shared, monitor: Option<gdk::Monitor>, from: ((f64, f64), f64), sid
     paint.add_tick_callback(move |w, _| {
         let Some(m) = weak.upgrade() else { return glib::ControlFlow::Break };
         w.queue_draw();
-        let now = glib::monotonic_time();
+        let now = App::now();
         let m = m.borrow();
         let last = m.count().saturating_sub(1);
         let settling = match m.closing {
@@ -558,7 +559,7 @@ pub fn close_stack() {
 fn fold(m: Rc<RefCell<Stack>>, destroy: bool) {
     let (window, scrim, paint, dock) = {
         let mut mm = m.borrow_mut();
-        mm.closing = Some(glib::monotonic_time());
+        mm.closing = Some(App::now());
         mm.hover = None;
         (mm.window.clone(), mm.scrim.clone(), mm.paint.clone(), mm.dock.upgrade())
     };
@@ -580,7 +581,7 @@ fn fold(m: Rc<RefCell<Stack>>, destroy: bool) {
     }
     paint.add_tick_callback(move |w, _| {
         w.queue_draw();
-        let done = m.borrow().closing.is_some_and(|t| motion::since(t, glib::monotonic_time(), (CLOSE * 1000.0) as i64) >= (CLOSE * 1000.0) as i64);
+        let done = m.borrow().closing.is_some_and(|t| motion::since(t, App::now(), (CLOSE * 1000.0) as i64) >= (CLOSE * 1000.0) as i64);
         if done {
             if destroy {
                 window.destroy();
@@ -628,7 +629,7 @@ pub fn flight_size(size: f64) -> f64 {
 /// Sends an icon from `at` (global logical coordinates) into the dock's Trash. False when the
 /// dock shows no Trash, so the caller knows nothing visible happened.
 pub fn fly(st: &Shared, at: (f64, f64), size: f64, icon: Option<gio::Icon>) -> bool {
-    let now = glib::monotonic_time();
+    let now = App::now();
     let (monitor, origin, hidden) = {
         let s = st.borrow();
         if !s.items.iter().any(|i| i.kind == Kind::Trash) {
@@ -691,7 +692,7 @@ pub fn fly(st: &Shared, at: (f64, f64), size: f64, icon: Option<gio::Icon>) -> b
 }
 
 fn step(fx: &Rc<RefCell<Fx>>) -> glib::ControlFlow {
-    let now = glib::monotonic_time();
+    let now = App::now();
     let (dock, landed, done, window) = {
         let mut f = fx.borrow_mut();
         let mut landed = false;
@@ -748,7 +749,7 @@ impl Fx {
     fn draw(&self, s: &gtk::Snapshot) {
         let Some(st) = self.dock.upgrade() else { return };
         let Ok(dock) = st.try_borrow() else { return };
-        let now = glib::monotonic_time();
+        let now = App::now();
         let Some(index) = dock.items.iter().position(|i| i.kind == Kind::Trash) else { return };
         let Some((to, trash)) = point(&dock, index, now) else { return };
         for q in &self.flights {

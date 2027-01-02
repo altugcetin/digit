@@ -603,7 +603,7 @@ impl Canvas {
 
     fn swap(&self, texture: Frame, ms: i64, transition: Transition, from: Option<(f64, f64)>) {
         if motion::reduced() { self.show(texture); return; }
-        let now = glib::monotonic_time();
+        let now = crate::app::App::now();
         {
             let mut scene = self.imp().scene.borrow_mut();
             scene.reveal = None;
@@ -619,7 +619,7 @@ impl Canvas {
     }
 
     fn remaining_ms(&self) -> i64 {
-        let now = glib::monotonic_time();
+        let now = crate::app::App::now();
         let scene = self.imp().scene.borrow();
         if scene.prime.is_some() {
             return motion::paced_us(SPAN) / 1000;
@@ -946,7 +946,7 @@ impl Wallpapers {
 
     pub fn reveal(&self, output: &str, animate: bool) {
         let Some(path) = bundled() else { return };
-        let now = glib::monotonic_time();
+        let now = crate::app::App::now();
         let span = self.layout() == Layout::Span;
         for screen in self.screens() {
             if !span && screen.monitor.borrow().output != output { continue; }

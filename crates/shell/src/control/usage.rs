@@ -5,7 +5,7 @@
 use super::{Control, Hit, State};
 use crate::chart::{self, Colors, Look, View};
 use crate::syschart::SPANS;
-use gtk::{glib, prelude::*};
+use gtk::prelude::*;
 use kit::motion::{self, Tween};
 use std::rc::Rc;
 
@@ -50,7 +50,7 @@ impl Control {
     /// Opens the history of System ring `i`, closes it when it shows already, or shows the
     /// last ten minutes or hour.
     pub(super) fn usage_act(&self, hit: Hit) {
-        let now = glib::monotonic_time();
+        let now = crate::app::App::now();
         let resize = {
             let mut s = self.0.borrow_mut();
             match hit {

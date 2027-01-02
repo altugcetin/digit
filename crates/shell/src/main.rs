@@ -348,6 +348,7 @@ fn run(supervised: bool) {
     let display = gdk::Display::default().expect("digit: no display");
     style::install(&display);
     deskicons::style(&display);
+    app::follow_frames();
     icons::install(&display);
     kit::style::live_glyphs(&display, draw::glyphs_changed);
 

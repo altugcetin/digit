@@ -178,7 +178,7 @@ fn turn(fall: &Fall, now: i64) {
 
 /// Draws `paint` for as long as there's snow.
 fn wake(paint: &Paint, fall: &Rc<Fall>) {
-    turn(fall, glib::monotonic_time());
+    turn(fall, App::now());
     if fall.ticking.replace(true) {
         return;
     }

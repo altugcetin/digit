@@ -46,7 +46,7 @@ pub(super) fn trash(d: &Rc<RefCell<Desktop>>, paths: Vec<PathBuf>) {
     let flights: Vec<_> = {
         let state = d.borrow();
         let geometry = state.monitor.geometry();
-        let now = glib::monotonic_time();
+        let now = App::now();
         paths.iter().filter_map(|path| {
             let item = state.items.iter().find(|i| &i.data.path == path)?;
             let at = (geometry.x() as f64 + item.x.value(now).round() + CELL_W as f64 / 2.0,

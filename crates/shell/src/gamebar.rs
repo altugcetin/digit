@@ -333,7 +333,7 @@ fn build(app: &Rc<App>) -> Shared {
                 st.draw(s);
             }
             // Something it drew has changed since the last time, and goes on from here.
-            if st.try_borrow().is_ok_and(|s| !s.ticking && s.feel.busy(glib::monotonic_time())) {
+            if st.try_borrow().is_ok_and(|s| !s.ticking && s.feel.busy(App::now())) {
                 glib::idle_add_local_once(move || kick(&st));
             }
         }
@@ -451,7 +451,7 @@ fn show(st: &Shared) {
         s.open = true;
         s.feel.retain(|_| false);
         s.hot = None;
-        let now = glib::monotonic_time();
+        let now = App::now();
         s.rise.go(1.0, now, motion::PANEL_OPEN_MS, motion::SETTLE);
         s.window.set_keyboard_mode(KeyboardMode::OnDemand);
     }
@@ -469,7 +469,7 @@ fn close(st: &Shared) {
         }
         s.open = false;
         s.drag = None;
-        let now = glib::monotonic_time();
+        let now = App::now();
         s.rise.go(0.0, now, motion::PANEL_CLOSE_MS, motion::LEAVE);
         s.paint.set_cursor_from_name(None);
         gtk::prelude::GtkWindowExt::set_focus(&s.window, None::<&gtk::Widget>);
@@ -641,7 +641,7 @@ fn hover(st: &Shared, x: f64, y: f64) {
     }
     s.hot = at;
     let keys: Vec<Hit> = at.into_iter().collect();
-    s.feel.hover(&keys, glib::monotonic_time());
+    s.feel.hover(&keys, App::now());
     let cursor = match at {
         Some(Hit::Head(_)) => Some("grab"),
         Some(Hit::Resize(_, e)) => Some(match e {
@@ -670,7 +670,7 @@ fn drag_begin(st: &Shared, x: f64, y: f64) {
     s.dragged = false;
     let Some(hit) = s.hit_at(x, y) else { return };
     if !matches!(hit, Hit::Bare | Hit::Head(_) | Hit::Body(_) | Hit::Resize(..) | Hit::Level(_)) {
-        s.feel.press(hit, glib::monotonic_time());
+        s.feel.press(hit, App::now());
         drop(s);
         return kick(st);
     }
@@ -715,7 +715,7 @@ fn drag_to(st: &Shared, x: f64, y: f64, moved: f64) {
             let Some(c) = s.cards.iter_mut().find(|c| c.kind == kind) else { return };
             c.x = (x - dx).clamp(0.0, (sw - w).max(0.0)).round();
             c.y = (y - dy).clamp(0.0, (sh - h).max(0.0)).round();
-            s.place_notes(glib::monotonic_time());
+            s.place_notes(App::now());
             s.paint.queue_draw();
         }
         Some(Drag::Resize { kind, edges, from, rect: (rx, ry, rw, rh) }) => {
@@ -744,7 +744,7 @@ fn drag_to(st: &Shared, x: f64, y: f64, moved: f64) {
             if kind.stretches() {
                 c.h = nh.round();
             }
-            s.place_notes(glib::monotonic_time());
+            s.place_notes(App::now());
             s.paint.queue_draw();
         }
         Some(Drag::Slide { row, x0, w }) => {
@@ -763,7 +763,7 @@ fn drag_end(st: &Shared) {
     let slide = {
         let mut s = st.borrow_mut();
         let drag = s.drag.take();
-        let now = glib::monotonic_time();
+        let now = App::now();
         s.feel.release(now);
         // A plain press leaves the pointer on its button.
         if drag.is_some() {
@@ -884,7 +884,7 @@ fn bluetooth(st: &Shared, device: Option<usize>) {
 fn flip(st: &Shared, kind: Kind, open: bool) {
     {
         let mut s = st.borrow_mut();
-        let now = glib::monotonic_time();
+        let now = App::now();
         if open {
             raise(&mut s, kind);
         }

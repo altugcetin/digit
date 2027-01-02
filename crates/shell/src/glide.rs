@@ -53,7 +53,7 @@ impl Glides {
 pub fn follow(paint: &Paint, glides: &Rc<RefCell<Glides>>) {
     let start = {
         let Ok(mut g) = glides.try_borrow_mut() else { return };
-        g.moving(glib::monotonic_time()) && !std::mem::replace(&mut g.ticking, true)
+        g.moving(crate::app::App::now()) && !std::mem::replace(&mut g.ticking, true)
     };
     if !start {
         return;

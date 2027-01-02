@@ -157,7 +157,7 @@ mod imp {
 
         /// How far across the knob is, from off to on.
         fn place(&self) -> f64 {
-            self.grabbed.get().map_or_else(|| self.at.get().value(glib::monotonic_time()), |(_, at)| at)
+            self.grabbed.get().map_or_else(|| self.at.get().value(self.obj().frame_clock().map_or_else(glib::monotonic_time, |c| c.frame_time())), |(_, at)| at)
         }
 
         fn turn(&self, on: bool) {
@@ -186,14 +186,15 @@ mod imp {
         fn settle(&self) {
             let me = self.obj();
             let mut at = self.at.get();
-            if me.is_mapped() { at.go(self.end(), glib::monotonic_time(), MOVE_MS, EMPHASIZED_DECEL) } else { at.set(self.end()) }
+            let now = me.frame_clock().map_or_else(glib::monotonic_time, |c| c.frame_time());
+            if me.is_mapped() { at.go(self.end(), now, MOVE_MS, EMPHASIZED_DECEL) } else { at.set(self.end()) }
             self.at.set(at);
             me.queue_allocate();
-            if at.settled(glib::monotonic_time()) || self.ticking.replace(true) { return; }
-            me.add_tick_callback(|s, _| {
+            if at.settled(now) || self.ticking.replace(true) { return; }
+            me.add_tick_callback(|s, clock| {
                 s.queue_allocate();
                 let here = s.imp();
-                if here.at.get().settled(glib::monotonic_time()) {
+                if here.at.get().settled(clock.frame_time()) {
                     here.ticking.set(false);
                     return glib::ControlFlow::Break;
                 }

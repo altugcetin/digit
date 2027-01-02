@@ -29,7 +29,7 @@ thread_local! {
 
 /// Shows or glides the area; the rectangle is in the monitor's logical pixels.
 pub fn show(app: &Rc<App>, output: &str, rect: [f64; 4]) {
-    let now = glib::monotonic_time();
+    let now = App::now();
     let current = ZONE.with(|z| z.borrow().clone());
     if let Some(zone) = current.filter(|z| z.borrow().output == output) {
         let mut z = zone.borrow_mut();
@@ -94,7 +94,7 @@ pub fn hide() {
     let Some(zone) = ZONE.with(|z| z.borrow().clone()) else { return };
     let paint = {
         let mut z = zone.borrow_mut();
-        z.fade.go(0.0, glib::monotonic_time(), FADE_OUT_MS, motion::STANDARD);
+        z.fade.go(0.0, App::now(), FADE_OUT_MS, motion::STANDARD);
         z.paint.clone()
     };
     animate(&zone, &paint);

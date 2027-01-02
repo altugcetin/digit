@@ -209,7 +209,7 @@ pub fn toggle(app: &Rc<App>) {
     let paint = Paint::new(W as i32, H as i32);
     window.set_child(Some(&paint));
     let mut fade = Tween::still(0.0);
-    fade.go(1.0, glib::monotonic_time(), 200, motion::STANDARD);
+    fade.go(1.0, App::now(), 200, motion::STANDARD);
     let st = Rc::new(RefCell::new(State {
         app: app.clone(),
         window: window.clone(),
@@ -246,14 +246,14 @@ pub fn toggle(app: &Rc<App>) {
     let weak = Rc::downgrade(&st);
     click.connect_pressed(move |_, _, x, y| {
         if let (Some(st), Some(i)) = (weak.upgrade(), tile_at(x, y)) {
-            st.borrow().feel.press(i, glib::monotonic_time());
+            st.borrow().feel.press(i, App::now());
             kick(&st);
         }
     });
     let weak = Rc::downgrade(&st);
     click.connect_end(move |_, _| {
         if let Some(st) = weak.upgrade() {
-            st.borrow().feel.release(glib::monotonic_time());
+            st.borrow().feel.release(App::now());
             kick(&st);
         }
     });
@@ -328,7 +328,7 @@ fn select(st: &Shared, i: usize) {
             return;
         }
         s.selected = i;
-        let now = glib::monotonic_time();
+        let now = App::now();
         for (k, g) in s.glow.iter_mut().enumerate() {
             let on = k == i;
             g.go(if on { 1.0 } else { 0.0 }, now, if on { 150 } else { 260 }, motion::STANDARD);

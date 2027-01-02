@@ -551,7 +551,7 @@ pub fn window_focus(opened: Option<u64>, focused: Option<u64>) {
     if focused.is_some() {
         LAST_WINDOW.set(focused);
     }
-    if opened.is_none() && QUIET.take().is_some_and(|quiet| refocus_after_overlay(quiet, glib::monotonic_time(), focused)) {
+    if opened.is_none() && QUIET.take().is_some_and(|quiet| refocus_after_overlay(quiet, App::now(), focused)) {
         return;
     }
     let current = surfaces();
@@ -611,7 +611,7 @@ fn defer_release_keyboard() {
 /// anywhere else is the user's or an app's, and still counts.
 fn reclaim_keyboard(d: &Rc<RefCell<Desktop>>) {
     let back = LAST_WINDOW.get().or_else(crate::compositor::focused_id);
-    QUIET.set(quiet_after_overlay(back, crate::compositor::niri_running(), glib::monotonic_time()));
+    QUIET.set(quiet_after_overlay(back, crate::compositor::niri_running(), App::now()));
     focus_desktop(d, true);
     acquire_after_release(d);
 }
@@ -1119,7 +1119,7 @@ impl Desktop {
             .is_some_and(|p| p.page == self.page)
     }
     fn hit(&self, x: f64, y: f64) -> Option<usize> {
-        let now = glib::monotonic_time();
+        let now = App::now();
         self.items
             .iter()
             .rposition(|i| self.visible(i) && i.rect(now).contains(x, y))
@@ -1145,7 +1145,7 @@ impl Desktop {
     fn select(&mut self, selected: BTreeSet<String>) {
         self.shared.borrow_mut().selected = selected.clone();
         self.selected = selected;
-        let now = glib::monotonic_time();
+        let now = App::now();
         for i in &mut self.items {
             i.selected.go(
                 f64::from(self.selected.contains(&i.data.name)),
@@ -1192,7 +1192,7 @@ impl Desktop {
         self.page = self
             .page
             .min(self.positions.values().map(|p| p.page).max().unwrap_or(0));
-        let now = glib::monotonic_time();
+        let now = App::now();
         for i in &mut self.items {
             let Some(&FreePos { x, y, .. }) = self.positions.get(&i.data.name) else {
                 continue;
@@ -1225,7 +1225,7 @@ fn sync_selection() {
                 false
             } else {
                 d.selected = selected.clone();
-                let now = glib::monotonic_time();
+                let now = App::now();
                 for i in &mut d.items {
                     i.selected.go(
                         f64::from(selected.contains(&i.data.name)),
@@ -1573,7 +1573,7 @@ async fn materialize(d: Rc<RefCell<Desktop>>, files: Vec<FileData>) {
             // A file new since the last read (copied, pasted, made, put back) grows in where
             // it lands; what the first read finds is simply there.
             let grow = std::mem::replace(&mut state.scanned, true) && !motion::reduced();
-            let now = glib::monotonic_time();
+            let now = App::now();
             for item in &mut items {
                 if let Some(selected) = selection.get(&item.data.name) {
                     item.selected = *selected;
@@ -1710,7 +1710,7 @@ pub fn show_files(path: &Path) {
 fn quick_look(d: &Rc<RefCell<Desktop>>) {
     let (paths, at, from, output) = {
         let state = d.borrow();
-        let now = glib::monotonic_time();
+        let now = App::now();
         let mut shown: Vec<_> = state.items.iter().filter(|i| state.visible(i)).map(|i| (i.rect(now), i)).collect();
         shown.sort_by(|(a, _), (b, _)| a.y.total_cmp(&b.y).then(a.x.total_cmp(&b.x)));
         if state.selected.len() > 1 {
@@ -1825,7 +1825,7 @@ fn controllers(d: &Rc<RefCell<Desktop>>, paint: &Paint) {
                 )
             })
             .unwrap_or((400_000, 5.0));
-        let now = glib::monotonic_time();
+        let now = App::now();
         let (on_icon, open_file) = {
             let Ok(mut state) = d.try_borrow_mut() else {
                 return;
@@ -1996,7 +1996,7 @@ fn controllers(d: &Rc<RefCell<Desktop>>, paint: &Paint) {
         let rect = Rect::between(r.start, r.end);
         let initial = r.initial.clone();
         let additive = r.additive;
-        let now = glib::monotonic_time();
+        let now = App::now();
         let items: Vec<_> = state
             .items
             .iter()
@@ -2064,7 +2064,7 @@ fn controllers(d: &Rc<RefCell<Desktop>>, paint: &Paint) {
                 return;
             };
             drag.system = Some(system.clone());
-            drag.started = glib::monotonic_time();
+            drag.started = App::now();
             // A drag starts over the desktop: keep drawing the items here from the first
             // frame, instead of hiding them until the drop target's enter arrives a frame
             // or two later and showing them again, which blinked every dragged icon.
@@ -2112,7 +2112,7 @@ fn controllers(d: &Rc<RefCell<Desktop>>, paint: &Paint) {
                 let refused = {
                     let state = d.borrow();
                     state.drag.as_ref().filter(|drag| drag.system.as_ref() == Some(system)).and_then(|drag| {
-                        refused(reason, drag.end, glib::monotonic_time() - drag.started).then_some(drag.pointer)
+                        refused(reason, drag.end, App::now() - drag.started).then_some(drag.pointer)
                     })
                 };
                 if let Some((x, y)) = refused {
@@ -2228,7 +2228,7 @@ fn controllers(d: &Rc<RefCell<Desktop>>, paint: &Paint) {
             }
             if mods.intersects(gtk::accelerator_get_default_mod_mask()) {
                 desktop.sequence = Default::default();
-            } else if desktop.sequence.press(key.to_lower(), glib::monotonic_time())
+            } else if desktop.sequence.press(key.to_lower(), App::now())
                 && let Some(app) = desktop.app.upgrade()
             {
                 app.wallpapers.reveal(&desktop.output, app.prefs.borrow().desktop_motion);
@@ -2289,7 +2289,7 @@ fn controllers(d: &Rc<RefCell<Desktop>>, paint: &Paint) {
             return glib::Propagation::Proceed;
         };
         let max = state.positions.values().map(|p| p.page).max().unwrap_or(0);
-        let now = glib::monotonic_time();
+        let now = App::now();
         if max == 0 || state.drag.is_some() || state.rubber.is_some() || now - last.get() < 180_000
         {
             return glib::Propagation::Proceed;

@@ -55,7 +55,7 @@ pub(super) fn wire(st: &Shared, paint: &Paint) {
             drag.moving = true;
             s.drag = Some(drag);
             s.drag_visual = visual;
-            s.lively.release(glib::monotonic_time());
+            s.lively.release(App::now());
             s.hover = None;
             s.tip.set(0.0);
             begin_placement(&st, &mut s);
@@ -108,7 +108,7 @@ fn watch(st: &Shared) {
                     return;
                 }
                 let screen = kit::screens::by_name(&s.output).map(|m| (f64::from(m.geometry().width()), f64::from(m.geometry().height())));
-                s.inside && at.zip(screen).is_some_and(|(at, screen)| s.over_body(from_screen(s.geo.side, at, screen), glib::monotonic_time()))
+                s.inside && at.zip(screen).is_some_and(|(at, screen)| s.over_body(from_screen(s.geo.side, at, screen), App::now()))
             };
             if !over {
                 return left(&st);

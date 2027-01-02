@@ -379,7 +379,7 @@ fn kick(p: &Shared) {
 fn fill(p: &Shared) {
     {
         let mut p = p.borrow_mut();
-        let now = glib::monotonic_time();
+        let now = App::now();
         let was = p.at.and_then(|i| Some((i, p.key(i)?)));
         let q = kit::fuzzy::fold(&p.query);
         p.lines = clip::history().into_iter().filter(|c| c.matches(&q)).map(|c| Line::new(c, &p.paint, &p.app.cfg)).collect();
@@ -424,7 +424,7 @@ fn forget(p: &Shared, i: usize) {
 fn step(p: &Shared, down: bool) {
     {
         let mut p = p.borrow_mut();
-        let now = glib::monotonic_time();
+        let now = App::now();
         let n = p.lines.len();
         if n == 0 {
             return;
@@ -499,7 +499,7 @@ fn show(app: &Rc<App>, at: Option<(String, f64, f64)>, target: Option<(u64, Stri
     window.set_anchor(Edge::Left, true);
     let scrim = crate::paint::scrim(monitor.as_ref(), close);
     let paint = Paint::new(1, 1);
-    let now = glib::monotonic_time();
+    let now = App::now();
     let (most, under) = (2.0 * PAD + LIST + ROW, GAP + CLEAR + GROW);
     let panel = Rc::new(RefCell::new(Panel {
         app: app.clone(), window: window.clone(), scrim, paint: paint.clone(), lines: clip::history().into_iter().map(|c| Line::new(c, &paint, &app.cfg)).collect(), query: String::new(),
@@ -538,7 +538,7 @@ fn show(app: &Rc<App>, at: Option<(String, f64, f64)>, target: Option<(u64, Stri
             if p.pointer.replace((x, y)) == Some((x, y)) {
                 return;
             }
-            let now = glib::monotonic_time();
+            let now = App::now();
             let at = p.row_at(x, y, now);
             let clears = p.on_clear(x, y, now);
             p.clear.hover(if clears { &[()] } else { &[] }, now);
@@ -555,7 +555,7 @@ fn show(app: &Rc<App>, at: Option<(String, f64, f64)>, target: Option<(u64, Stri
         {
             let mut p = p.borrow_mut();
             p.pointer = None;
-            p.clear.hover(&[], glib::monotonic_time());
+            p.clear.hover(&[], App::now());
         }
         kick(&p);
     });
@@ -567,7 +567,7 @@ fn show(app: &Rc<App>, at: Option<(String, f64, f64)>, target: Option<(u64, Stri
         {
             let mut p = p.borrow_mut();
             let to = p.scroll.target() + dy * 2.0 * ROW;
-            p.scroll_to(to, glib::monotonic_time());
+            p.scroll_to(to, App::now());
         }
         kick(&p);
         glib::Propagation::Stop
@@ -577,7 +577,7 @@ fn show(app: &Rc<App>, at: Option<(String, f64, f64)>, target: Option<(u64, Stri
     let weak = Rc::downgrade(&panel);
     click.connect_pressed(move |_, _, x, y| {
         let Some(p) = weak.upgrade() else { return };
-        let now = glib::monotonic_time();
+        let now = App::now();
         // The window is as tall as the panel can get; the rest of it is beside the panel.
         let clears = p.borrow().on_clear(x, y, now);
         if !clears && !p.borrow().inside(x, y, now) {
@@ -599,14 +599,14 @@ fn show(app: &Rc<App>, at: Option<(String, f64, f64)>, target: Option<(u64, Stri
     let weak = Rc::downgrade(&panel);
     click.connect_end(move |_, _| {
         let Some(p) = weak.upgrade() else { return };
-        p.borrow().feel.release(glib::monotonic_time());
-        p.borrow().clear.release(glib::monotonic_time());
+        p.borrow().feel.release(App::now());
+        p.borrow().clear.release(App::now());
         kick(&p);
     });
     let weak = Rc::downgrade(&panel);
     click.connect_released(move |_, _, x, y| {
         let Some(p) = weak.upgrade() else { return };
-        let now = glib::monotonic_time();
+        let now = App::now();
         let clears = { let mut p = p.borrow_mut(); std::mem::take(&mut p.clearing) && p.on_clear(x, y, now) };
         if clears {
             clip::clear();

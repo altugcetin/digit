@@ -464,8 +464,8 @@ impl Strip {
                 return;
             }
         }
-        self.add_tick_callback(|w, clock| {
-            let now = clock.frame_time().max(App::now());
+        self.add_tick_callback(|w, _| {
+            let now = App::now();
             w.queue_draw();
             let mut sp = w.imp().spaces.borrow_mut();
             if sp.step(now) {

@@ -320,7 +320,7 @@ impl Swap {
 fn keep_going(paint: &Paint, live: &Rc<RefCell<Live>>) {
     let start = {
         let Ok(mut l) = live.try_borrow_mut() else { return };
-        l.moving(glib::monotonic_time()) && !std::mem::replace(&mut l.ticking, true)
+        l.moving(App::now()) && !std::mem::replace(&mut l.ticking, true)
     };
     if !start {
         return;
@@ -355,7 +355,7 @@ thread_local! {
 /// Glows the Now playing button at `at` (an index into `buttons`) of the widget `paint` and
 /// lets its others fade, redrawing it until they settle.
 fn hover(paint: &Paint, live: &Rc<RefCell<Live>>, at: Option<usize>) {
-    let now = glib::monotonic_time();
+    let now = App::now();
     paint.set_cursor_from_name(at.map(|_| "pointer"));
     let moved = {
         let mut l = live.borrow_mut();
@@ -633,14 +633,14 @@ pub fn apply(app: &Rc<App>) {
                 let Some(p) = weak.upgrade() else { return };
                 let (x, y) = (AIR + (x - AIR) / k, AIR + (y - AIR) / k);
                 if let Some(i) = buttons().iter().position(|(_, r)| contains(*r, x, y)) {
-                    l.borrow().feel.press(i, glib::monotonic_time());
+                    l.borrow().feel.press(i, App::now());
                     keep_going(&p, &l);
                 }
             });
             let (weak, l) = (paint.downgrade(), live.clone());
             click.connect_end(move |_, _| {
                 let Some(p) = weak.upgrade() else { return };
-                l.borrow().feel.release(glib::monotonic_time());
+                l.borrow().feel.release(App::now());
                 keep_going(&p, &l);
             });
             paint.add_controller(click);
@@ -692,7 +692,7 @@ fn rings_input(app: &Rc<App>, kind: Kind, paint: &Paint, live: &Rc<RefCell<Live>
     click.connect_pressed(move |_, _, x, y| {
         let Some(p) = weak.upgrade() else { return };
         if let Some(s) = spot(&l.borrow(), at(x, y)) {
-            l.borrow().spots.press(s, glib::monotonic_time());
+            l.borrow().spots.press(s, App::now());
             keep_going(&p, &l);
         }
     });
@@ -700,7 +700,7 @@ fn rings_input(app: &Rc<App>, kind: Kind, paint: &Paint, live: &Rc<RefCell<Live>
     click.connect_released(move |_, _, x, y| {
         let (Some(p), Some(app)) = (weak.upgrade(), a.upgrade()) else { return };
         let Some(s) = spot(&l.borrow(), at(x, y)) else { return };
-        let now = glib::monotonic_time();
+        let now = App::now();
         let opened = {
             let mut live = l.borrow_mut();
             let u = &mut live.usage;
@@ -743,7 +743,7 @@ fn rings_input(app: &Rc<App>, kind: Kind, paint: &Paint, live: &Rc<RefCell<Live>
     let (weak, l) = (paint.downgrade(), live.clone());
     click.connect_end(move |_, _| {
         let Some(p) = weak.upgrade() else { return };
-        l.borrow().spots.release(glib::monotonic_time());
+        l.borrow().spots.release(App::now());
         keep_going(&p, &l);
     });
     paint.add_controller(click);
@@ -753,13 +753,13 @@ fn rings_input(app: &Rc<App>, kind: Kind, paint: &Paint, live: &Rc<RefCell<Live>
         let Some(p) = weak.upgrade() else { return };
         let hit = spot(&l.borrow(), at(x, y));
         p.set_cursor_from_name(hit.map(|_| "pointer"));
-        l.borrow().spots.hover(&hit.into_iter().collect::<Vec<_>>(), glib::monotonic_time());
+        l.borrow().spots.hover(&hit.into_iter().collect::<Vec<_>>(), App::now());
         keep_going(&p, &l);
     });
     let (weak, l) = (paint.downgrade(), live.clone());
     motion.connect_leave(move |_| {
         let Some(p) = weak.upgrade() else { return };
-        l.borrow().spots.hover(&[], glib::monotonic_time());
+        l.borrow().spots.hover(&[], App::now());
         keep_going(&p, &l);
     });
     paint.add_controller(motion);
@@ -815,7 +815,7 @@ fn draw(s: &gtk::Snapshot, p: &Paint, app: &App, kind: Kind, output: &str, top: 
     let look = look(app, output, top, with_card, kind.name());
     let rings = app.prefs.borrow().system_rings();
     let drawn = match kind {
-        Kind::Media => app.media.borrow().present(glib::monotonic_time()),
+        Kind::Media => app.media.borrow().present(App::now()),
         Kind::Weather => app.weather.borrow().is_some(),
         Kind::System => !rings.is_empty(),
         Kind::ScreenTime | Kind::Agents => true,
@@ -845,11 +845,11 @@ fn draw(s: &gtk::Snapshot, p: &Paint, app: &App, kind: Kind, output: &str, top: 
     // The System widget's history, when one of its rings shown has it open.
     let history = (kind == Kind::System).then(|| {
         let u = &live.usage;
-        u.ring.filter(|r| rings.contains(r) && u.reveal.value(glib::monotonic_time()) > 0.001).map(|ring| crate::syschart::shown(ring, u.hour))
+        u.ring.filter(|r| rings.contains(r) && u.reveal.value(App::now()) > 0.001).map(|ring| crate::syschart::shown(ring, u.hour))
     }).flatten();
     let limits = (kind == Kind::Agents).then(|| {
         let u = &live.usage;
-        u.ring.filter(|_| u.reveal.value(glib::monotonic_time()) > 0.001).and_then(|i| crate::agents::cells().into_iter().nth(i))
+        u.ring.filter(|_| u.reveal.value(App::now()) > 0.001).and_then(|i| crate::agents::cells().into_iter().nth(i))
     }).flatten();
     let open = history.as_deref().map(|v| chart::height(v.note.is_some())).or(limits.as_ref().map(|c| crate::agents::card_height(c.limits.len()).min(kind.reach())));
     if let Some(fill) = look.card {
@@ -889,7 +889,7 @@ fn area(kind: Kind, top: bool, live: &Live, open: Option<f64>, shown: usize) -> 
         return (AIR, AIR, w, h);
     }
     let rings = rings_top(kind, top);
-    let reveal = if open.is_some() { live.usage.reveal.value(glib::monotonic_time()).clamp(0.0, 1.0) } else { 0.0 };
+    let reveal = if open.is_some() { live.usage.reveal.value(App::now()).clamp(0.0, 1.0) } else { 0.0 };
     let open = open.unwrap_or(0.0) * reveal;
     let (narrow, wide) = if kind == Kind::Agents { (agents_width(), agents_width().max(AGENT_OPEN)) } else { (shown as f64 * CELL, open_width(shown)) };
     let cw = narrow + (wide - narrow) * reveal;
@@ -957,7 +957,7 @@ fn track(s: &gtk::Snapshot, p: &Paint, app: &App, ink: Rgb, top: f64, track: &Sh
 fn media(s: &gtk::Snapshot, p: &Paint, app: &App, ink: Rgb, controls: bool, swap: &mut Swap, on: bool) {
     let cfg = &app.cfg;
     let m = app.media.borrow();
-    let now = glib::monotonic_time();
+    let now = App::now();
     let (tx, tw) = (AIR + ART + 18.0, MEDIA_W - ART - 18.0);
     let left = pango::Alignment::Left;
     // Without the controls, the track sits in the middle of the cover's height.
@@ -1027,7 +1027,7 @@ fn note_shown(shown: &mut Vec<String>, output: &str, on: bool) -> bool {
 /// they can't be drawn smaller for a moment without jumping.
 fn media_glow(s: &gtk::Snapshot, app: &App, ink: Rgb, glow: &[Tween; 3], feel: &Feel<usize>) {
     let m = app.media.borrow();
-    let now = glib::monotonic_time();
+    let now = App::now();
     for (i, ((cmd, (x, y, w, h)), t)) in buttons().into_iter().zip(glow).enumerate() {
         use crate::media::Command;
         let on = match cmd {
@@ -1067,7 +1067,7 @@ fn weather(s: &gtk::Snapshot, p: &Paint, app: &App, ink: Rgb) {
 fn system(s: &gtk::Snapshot, p: &Paint, app: &App, ink: Rgb, live: &mut Live, top: bool, history: Option<&chart::View>, shown: &[usize]) {
     let cfg = &app.cfg;
     let mut st = crate::sysmon::latest().unwrap_or_default();
-    let now = glib::monotonic_time();
+    let now = App::now();
     let glides = &mut live.glides;
     // Only a change of a tenth or more glides; the small ones of every sample just show.
     st.cpu = glides.at("cpu", st.cpu, 0.1, now);
@@ -1138,7 +1138,7 @@ fn agents_width() -> f64 {
 fn agents(s: &gtk::Snapshot, p: &Paint, app: &App, ink: Rgb, live: &mut Live, top: bool, limits: Option<&crate::agents::Meter>) {
     let cfg = &app.cfg;
     let (w, h) = Kind::Agents.size();
-    let now = glib::monotonic_time();
+    let now = App::now();
     let y0 = rings_top(Kind::Agents, top);
     let cells = crate::agents::cells();
     live.targets.clear();

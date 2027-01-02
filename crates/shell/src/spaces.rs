@@ -358,7 +358,7 @@ fn build(app: &Rc<App>) -> Shared {
     click.connect_pressed(move |_, _, x, y| {
         if let Some(st) = weak.upgrade() {
             if let Some(spot) = st.borrow().spot_at(x, y) {
-                st.borrow().feel.press(spot, glib::monotonic_time());
+                st.borrow().feel.press(spot, App::now());
             }
             kick(&st);
         }
@@ -366,7 +366,7 @@ fn build(app: &Rc<App>) -> Shared {
     let weak = Rc::downgrade(&st);
     click.connect_end(move |_, _| {
         if let Some(st) = weak.upgrade() {
-            st.borrow().feel.release(glib::monotonic_time());
+            st.borrow().feel.release(App::now());
             kick(&st);
         }
     });
@@ -516,7 +516,7 @@ fn show(st: &Shared, output: Option<String>) {
         s.inside = false;
         s.leave += 1;
         s.hot = None;
-        let now = glib::monotonic_time();
+        let now = App::now();
         s.rise.go(1.0, now, motion::PANEL_OPEN_MS, motion::SETTLE);
         s.fade.after(1.0, now, 60, 220, motion::STANDARD);
         // As with the menu bar's menus, keep the keyboard here: Hyprland's
@@ -553,7 +553,7 @@ fn close(st: &Shared) {
             return;
         }
         s.open = false;
-        let now = glib::monotonic_time();
+        let now = App::now();
         s.rise.go(0.0, now, motion::PANEL_CLOSE_MS, motion::LEAVE);
         s.fade.go(0.0, now, 180, motion::STANDARD);
         s.window.set_keyboard_mode(KeyboardMode::None);
@@ -627,7 +627,7 @@ fn hover(st: &Shared, at: Option<Spot>) {
             Spot::Card(i) | Spot::Window(i, _) => Some(i),
             Spot::Special(_) => None,
         });
-        let now = glib::monotonic_time();
+        let now = App::now();
         for (i, g) in s.glow.iter_mut().enumerate() {
             let on = card == Some(i);
             g.go(if on { 1.0 } else { 0.0 }, now, if on { 160 } else { 260 }, motion::STANDARD);
@@ -660,7 +660,7 @@ fn nudge(st: &Shared, by: i32) {
 fn region(st: &Shared) {
     let s = st.borrow();
     let Some(surface) = s.window.surface() else { return };
-    surface.set_input_region(Some(&s.input_region(glib::monotonic_time())));
+    surface.set_input_region(Some(&s.input_region(App::now())));
 }
 
 fn kick(st: &Shared) {
@@ -764,7 +764,7 @@ impl State {
     }
 
     fn spot_at(&self, x: f64, y: f64) -> Option<Spot> {
-        let rect = self.placement(glib::monotonic_time());
+        let rect = self.placement(App::now());
         if !rect.contains(x, y) {
             return None;
         }

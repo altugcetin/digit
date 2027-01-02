@@ -652,7 +652,7 @@ impl Launcher {
         let weak = Rc::downgrade(&state);
         caret_paint.on_draw(move |snapshot| {
             if let Some(state) = weak.upgrade() {
-                state.borrow().draw_caret(snapshot, glib::monotonic_time());
+                state.borrow().draw_caret(snapshot, App::now());
             }
         });
         let launcher = Launcher(state);
@@ -739,14 +739,14 @@ impl Launcher {
             };
             pressed.set(matches!(part, Some(Part::Clear)));
             if let Some(part) = part {
-                me.0.borrow().feel.press(part, glib::monotonic_time());
+                me.0.borrow().feel.press(part, App::now());
                 me.kick();
             }
         });
         let weak = Rc::downgrade(&self.0);
         click.connect_end(move |_, _| {
             if let Some(s) = weak.upgrade() {
-                s.borrow().feel.release(glib::monotonic_time());
+                s.borrow().feel.release(App::now());
                 Launcher(s).kick();
             }
         });
@@ -789,7 +789,7 @@ impl Launcher {
                 let changed = s.card_hot != card || s.clear_hot != clear;
                 if s.clear_hot != clear {
                     // Same hover as the mode bubbles beside the search bar.
-                    let now = glib::monotonic_time();
+                    let now = App::now();
                     if clear {
                         s.clear_glow.go(1.0, now, motion::HOVER_IN_MS, motion::STANDARD);
                     } else {
@@ -803,7 +803,7 @@ impl Launcher {
                         Some((at, CardHit::Format(i))) => vec![Part::Chip(at, i)],
                         _ => Vec::new(),
                     };
-                    s.feel.hover(&chip, glib::monotonic_time());
+                    s.feel.hover(&chip, App::now());
                 }
                 changed
             };
@@ -838,9 +838,9 @@ impl Launcher {
                 {
                     let mut st = s.borrow_mut();
                     st.card_hot = None;
-                    st.feel.hover(&[], glib::monotonic_time());
+                    st.feel.hover(&[], App::now());
                     if st.clear_hot {
-                        st.clear_glow.go(0.0, glib::monotonic_time(), motion::HOVER_OUT_MS, motion::STANDARD);
+                        st.clear_glow.go(0.0, App::now(), motion::HOVER_OUT_MS, motion::STANDARD);
                     }
                     st.clear_hot = false;
                 }
@@ -908,7 +908,7 @@ impl Launcher {
             s.windows.clear();
             s.open = true;
             s.mode = Mode::All;
-            let now = glib::monotonic_time();
+            let now = App::now();
             s.fade.go(1.0, now, 240, motion::STANDARD);
             s.rise.go(1.0, now, 560, motion::SETTLE);
             s.window.set_keyboard_mode(KeyboardMode::Exclusive);
@@ -955,7 +955,7 @@ impl Launcher {
             if !s.open { return; }
             s.open = false;
             s.asking = s.asking.wrapping_add(1);
-            let now = glib::monotonic_time();
+            let now = App::now();
             s.fade.go(0.0, now, 200, motion::STANDARD);
             s.rise.go(0.0, now, motion::PANEL_CLOSE_MS, motion::LEAVE);
             s.caret_shown = false;
@@ -974,7 +974,7 @@ impl Launcher {
             if s.hovered == at {
                 return;
             }
-            let now = glib::monotonic_time();
+            let now = App::now();
             s.hovered = at;
             for (i, glow) in s.glow.iter_mut().enumerate() {
                 if Some(i) == at {
@@ -1005,7 +1005,7 @@ impl Launcher {
                     match (st.tip_wait == generation, st.hovered) {
                         (true, Some(i)) => {
                             st.tip_at = i;
-                            st.tip.go(1.0, glib::monotonic_time(), 160, motion::STANDARD);
+                            st.tip.go(1.0, App::now(), 160, motion::STANDARD);
                             true
                         }
                         _ => false,
@@ -1072,9 +1072,9 @@ impl Launcher {
                 let prefix: String = text.chars().take(position as usize).collect();
                 let width = s.field.create_pango_layout(Some(&prefix)).pixel_size().0 as f64;
                 s.caret_measure = Some((text, position, width));
-                s.caret_moved = glib::monotonic_time();
+                s.caret_moved = App::now();
             }
-            s.retarget_caret(glib::monotonic_time());
+            s.retarget_caret(App::now());
             if s.caret_blink.is_none() {
                 let weak = Rc::downgrade(&self.0);
                 s.caret_blink = Some(glib::timeout_add_local(Duration::from_millis(50), move || {
@@ -1100,7 +1100,7 @@ impl Launcher {
         paint.add_tick_callback(move |paint, _| {
             let Some(state) = weak.upgrade() else { return glib::ControlFlow::Break };
             let mut s = state.borrow_mut();
-            let moving = s.caret_shown && s.open && s.smooth_caret() && s.field.has_focus() && !s.caret.settled(glib::monotonic_time());
+            let moving = s.caret_shown && s.open && s.smooth_caret() && s.field.has_focus() && !s.caret.settled(App::now());
             s.caret_ticking = moving;
             drop(s);
             paint.queue_draw();
@@ -1126,7 +1126,7 @@ impl Launcher {
 
     fn scroll_by(&self, dy: f64) {
         let mut s = self.0.borrow_mut();
-        let now = glib::monotonic_time();
+        let now = App::now();
         let limit = (s.content() - s.panel.target() + 2.0 * INSET).max(0.0);
         let to = (s.scroll.target() + dy).clamp(0.0, limit);
         s.scroll.go(to, now, 160, motion::STANDARD);
@@ -1419,7 +1419,7 @@ impl Launcher {
         s.clear_on = mode == Mode::Clip && q.is_empty() && !crate::clip::history().is_empty();
         s.selected = s.lines.iter().position(Line::pickable).unwrap_or(0);
         s.place_pill();
-        let now = glib::monotonic_time();
+        let now = App::now();
         let height = if s.lines.is_empty() { 0.0 } else { (s.content() + 2.0 * INSET).min(MAX_PANEL) };
         let first = s.panel.target() < 1.0;
         if s.open {
@@ -1736,7 +1736,7 @@ impl State {
 
     /// The selection moved within the same results: the pill slides there.
     fn glide_pill(&mut self) {
-        let ((y, h), now) = (self.pill_target(), glib::monotonic_time());
+        let ((y, h), now) = (self.pill_target(), App::now());
         self.pill_y.go(y, now, 150, motion::STANDARD);
         self.pill_h.go(h, now, 150, motion::STANDARD);
     }
@@ -1768,7 +1768,7 @@ impl State {
                 to = top + h - view;
             }
         }
-        self.scroll.go(to.max(0.0), glib::monotonic_time(), 140, motion::STANDARD);
+        self.scroll.go(to.max(0.0), App::now(), 140, motion::STANDARD);
     }
 
     fn smooth_caret(&self) -> bool {
@@ -1998,7 +1998,7 @@ impl State {
         };
         draw::text(s, &canvas, cfg, &line, 12.5, Face::Text(420), detail_ink, x, mid + 10.0, text_w, pango::Alignment::Left);
         for (i, r) in g.formats.iter().enumerate() {
-            let now = glib::monotonic_time();
+            let now = App::now();
             let key = Part::Chip(at, i);
             let label = formats.get(i).map(|f| f.0).unwrap_or("");
             feel::scaled(s, self.feel.scale(key, feel::PILL, now), r.x + r.w / 2.0, r.y + r.h / 2.0, || {

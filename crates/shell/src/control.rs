@@ -511,7 +511,7 @@ impl Control {
                 let me = Control(s);
                 let hit = me.hit(x, y);
                 if let Some(h) = hit.filter(|h| !matches!(h, Hit::Slider | Hit::AppLevel(_))) {
-                    me.0.borrow().feel.press(h, glib::monotonic_time());
+                    me.0.borrow().feel.press(h, App::now());
                     me.kick();
                 }
                 match hit {
@@ -542,7 +542,7 @@ impl Control {
         drag.connect_drag_end(move |g, dx, dy| {
             let Some(s) = weak.upgrade() else { return };
             let me = Control(s);
-            me.0.borrow().feel.release(glib::monotonic_time());
+            me.0.borrow().feel.release(App::now());
             me.kick();
             let was = std::mem::replace(&mut me.0.borrow_mut().dragging, false);
             if was {
@@ -616,7 +616,7 @@ impl Control {
                 let smooth = kit::scroll::enabled();
                 {
                     let mut st = s.borrow_mut();
-                    let now = glib::monotonic_time();
+                    let now = App::now();
                     if c.unit() == gdk::ScrollUnit::Wheel && smooth {
                         // A notch adds GTK's own wheel step to what is still to travel.
                         let step = st.max_h.powf(2.0 / 3.0);
@@ -637,7 +637,7 @@ impl Control {
             // Fingers lifted mid-swipe: coast on with the swipe's speed, slowing down.
             let Some(s) = weak.upgrade() else { return };
             if kit::scroll::enabled() {
-                s.borrow_mut().glide.push(vy * FLING_TAU / 1e6, FLING_TAU, glib::monotonic_time());
+                s.borrow_mut().glide.push(vy * FLING_TAU / 1e6, FLING_TAU, App::now());
                 Control(s).kick();
             }
         });
@@ -660,7 +660,7 @@ impl Control {
                 _ => None,
             };
             let keys: Vec<Hit> = hit.into_iter().chain(row).collect();
-            s.feel.hover(&keys, glib::monotonic_time());
+            s.feel.hover(&keys, App::now());
         }
         self.kick();
     }
@@ -710,7 +710,7 @@ impl Control {
             s.edit = edit::Edit::default();
             s.layout = kit::control::read(&crate::config::table());
             s.stats = crate::sysmon::latest();
-            let now = glib::monotonic_time();
+            let now = App::now();
             s.rise.go(1.0, now, motion::PANEL_OPEN_MS, motion::SETTLE);
             s.fade.after(1.0, now, 60, 220, motion::STANDARD);
             s.window.set_keyboard_mode(KeyboardMode::Exclusive);
@@ -763,7 +763,7 @@ impl Control {
     /// another's.
     fn agent(&self, i: usize) {
         let Some(name) = crate::agents::cells().get(i).map(|c| c.name.clone()) else { return };
-        let now = glib::monotonic_time();
+        let now = App::now();
         let (ms, curve) = {
             let mut s = self.0.borrow_mut();
             let shown = s.agents.reveal.target() > 0.0;
@@ -839,7 +839,7 @@ impl Control {
             s.edit.drag = None;
             s.pass = None;
             s.watch_gen += 1;
-            let now = glib::monotonic_time();
+            let now = App::now();
             s.rise.go(0.0, now, motion::PANEL_CLOSE_MS, motion::LEAVE);
             s.fade.go(0.0, now, 180, motion::STANDARD);
             s.window.set_keyboard_mode(KeyboardMode::None);
@@ -873,7 +873,7 @@ impl Control {
     /// Reads the keyboard light off the main thread, as sysfs may ask the firmware.
     fn read_kbd(&self) {
         let weak = Rc::downgrade(&self.0);
-        let asked = glib::monotonic_time();
+        let asked = App::now();
         glib::spawn_future_local(async move {
             let kbd = gtk::gio::spawn_blocking(crate::brightness::keyboard).await.ok().flatten();
             let Some(s) = weak.upgrade() else { return };
@@ -908,7 +908,7 @@ impl Control {
             let settled = {
                 let mut st = s.borrow_mut();
                 st.kbd_busy = st.kbd_busy.saturating_sub(1);
-                st.kbd_set = glib::monotonic_time();
+                st.kbd_set = App::now();
                 st.kbd_busy == 0
             };
             // Shows where the light really is, also when logind turned the press down.
@@ -924,7 +924,7 @@ impl Control {
 
     fn resize_with(&self, ms: i64, curve: motion::Curve) {
         let mut s = self.0.borrow_mut();
-        let now = glib::monotonic_time();
+        let now = App::now();
         // First, as rows that are swept away keep their room for a while.
         let app = s.app.clone();
         s.notes.sync(&app.history.borrow(), now);
@@ -943,7 +943,7 @@ impl Control {
 
     fn hit(&self, x: f64, y: f64) -> Option<Hit> {
         let s = self.0.borrow();
-        if !s.placement(glib::monotonic_time()).contains(x, y) { return None; }
+        if !s.placement(App::now()).contains(x, y) { return None; }
         s.hits.iter().rev().find(|(_, hx, hy, hw, hh)| x >= *hx && x <= hx + hw && y >= *hy && y <= hy + hh).map(|h| h.0)
     }
 
@@ -1058,7 +1058,7 @@ impl Control {
 
     fn inside(&self, x: f64, y: f64) -> bool {
         let s = self.0.borrow();
-        s.placement(glib::monotonic_time()).contains(x, y)
+        s.placement(App::now()).contains(x, y)
     }
 
     fn set_property(&self, dest: &'static str, path: &str, iface: &'static str, name: &'static str, value: bool) {
@@ -1254,7 +1254,7 @@ impl State {
         // One whose details were asked for shows for them.
         let open = |s: Section| match s {
             Section::Buttons => self.expand.is_some(),
-            Section::Volume => self.sound.open || self.sound.reveal.value(glib::monotonic_time()) > 0.0,
+            Section::Volume => self.sound.open || self.sound.reveal.value(App::now()) > 0.0,
             _ => false,
         };
         order.names().iter().filter_map(|n| Section::of(n)).filter(|s| (order.shows(s.name()) || open(*s)) && self.fills(*s) && (*s != Section::Buttons || !self.tiles().is_empty())).collect()

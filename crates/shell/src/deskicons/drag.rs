@@ -67,7 +67,7 @@ pub(super) fn arm_drag(d: &Rc<RefCell<Desktop>>, x: f64, y: f64) {
     let monitor = { d.borrow().monitor.clone() };
     let source_geometry = monitor.geometry();
     let mut all_origins = BTreeMap::new();
-    let now = glib::monotonic_time();
+    let now = App::now();
     for surface in surfaces() {
         let monitor = { surface.borrow().monitor.clone() };
         let geometry = monitor.geometry();
@@ -555,7 +555,7 @@ pub(super) fn topmost_folder<'a>(items: impl DoubleEndedIterator<Item = (&'a str
 }
 
 fn folder_name(state: &Desktop, x: f64, y: f64) -> Option<String> {
-    let now = glib::monotonic_time();
+    let now = App::now();
     let dragged = state.shared.borrow().drag_names.clone();
     let items = state.items.iter().filter(|i| state.visible(i)).map(|i| (i.data.name.as_str(), i.data.directory, i.rect(now)));
     topmost_folder(items, &dragged, x, y).map(str::to_string)
@@ -572,7 +572,7 @@ pub(super) fn aim(d: &Rc<RefCell<Desktop>>, at: Option<(f64, f64)>) {
     let changed = {
         let Ok(mut state) = d.try_borrow_mut() else { return };
         let name = at.and_then(|(x, y)| folder_name(&state, x, y));
-        let now = glib::monotonic_time();
+        let now = App::now();
         let mut changed = false;
         for i in &mut state.items {
             let to = f64::from(name.as_ref() == Some(&i.data.name));

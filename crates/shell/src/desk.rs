@@ -480,7 +480,7 @@ fn draw_desk(s: &gtk::Snapshot, p: &Paint, app: &App, output: &str, center: bool
         y += DATE_H;
     }
     let on = app.prefs.borrow().desktop_motion;
-    match roll.and_then(|r| r.step(&time, glib::monotonic_time(), on)) {
+    match roll.and_then(|r| r.step(&time, App::now(), on)) {
         Some((from, e)) => rolled(s, p, cfg, (&from, &time), e, ink.alpha(TIME_A), (PAD, y, w), align),
         None if !lines => {}
         None => draw::text(s, p, cfg, &time, 96.0, Face::Text(330), ink.alpha(seen(TIME_A)), PAD, y + 48.0, w, align),
