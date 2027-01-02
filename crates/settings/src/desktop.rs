@@ -43,7 +43,7 @@ pub(crate) fn save_many(values: &[(&str, toml::Value)]) -> bool {
     }
     // Compositor settings (and the accent, which colors niri's window border) go straight into
     // digit's part of the compositor config.
-    if values.iter().any(|(key, _)| key.starts_with("hypr_") || key.starts_with("niri_") || matches!(*key, "spaces_always" | "window_rules" | "ui_accent" | "border_color" | "reduce_motion" | "reduced_effects" | "compositor_motion" | "animation_speed" | "terminal" | "theme_qt" | "nvidia_env" | "cursor_theme" | "cursor_size" | "hdr_fullscreen" | "switcher_pictures")) {
+    if values.iter().any(|(key, _)| key.starts_with("hypr_") || key.starts_with("niri_") || matches!(*key, "spaces_always" | kit::overview::SIZE | "window_rules" | "ui_accent" | "border_color" | "reduce_motion" | "reduced_effects" | "compositor_motion" | "animation_speed" | "terminal" | "theme_qt" | "nvidia_env" | "cursor_theme" | "cursor_size" | "hdr_fullscreen" | "switcher_pictures")) {
         apply_compositor();
     }
     if values.iter().any(|(key, _)| matches!(*key, "button_maximize" | "button_close")) {
@@ -1398,6 +1398,7 @@ fn workspaces(body: &gtk::Box, t: &toml::Table) {
         let items = styles.iter().map(|(v, name)| (*name, kit::pictures::workspaces(v).upcast())).collect();
         tiles(&card, "overview", "Overview style", "All but the panel show their windows live", items, styles.iter().position(|s| s.0 == current).unwrap_or(0), move |i| save("spaces_style", toml::Value::String(styles[i].0.into())));
     }
+    choice(&card, "zoom_out_map", "Workspace size", "", kit::overview::SIZE, &[("small", "Small"), ("medium", "Medium"), ("large", "Large")], kit::overview::Size::read(t).name());
     let always = t.get("spaces_always").and_then(toml::Value::as_integer).unwrap_or(0).clamp(0, 10).to_string();
     choice(&card, "push_pin", "Workspaces always shown", "Even when they're empty", "spaces_always", &[("0", "Used only"), ("2", "1–2"), ("3", "1–3"), ("4", "1–4"), ("5", "1–5"), ("6", "1–6"), ("7", "1–7"), ("8", "1–8"), ("9", "1–9"), ("10", "1–10")], &always);
 }

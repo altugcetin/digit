@@ -67,6 +67,7 @@ fn row_words(title: &str) -> &'static str {
         "Window layouts" => "halves thirds corners snap",
         "Call activity" => "live pill voice discord",
         "Block idle microphone" => "mute privacy listening call mic",
+        "Workspace size" => "overview zoom small large",
         "Overview style" => "workspaces expose spread grid ribbon panel gnome mission control niri",
         "Open on hover" => "expand notch pointer",
         "Volume and brightness over fullscreen apps" => "game video osd low battery",

@@ -64,9 +64,8 @@ pub fn build() -> gtk::Widget {
         choice(&cols, "width", "Widths to step through", "With the Cycle the column width shortcut", "niri_presets", &[("thirds", "⅓ · ½ · ⅔"), ("halves", "½ · Full")], &s("niri_presets", "thirds"));
         body.append(&cols);
 
-        body.append(&ui::heading("Overview and motion"));
+        body.append(&ui::heading("Motion"));
         let more = ui::card();
-        choice(&more, "zoom_out_map", "Overview size", "", "niri_overview_zoom", &[("small", "Small"), ("medium", "Medium"), ("large", "Large")], &s("niri_overview_zoom", "medium"));
         let (row, end) = ui::row(Some("animation"), "Animations", controlled("niri_motion").unwrap_or(""));
         crate::desktop::controlled_row(&row, "niri_motion", "");
         let sw = ui::Switch::new();

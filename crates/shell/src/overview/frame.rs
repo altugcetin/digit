@@ -1,6 +1,7 @@
 //! Where the workspaces over the whole screen go, in each style.
 
 use crate::panel_corner::Rect;
+use kit::overview::Size;
 
 /// How they open (see `spaces_style` in the preferences).
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -40,8 +41,7 @@ const CARD_TOP: f64 = 24.0;
 const CARD_BOTTOM: f64 = 22.0;
 /// Between the cards.
 const GAP: f64 = 44.0;
-/// How large the cards of a column are, and how far apart as part of them: niri's own.
-const ZOOM: f64 = 0.5;
+/// How far apart the cards of a column are, as part of them: niri's own.
 const BETWEEN: f64 = 0.1;
 /// The grid's and the ribbon's gaps, and the room under a card for its number.
 const GRID_GAP: f64 = 36.0;
@@ -90,20 +90,21 @@ pub struct Frame {
 }
 
 impl Frame {
-    pub fn new(style: Style, w: f64, h: f64, room: [f64; 4], n: usize) -> Self {
+    pub fn new(style: Style, w: f64, h: f64, room: [f64; 4], n: usize, size: Size) -> Self {
         let n = n.max(1);
         let none = Rect { x: 0.0, y: 0.0, w: 0.0, h: 0.0 };
         let mut frame = Self { w, h, style, card: none, strip_y: 0.0, mini: (0.0, 0.0), cells: Vec::new(), cols: n, slab: none };
         match style {
-            Style::Spread => frame.spread(room, n),
-            Style::Column => frame.column(room),
-            Style::Grid => frame.grid(room, n),
-            Style::Ribbon => frame.ribbon(room, n),
+            Style::Spread => frame.spread(room, n, size.share()),
+            Style::Column => frame.column(room, size.zoom()),
+            Style::Grid => frame.grid(room, n, size.share()),
+            // Large is as much more here as small is less.
+            Style::Ribbon => frame.ribbon(room, n, size.share() / Size::Medium.share()),
         }
         frame
     }
 
-    fn spread(&mut self, [left, top, right, bottom]: [f64; 4], n: usize) {
+    fn spread(&mut self, [left, top, right, bottom]: [f64; 4], n: usize, share: f64) {
         let (w, h, n) = (self.w, self.h, n as f64);
         let fits = (w - left - right - 2.0 * GAP - (n - 1.0) * MINI_GAP) / n;
         let mw = (h * 0.082 * w / h).min(fits).max(1.0).round();
@@ -112,15 +113,15 @@ impl Frame {
         let y = self.strip_y + self.mini.1 + CARD_TOP;
         let ch = (h - bottom - CARD_BOTTOM - y).max(h * 0.2);
         // Room for the neighbours to peek in.
-        let cw = (ch * w / h).min((w - left - right) * 0.78).round();
+        let cw = ((ch * w / h).min((w - left - right) * 0.78) * share).round();
         let fit = (cw * h / w).round();
         self.card = Rect { x: (left + (w - left - right - cw) / 2.0).round(), y: (y + (ch - fit) / 2.0).round(), w: cw, h: fit };
     }
 
-    fn column(&mut self, [left, top, right, bottom]: [f64; 4]) {
+    fn column(&mut self, [left, top, right, bottom]: [f64; 4], zoom: f64) {
         let (w, h) = (self.w, self.h);
         // Room for those above and below to peek in.
-        let ch = (h * ZOOM).min((h - top - bottom) * 0.62);
+        let ch = (h * zoom).min((h - top - bottom) * 0.76);
         let cw = (ch * w / h).round();
         let fit = (cw * h / w).round();
         self.card = Rect { x: (left + (w - left - right - cw) / 2.0).round(), y: (top + (h - top - bottom - fit) / 2.0).round(), w: cw, h: fit };
@@ -138,7 +139,7 @@ impl Frame {
     }
 
     /// As many in a row as lets the cards be largest, in the middle of what's free.
-    fn grid(&mut self, [left, top, right, bottom]: [f64; 4], n: usize) {
+    fn grid(&mut self, [left, top, right, bottom]: [f64; 4], n: usize, share: f64) {
         let (w, h) = (self.w, self.h);
         let (aw, ah) = (w - left - right - 2.0 * GAP, h - top - bottom - 2.0 * CARD_BOTTOM);
         let wide = |cols: usize| {
@@ -148,7 +149,7 @@ impl Frame {
             across.min(down).min(w * 0.6)
         };
         let cols = (1..=n).max_by(|&a, &b| wide(a).total_cmp(&wide(b)).then(b.cmp(&a))).unwrap_or(1);
-        let cw = wide(cols).max(1.0).floor();
+        let cw = (wide(cols) * share).max(1.0).floor();
         // Just the screen's shape: it grows into that.
         let ch = cw * h / w;
         let rows = n.div_ceil(cols);
@@ -167,9 +168,9 @@ impl Frame {
         self.card = self.cells[0];
     }
 
-    fn ribbon(&mut self, [left, top, right, _]: [f64; 4], n: usize) {
+    fn ribbon(&mut self, [left, top, right, _]: [f64; 4], n: usize, share: f64) {
         let (w, h, gaps) = (self.w, self.h, (n - 1) as f64 * RIBBON_GAP);
-        let cw = ((w - left - right - 2.0 * (PAD + GAP / 2.0) - gaps) / n as f64).clamp(1.0, RIBBON_CARD).floor();
+        let cw = ((w - left - right - 2.0 * (PAD + GAP / 2.0) - gaps) / n as f64).clamp(1.0, RIBBON_CARD * share).floor();
         let ch = (cw * h / w).round();
         let wide = n as f64 * cw + gaps + 2.0 * PAD;
         self.slab = Rect { x: (left + (w - left - right - wide) / 2.0).round(), y: (top + RIBBON_TOP).round(), w: wide, h: PAD + ch + CAPTION };
@@ -365,7 +366,7 @@ mod tests {
     fn the_middle_card_starts_as_the_screen_and_leaves_room_around_it() {
         for (w, h) in [(1920.0, 1080.0), (3440.0, 1440.0), (1080.0, 1920.0), (1280.0, 720.0)] {
             for n in 1..=MOST {
-                let f = Frame::new(Style::Spread, w, h, [0.0, 34.0, 0.0, 90.0], n);
+                let f = Frame::new(Style::Spread, w, h, [0.0, 34.0, 0.0, 90.0], n, Size::Large);
                 assert_eq!(f.card(2, look(&f, 2.0, 0.0)), rect(0.0, 0.0, w, h));
                 let c = f.card(2, look(&f, 2.0, 1.0));
                 assert!((c.w / c.h - w / h).abs() < 0.02, "{w}x{h}: {c:?}");
@@ -379,8 +380,8 @@ mod tests {
 
     #[test]
     fn a_column_starts_as_the_screen_with_the_others_above_and_below() {
-        for (w, h) in [(1920.0, 1080.0), (3440.0, 1440.0), (1080.0, 1920.0), (1280.0, 720.0)] {
-            let f = Frame::new(Style::Column, w, h, [0.0, 38.0, 0.0, 76.0], 5);
+        for (w, h, size) in [(1920.0, 1080.0, Size::Large), (3440.0, 1440.0, Size::Medium), (1080.0, 1920.0, Size::Small), (1280.0, 720.0, Size::Large)] {
+            let f = Frame::new(Style::Column, w, h, [0.0, 38.0, 0.0, 76.0], 5, size);
             assert_eq!(f.card(2, look(&f, 2.0, 0.0)), rect(0.0, 0.0, w, h));
             assert!(f.card(3, look(&f, 2.0, 0.0)).y >= h && f.card(1, look(&f, 2.0, 0.0)).y + h <= 0.0);
             let [above, c, below] = [1, 2, 3].map(|i| f.card(i, look(&f, 2.0, 1.0)));
@@ -457,7 +458,7 @@ mod tests {
     fn the_grid_shows_all_cards_apart_and_grows_out_of_the_one_in_front() {
         for (w, h) in [(1920.0, 1080.0), (3440.0, 1440.0), (1080.0, 1920.0), (1280.0, 720.0)] {
             for n in 1..=MOST {
-                let f = Frame::new(Style::Grid, w, h, [0.0, 34.0, 0.0, 90.0], n);
+                let f = Frame::new(Style::Grid, w, h, [0.0, 34.0, 0.0, 90.0], n, Size::Large);
                 let all: Vec<Rect> = (0..n).map(|i| f.card(i, look(&f, 0.0, 1.0))).collect();
                 for (i, a) in all.iter().enumerate() {
                     assert!(a.x >= 0.0 && a.y >= 34.0 && a.x + a.w <= w && a.y + a.h + CAPTION <= h - 90.0, "{w}x{h}, {n}: {a:?}");
@@ -473,8 +474,16 @@ mod tests {
     }
 
     #[test]
+    fn the_size_chosen_makes_every_style_smaller_or_larger() {
+        for style in [Style::Spread, Style::Column, Style::Grid, Style::Ribbon] {
+            let wide = [Size::Small, Size::Medium, Size::Large].map(|s| Frame::new(style, 1920.0, 1080.0, [0.0, 38.0, 0.0, 76.0], 4, s).card.w);
+            assert!(wide[0] < wide[1] * 0.9 && wide[1] < wide[2] * 0.9, "{style:?}: {wide:?}");
+        }
+    }
+
+    #[test]
     fn a_card_of_the_grid_grows_into_the_screen_straight() {
-        let f = Frame::new(Style::Grid, 1920.0, 1080.0, [0.0, 38.0, 0.0, 76.0], 4);
+        let f = Frame::new(Style::Grid, 1920.0, 1080.0, [0.0, 38.0, 0.0, 76.0], 4, Size::Large);
         let middle = |t| { let r = f.card(1, look(&f, 1.0, t)); (r.x + r.w / 2.0, r.y + r.h / 2.0) };
         let (a, b) = (middle(1.0), middle(0.0));
         for t in [0.2, 0.5, 0.8] {
@@ -487,7 +496,7 @@ mod tests {
     fn the_ribbon_fits_and_comes_from_above_the_screen() {
         for (w, h) in [(1920.0, 1080.0), (3440.0, 1440.0), (1080.0, 1920.0), (1280.0, 720.0)] {
             for n in 1..=MOST {
-                let f = Frame::new(Style::Ribbon, w, h, [0.0, 34.0, 0.0, 0.0], n);
+                let f = Frame::new(Style::Ribbon, w, h, [0.0, 34.0, 0.0, 0.0], n, Size::Large);
                 let (s, last) = (f.slab, f.card(n - 1, look(&f, 0.0, 1.0)));
                 assert!(s.x >= 0.0 && s.x + s.w <= w && last.x + last.w <= s.x + s.w - PAD + 0.01 && last.y + last.h < s.y + s.h);
                 assert!(s.y + s.h - f.up(0.0) < 0.0);
@@ -497,7 +506,7 @@ mod tests {
 
     #[test]
     fn arrows_go_through_the_grid_and_stop_at_its_edges() {
-        let f = Frame { cols: 3, ..Frame::new(Style::Grid, 1920.0, 1080.0, [0.0; 4], 5) };
+        let f = Frame { cols: 3, ..Frame::new(Style::Grid, 1920.0, 1080.0, [0.0; 4], 5, Size::Large) };
         let (left, right, up, down) = ((-1.0, 0.0), (1.0, 0.0), (0.0, -1.0), (0.0, 1.0));
         assert_eq!([f.arrow(0, 5, left), f.arrow(2, 5, right), f.arrow(1, 5, down), f.arrow(4, 5, up)], [0, 3, 4, 1]);
         assert_eq!(f.arrow(2, 5, down), 4, "a short last row takes it at its end");

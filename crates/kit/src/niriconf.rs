@@ -396,10 +396,7 @@ fn compositor_with(t: &toml::Table, motion: bool, reduced: bool) -> String {
     if !cursor.is_empty() {
         out.push_str(&format!("cursor {{\n{}\n}}\n\n", cursor.join("\n")));
     }
-    if let Some(z) = niri_text("overview_zoom", "medium") {
-        let zoom = match z.as_str() { "small" => "0.35", "large" => "0.65", _ => "0.5" };
-        out.push_str(&format!("overview {{\n    zoom {zoom}\n}}\n\n"));
-    }
+    out.push_str(&format!("overview {{\n    zoom {}\n}}\n\n", crate::overview::Size::read(t).zoom()));
     let moves = niri_text("motion", "normal").unwrap_or_default();
     // "slow" is from before there was one speed for everything.
     let pace = crate::motion::Speed::read(t).takes(300.0) / 300.0 * if moves == "slow" { 2.0 } else { 1.0 };

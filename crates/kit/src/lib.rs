@@ -37,6 +37,7 @@ pub mod keybinds;
 pub mod modes;
 pub mod motion;
 pub mod optional;
+pub mod overview;
 pub mod rgb;
 pub mod paint;
 pub mod art;

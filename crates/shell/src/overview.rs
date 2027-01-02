@@ -21,6 +21,7 @@ use gtk::{cairo, gdk, gio, glib, graphene, gsk, pango, prelude::*};
 use gtk4_layer_shell::{Edge, KeyboardMode, Layer, LayerShell};
 use kit::corners::{Corner, Panel};
 use kit::motion;
+use kit::overview::Size;
 use kit::palette::Palette;
 use std::cell::RefCell;
 use std::collections::HashMap;
@@ -162,6 +163,7 @@ struct State {
     output: String,
     /// The screen, in the compositor's coordinates.
     screen: Rect,
+    size: Size,
     frame: Frame,
     rounding: f64,
     wallpaper: Option<(gdk::Texture, graphene::Rect)>,
@@ -444,7 +446,8 @@ fn load(st: &Shared, mut windows: Vec<kit::wm::Win>, keep: bool) {
     }
     let top = app.header();
     let [left, right, bottom] = crate::dock::cover(&s.output, (sw, sh));
-    s.frame = Frame::new(s.style, sw, sh, if s.style == Style::Ribbon { [0.0, top, 0.0, 0.0] } else { [left, top, right, bottom] }, s.cards.len());
+    let room = if s.style == Style::Ribbon { [0.0, top, 0.0, 0.0] } else { [left, top, right, bottom] };
+    s.frame = Frame::new(s.style, sw, sh, room, s.cards.len(), s.size);
     let last = s.cards.len().saturating_sub(1) as f64;
     if !keep {
         s.at.set(s.cards.iter().position(|c| c.active).unwrap_or(0) as f64);
@@ -1173,7 +1176,8 @@ impl State {
             paint,
             output,
             screen,
-            frame: Frame::new(style, screen.w, screen.h, [0.0; 4], 1),
+            size: Size::now(),
+            frame: Frame::new(style, screen.w, screen.h, [0.0; 4], 1, Size::Large),
             rounding: 14.0 * app.round(),
             wallpaper,
             blurred,
