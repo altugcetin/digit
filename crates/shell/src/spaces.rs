@@ -809,7 +809,7 @@ impl State {
         s.translate(&graphene::Point::new(rect.x as f32, rect.y as f32));
         s.push_opacity(fade);
         let left = pango::Alignment::Left;
-        draw::text(s, &self.paint, cfg, "Workspaces", 16.0, Face::Text(600), pal.ink_main, PAD + 2.0, 27.0, 200.0, left);
+        draw::text(s, &self.paint, cfg, "Overview", 16.0, Face::Text(600), pal.ink_main, PAD + 2.0, 27.0, 200.0, left);
         draw::text(s, &self.paint, cfg, &self.output, 13.0, Face::Text(450), pal.ink_faint, w - PAD - 200.0, 27.0, 200.0, pango::Alignment::Right);
         for (i, card) in self.cards.iter().enumerate() {
             let (x, y) = self.card_rect(i);

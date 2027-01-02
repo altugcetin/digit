@@ -64,7 +64,7 @@ fn side(d: keybinds::Dir) -> Option<&'static str> {
 
 /// Whether Hyprland can do what this shortcut does.
 pub fn supports(b: &Bind) -> bool {
-    !matches!(b.act, Act::Window(Win::Snap(_) | Win::PresetWidth | Win::Overview | Win::Center))
+    !matches!(b.act, Act::Window(Win::Snap(_) | Win::PresetWidth | Win::Center))
 }
 
 /// `b`'s action as Lua. `across`: workspaces lie side by side, so left and right reach them at
@@ -141,7 +141,7 @@ fn action(b: &Bind, across: bool) -> Option<String> {
             Win::Scratchpad => "hl.dsp.workspace.toggle_special(\"scratchpad\")".into(),
             Win::ToScratchpad => "hl.dsp.window.move({ workspace = \"special:scratchpad\" })".into(),
             // Unsupported actions stay out of Hyprland's file.
-            Win::Snap(_) | Win::PresetWidth | Win::Overview | Win::Center => return None,
+            Win::Snap(_) | Win::PresetWidth | Win::Center => return None,
         },
     })
 }

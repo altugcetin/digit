@@ -135,7 +135,7 @@ fn shortcuts() -> gtk::Widget {
         ("control", "Control center"),
         ("clipboard", "Clipboard history"),
         ("windows", "Switch windows"),
-        ("spaces", "Workspaces"),
+        ("spaces", "Overview"),
         ("layouts", "Window layouts"),
         ("snap", "Screenshot an area"),
         ("files", "Files"),

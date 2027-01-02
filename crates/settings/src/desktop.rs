@@ -1293,7 +1293,7 @@ fn notch(body: &gtk::Box, t: &toml::Table) {
     toggle(&notch, "battery_full", "Battery percentage in the bar", "", "battery_percent", prefs::get_bool(t, "battery_percent", false));
     // One choice for every panel that opens from the notch, the corners and the date.
     const CLOSE: [&str; 4] = ["notch_close", "spaces_close", "control_close", "calendar_close"];
-    let (row, end) = ui::row(Some("close_fullscreen"), "Panels close", "The open notch, Workspaces, Control Center and the calendar");
+    let (row, end) = ui::row(Some("close_fullscreen"), "Panels close", "The open notch, Overview, Control Center and the calendar");
     let at = if prefs::get_str(t, "notch_close", "leave") == "click" { 1 } else { 0 };
     end.append(&ui::segmented(&["Pointer leaves", "Click elsewhere"], at, |i| {
         let value = if i == 1 { "click" } else { "leave" };
@@ -1380,9 +1380,9 @@ fn logo(card: &gtk::Box, t: &toml::Table) {
     mark.enable_when(&tint, |v| v == "custom");
 }
 
-/// The workspace pill and the Workspaces panel.
+/// The workspace pill and the overview.
 fn workspaces(body: &gtk::Box, t: &toml::Table) {
-    let card = section(body, "Workspaces");
+    let card = section(body, "Overview");
     const SPACES: [(&str, &str); 3] = [("switch", "While switching"), ("always", "Always"), ("notch", "In the notch")];
     let current = prefs::get_str(t, "menubar_spaces", "notch");
     let items = SPACES.iter().map(|(v, name)| (*name, kit::pictures::menubar_spaces(v).upcast())).collect();
@@ -1396,10 +1396,10 @@ fn workspaces(body: &gtk::Box, t: &toml::Table) {
     if styles.len() > 1 {
         let current = prefs::get_str(t, "spaces_style", "spread");
         let items = styles.iter().map(|(v, name)| (*name, kit::pictures::workspaces(v).upcast())).collect();
-        tiles(&card, "overview", "Workspaces open as", "All but the panel show their windows live", items, styles.iter().position(|s| s.0 == current).unwrap_or(0), move |i| save("spaces_style", toml::Value::String(styles[i].0.into())));
+        tiles(&card, "overview", "Overview style", "All but the panel show their windows live", items, styles.iter().position(|s| s.0 == current).unwrap_or(0), move |i| save("spaces_style", toml::Value::String(styles[i].0.into())));
     }
     let always = t.get("spaces_always").and_then(toml::Value::as_integer).unwrap_or(0).clamp(0, 10).to_string();
-    choice(&card, "push_pin", "Always show", "Even when they're empty", "spaces_always", &[("0", "Used only"), ("2", "1–2"), ("3", "1–3"), ("4", "1–4"), ("5", "1–5"), ("6", "1–6"), ("7", "1–7"), ("8", "1–8"), ("9", "1–9"), ("10", "1–10")], &always);
+    choice(&card, "push_pin", "Workspaces always shown", "Even when they're empty", "spaces_always", &[("0", "Used only"), ("2", "1–2"), ("3", "1–3"), ("4", "1–4"), ("5", "1–5"), ("6", "1–6"), ("7", "1–7"), ("8", "1–8"), ("9", "1–9"), ("10", "1–10")], &always);
 }
 
 /// What each screen corner opens, set on a picture of a screen: each corner is a button that

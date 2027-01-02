@@ -117,7 +117,6 @@ fn action(b: &Bind) -> Option<String> {
             Win::MoveStepWorkspace(_) => "move-column-to-workspace-up;".into(),
             Win::Group => "toggle-column-tabbed-display;".into(),
             Win::PresetWidth => "switch-preset-column-width;".into(),
-            Win::Overview => "toggle-overview;".into(),
             Win::Center => "center-column;".into(),
             // Moving and resizing with Super and the mouse is built into niri; it has no pinned
             // windows, minimization, pseudotiling or scratchpad.

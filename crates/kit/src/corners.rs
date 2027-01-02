@@ -44,7 +44,7 @@ impl Panel {
     pub const fn label(self) -> &'static str {
         match self {
             Self::None => "Nothing",
-            Self::Workspaces => "Workspaces",
+            Self::Workspaces => "Overview",
             Self::Control => "Control Center",
             Self::Desktop => "Show desktop",
         }

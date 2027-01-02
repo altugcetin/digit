@@ -72,7 +72,6 @@ pub enum Win {
     /// niri: step the column through its preset widths.
     PresetWidth,
     /// niri: zoom out to every workspace at once.
-    Overview,
     /// niri: bring the focused column to the middle of the screen.
     Center,
 }
@@ -183,7 +182,7 @@ pub fn defaults() -> Vec<Bind> {
         bind("clipboard", "Shell", "Clipboard history", "ALT + V", ctl("key clipboard"), n, false),
         bind("control", "Shell", "Control Center", "ALT + C, XF86NotificationCenter", ctl("key control"), n, false),
         bind("gamebar", "Shell", "Game Bar", "ALT + Z", ctl("gamebar toggle"), n, false),
-        bind("spaces", "Shell", "Workspaces", "SUPER + TAB", ctl("key spaces"), n, false),
+        bind("spaces", "Shell", "Overview", "SUPER + TAB", ctl("key spaces"), n, false),
         bind("windows", "Shell", "Switch windows", "ALT + TAB", ctl("key windows"), n, false),
         bind("windows-back", "Shell", "Switch windows backwards", "ALT + SHIFT + TAB", ctl("key windows-back"), n, false),
         bind("app-windows", "Shell", "Switch this app's windows", "", ctl("key app-windows"), n, false),
@@ -233,7 +232,6 @@ pub fn defaults() -> Vec<Bind> {
         bind("scratchpad", "Workspaces", "Show or hide the scratchpad", "SUPER + GRAVE", Act::Window(Win::Scratchpad), n, true),
         bind("to-scratchpad", "Workspaces", "Move window to the scratchpad", "SUPER + SHIFT + GRAVE", Act::Window(Win::ToScratchpad), n, true),
         bind("column-width", "Windows", "Cycle the column width", "SUPER + R", Act::Window(Win::PresetWidth), n, true),
-        bind("overview", "Workspaces", "Overview of all workspaces", "SUPER + O", Act::Window(Win::Overview), n, true),
         bind("center", "Windows", "Center the column", "", Act::Window(Win::Center), n, true),
         bind("window-next", "Windows", "Next window", "SUPER + SHIFT + mouse_down", Act::Window(Win::StepWindow(1)), n, true),
         bind("window-prev", "Windows", "Previous window", "SUPER + SHIFT + mouse_up", Act::Window(Win::StepWindow(-1)), n, true),

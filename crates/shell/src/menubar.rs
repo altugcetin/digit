@@ -104,13 +104,14 @@ fn blocking(f: impl FnOnce() + Send + 'static) {
 pub fn system(app: &Rc<App>, monitor: Option<gdk::Monitor>, x: f64, y: f64) {
     // The keys each one is on now, as set in Settings > Keyboard.
     let keys = |id: &str| kit::keybinds::shown(id).unwrap_or_default();
+    let (overview, output) = (app.clone(), monitor.as_ref().map(kit::screens::name));
     let rows = vec![
         Row::item("About This Computer", || spawn(&["digit-settings", "overview"])),
         Row::Sep,
         Row::item("System Settings…", || spawn(&["digit-settings"])).hint(&keys("settings")),
         Row::item("App Store…", || spawn(&["digit-store"])),
         Row::item("Files", || spawn(&["digit-files"])).hint(&keys("files")),
-        Row::item("Show All Windows", || blocking(crate::compositor::overview)).hint(&keys("overview")).off(kit::wm::which() == kit::wm::Wm::Hyprland),
+        Row::item("Overview", move || crate::spaces::show_on(&overview, output.clone())).hint(&keys("spaces")),
         Row::Sep,
         Row::item("Welcome Tour…", || spawn(&["digit-settings", "welcome"])),
         Row::Sep,
