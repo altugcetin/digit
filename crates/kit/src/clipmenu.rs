@@ -7,13 +7,13 @@ use crate::{prefs, terminal, wm};
 pub const AT: &str = "clipboard_at";
 pub const PASTE: &str = "clipboard_paste";
 
-/// Whether it can open at the pointer here: only Hyprland says where that is.
+/// Whether it can open at the pointer here: niri only says where that is since 26.12.
 pub fn offered() -> bool {
-    wm::which() == wm::Wm::Hyprland
+    wm::pictured()
 }
 
 pub fn at_pointer(t: &toml::Table) -> bool {
-    offered() && prefs::text(t, AT, "spotlight") == "pointer"
+    prefs::text(t, AT, "spotlight") == "pointer" && offered()
 }
 
 pub fn pastes(t: &toml::Table) -> bool {

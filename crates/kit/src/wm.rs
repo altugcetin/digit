@@ -184,7 +184,8 @@ pub fn windows() -> Vec<Win> {
     list(false)
 }
 
-/// Whether the compositor hands out pictures of single windows, as niri does since 26.12.
+/// Whether the compositor hands out pictures of single windows, and tells where the pointer is, as
+/// niri does since 26.12.
 pub fn pictured() -> bool {
     match which() {
         Wm::Niri => niri(json!("Version")).is_some_and(|v| since(&text(&v, "Version"), (26, 12))),

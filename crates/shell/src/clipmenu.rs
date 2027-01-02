@@ -160,7 +160,8 @@ pub fn toggle(app: &Rc<App>) {
     let target = app.running.borrow().iter().find(|w| w.focused).map(|w| (w.id, w.app_id.clone()));
     let app = app.clone();
     glib::spawn_future_local(async move {
-        let at = gio::spawn_blocking(kit::wm::pointer).await.ok().flatten();
+        let ask = if crate::compositor::niri_running() { crate::cursorpos::read } else { kit::wm::pointer };
+        let at = gio::spawn_blocking(ask).await.ok().flatten();
         if ASKED.get() == asked && current().is_none() {
             show(&app, at, target);
         }

@@ -18,6 +18,7 @@ mod chart;
 mod child;
 mod clip;
 mod clipmenu;
+mod cursorpos;
 mod compositor;
 mod config;
 mod confignote;
