@@ -159,6 +159,18 @@ pub fn focus_after_panel(id: u64) {
     }
 }
 
+/// For a panel that gives up the keyboard but stays until the window has the focus.
+pub fn focus_once_free(id: u64) {
+    hold_focus();
+    for _ in 0..15 {
+        focus(id);
+        if focused_id() == Some(id) {
+            return;
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+}
+
 pub fn overview() {
     match kit::wm::which() {
         kit::wm::Wm::Niri => {

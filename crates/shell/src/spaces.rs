@@ -159,7 +159,8 @@ fn get(app: &Rc<App>) -> Shared {
 /// windows since 26.12.
 fn style(app: &App) -> Option<crate::overview::Style> {
     let niri = compositor::niri_running();
-    crate::overview::Style::read(&app.prefs.borrow().spaces_style, niri).filter(|_| !niri || crate::winshot::able())
+    let down = kit::overview::vertical(&kit::prefs::read(), niri);
+    crate::overview::Style::read(&app.prefs.borrow().spaces_style, down).filter(|_| !niri || crate::winshot::able())
 }
 
 /// Opens or closes niri's own overview where that's what is chosen; false elsewhere.

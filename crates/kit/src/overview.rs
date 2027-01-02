@@ -1,6 +1,23 @@
-//! How large workspaces are in the overview, digit's and niri's own.
+//! How workspaces are shown in the overview: how large, digit's and niri's own, and for Spread which
+//! way they go on and whether all of them are beside it too.
 
 pub const SIZE: &str = "overview_size";
+pub const DIRECTION: &str = "overview_direction";
+pub const STRIP: &str = "overview_strip";
+
+/// Whether Spread has workspaces below each other. Unless chosen they are on niri, as in its own.
+pub fn vertical(t: &toml::Table, niri: bool) -> bool {
+    match t.get(DIRECTION).and_then(toml::Value::as_str) {
+        Some("vertical") => true,
+        Some("horizontal") => false,
+        _ => niri,
+    }
+}
+
+/// Whether Spread has all workspaces small beside the large one.
+pub fn strip(t: &toml::Table) -> bool {
+    crate::prefs::flag(t, STRIP, true)
+}
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Size {
@@ -53,6 +70,14 @@ impl Size {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn spread_goes_down_on_niri_and_across_on_hyprland_unless_chosen() {
+        let t = |s: &str| s.parse::<toml::Table>().unwrap();
+        assert!(vertical(&t(""), true) && !vertical(&t(""), false));
+        assert!(vertical(&t("overview_direction = \"vertical\""), false) && !vertical(&t("overview_direction = \"horizontal\""), true));
+        assert!(strip(&t("")) && !strip(&t("overview_strip = false")));
+    }
 
     #[test]
     fn the_size_set_for_niri_still_counts_until_another_is_chosen() {

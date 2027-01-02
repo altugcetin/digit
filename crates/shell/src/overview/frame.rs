@@ -6,10 +6,10 @@ use kit::overview::Size;
 /// How they open (see `spaces_style` in the preferences).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Style {
-    /// One in the middle with its windows side by side, and all in a strip above.
+    /// One in the middle with its windows side by side, and the others beside it.
     Spread,
-    /// Spread on niri, like its own overview: below each other, with their windows in the rows
-    /// they are in, which go on past the card.
+    /// Spread from top to bottom. Windows in columns stay in their row, which goes on past the card,
+    /// as in niri's own overview.
     Column,
     /// All of them at once.
     Grid,
@@ -18,10 +18,11 @@ pub enum Style {
 }
 
 impl Style {
-    /// None for the panel. Elsewhere than on niri its own overview comes down to the default.
-    pub fn read(name: &str, niri: bool) -> Option<Self> {
+    /// None for the panel; Spread goes `down` or across. Elsewhere than on niri its own overview
+    /// comes down to the default.
+    pub fn read(name: &str, down: bool) -> Option<Self> {
         match name {
-            "spread" | "niri" => Some(if niri { Self::Column } else { Self::Spread }),
+            "spread" | "niri" => Some(if down { Self::Column } else { Self::Spread }),
             "grid" => Some(Self::Grid),
             "ribbon" => Some(Self::Ribbon),
             _ => None,
@@ -34,7 +35,7 @@ impl Style {
     }
 }
 
-/// The strip's gaps and how far it is from the bar, and the card from the strip and the dock.
+/// The strip's gaps and how far it is from the edge, and the card from the strip and the dock.
 const MINI_GAP: f64 = 14.0;
 const STRIP_TOP: f64 = 16.0;
 const CARD_TOP: f64 = 24.0;
@@ -47,6 +48,8 @@ const BETWEEN: f64 = 0.1;
 const GRID_GAP: f64 = 36.0;
 const RIBBON_GAP: f64 = 14.0;
 pub const CAPTION: f64 = 30.0;
+/// How far the strip beside a column is from the edges of what it lies on: rows go on under it.
+const STRIP_PAD: f64 = 10.0;
 /// The ribbon's padding, how far it is from the bar, and how wide its cards are at most.
 const PAD: f64 = 16.0;
 const RIBBON_TOP: f64 = 10.0;
@@ -80,23 +83,24 @@ pub struct Frame {
     style: Style,
     /// The middle card once it's open.
     pub card: Rect,
-    strip_y: f64,
+    /// How far the strip is from the top, or from the left beside a column; None without one.
+    strip: Option<f64>,
     pub mini: (f64, f64),
     /// The grid's and the ribbon's cards, and how many are in a row.
     cells: Vec<Rect>,
     pub cols: usize,
-    /// What the ribbon lies on.
+    /// What the ribbon lies on, or the strip beside a column.
     pub slab: Rect,
 }
 
 impl Frame {
-    pub fn new(style: Style, w: f64, h: f64, room: [f64; 4], n: usize, size: Size) -> Self {
+    pub fn new(style: Style, w: f64, h: f64, room: [f64; 4], n: usize, size: Size, strip: bool) -> Self {
         let n = n.max(1);
         let none = Rect { x: 0.0, y: 0.0, w: 0.0, h: 0.0 };
-        let mut frame = Self { w, h, style, card: none, strip_y: 0.0, mini: (0.0, 0.0), cells: Vec::new(), cols: n, slab: none };
+        let mut frame = Self { w, h, style, card: none, strip: None, mini: (0.0, 0.0), cells: Vec::new(), cols: n, slab: none };
         match style {
-            Style::Spread => frame.spread(room, n, size.share()),
-            Style::Column => frame.column(room, size.zoom()),
+            Style::Spread => frame.spread(room, n, size.share(), strip),
+            Style::Column => frame.column(room, n, size.zoom(), strip),
             Style::Grid => frame.grid(room, n, size.share()),
             // Large is as much more here as small is less.
             Style::Ribbon => frame.ribbon(room, n, size.share() / Size::Medium.share()),
@@ -104,13 +108,13 @@ impl Frame {
         frame
     }
 
-    fn spread(&mut self, [left, top, right, bottom]: [f64; 4], n: usize, share: f64) {
+    fn spread(&mut self, [left, top, right, bottom]: [f64; 4], n: usize, share: f64, strip: bool) {
         let (w, h, n) = (self.w, self.h, n as f64);
         let fits = (w - left - right - 2.0 * GAP - (n - 1.0) * MINI_GAP) / n;
         let mw = (h * 0.082 * w / h).min(fits).max(1.0).round();
         self.mini = (mw, (mw * h / w).round());
-        self.strip_y = (top + STRIP_TOP).round();
-        let y = self.strip_y + self.mini.1 + CARD_TOP;
+        self.strip = strip.then_some((top + STRIP_TOP).round());
+        let y = self.strip.map_or(top, |y| y + self.mini.1) + CARD_TOP;
         let ch = (h - bottom - CARD_BOTTOM - y).max(h * 0.2);
         // Room for the neighbours to peek in.
         let cw = ((ch * w / h).min((w - left - right) * 0.78) * share).round();
@@ -118,13 +122,20 @@ impl Frame {
         self.card = Rect { x: (left + (w - left - right - cw) / 2.0).round(), y: (y + (ch - fit) / 2.0).round(), w: cw, h: fit };
     }
 
-    fn column(&mut self, [left, top, right, bottom]: [f64; 4], zoom: f64) {
+    fn column(&mut self, [left, top, right, bottom]: [f64; 4], n: usize, zoom: f64, strip: bool) {
         let (w, h) = (self.w, self.h);
+        let fits = (h - top - bottom - 2.0 * (STRIP_TOP + STRIP_PAD) - (n - 1) as f64 * MINI_GAP) / n as f64;
+        let mh = (h * 0.082).min(fits).max(1.0).round();
+        self.mini = ((mh * w / h).round(), mh);
+        self.strip = strip.then_some((left + STRIP_TOP + STRIP_PAD).round());
         // Room for those above and below to peek in.
         let ch = (h * zoom).min((h - top - bottom) * 0.76);
         let cw = (ch * w / h).round();
         let fit = (cw * h / w).round();
         self.card = Rect { x: (left + (w - left - right - cw) / 2.0).round(), y: (top + (h - top - bottom - fit) / 2.0).round(), w: cw, h: fit };
+        if let (Some(a), Some(b)) = (self.mini(0, n), self.mini(n - 1, n)) {
+            self.slab = Rect { x: a.x - STRIP_PAD, y: a.y - STRIP_PAD, w: a.w + 2.0 * STRIP_PAD, h: b.y + b.h - a.y + 2.0 * STRIP_PAD };
+        }
     }
 
     /// How far it is from one card to the next.
@@ -132,10 +143,12 @@ impl Frame {
         if self.style == Style::Column { self.card.h * (1.0 + BETWEEN) } else { self.card.w }
     }
 
-    /// The left and right edge of the screen, as seen from a card as large as it.
+    /// The left and right edge of what can be seen beside the strip, from a card as large as the
+    /// screen.
     pub fn sight(&self) -> (f64, f64) {
         let k = self.card.w / self.w;
-        (-self.card.x / k, (self.w - self.card.x) / k)
+        let left = self.strip.filter(|_| self.style == Style::Column).map_or(0.0, |_| self.slab.x + self.slab.w);
+        ((left - self.card.x) / k, (self.w - self.card.x) / k)
     }
 
     /// As many in a row as lets the cards be largest, in the middle of what's free.
@@ -220,12 +233,15 @@ impl Frame {
 
     /// Its place in the strip, where there is one.
     pub fn mini(&self, i: usize, n: usize) -> Option<Rect> {
-        if self.style != Style::Spread {
-            return None;
+        let from = self.strip?;
+        if self.style == Style::Column {
+            let all = n as f64 * self.mini.1 + n.saturating_sub(1) as f64 * MINI_GAP;
+            let middle = self.card.y + self.card.h / 2.0;
+            return Some(Rect { x: from, y: (middle - all / 2.0 + i as f64 * (self.mini.1 + MINI_GAP)).round(), w: self.mini.0, h: self.mini.1 });
         }
         let all = n as f64 * self.mini.0 + n.saturating_sub(1) as f64 * MINI_GAP;
         let middle = self.card.x + self.card.w / 2.0;
-        Some(Rect { x: (middle - all / 2.0 + i as f64 * (self.mini.0 + MINI_GAP)).round(), y: self.strip_y, w: self.mini.0, h: self.mini.1 })
+        Some(Rect { x: (middle - all / 2.0 + i as f64 * (self.mini.0 + MINI_GAP)).round(), y: from, w: self.mini.0, h: self.mini.1 })
     }
 
     /// The card an arrow key goes to from `at`, of `n`.
@@ -366,11 +382,11 @@ mod tests {
     fn the_middle_card_starts_as_the_screen_and_leaves_room_around_it() {
         for (w, h) in [(1920.0, 1080.0), (3440.0, 1440.0), (1080.0, 1920.0), (1280.0, 720.0)] {
             for n in 1..=MOST {
-                let f = Frame::new(Style::Spread, w, h, [0.0, 34.0, 0.0, 90.0], n, Size::Large);
+                let f = Frame::new(Style::Spread, w, h, [0.0, 34.0, 0.0, 90.0], n, Size::Large, true);
                 assert_eq!(f.card(2, look(&f, 2.0, 0.0)), rect(0.0, 0.0, w, h));
                 let c = f.card(2, look(&f, 2.0, 1.0));
                 assert!((c.w / c.h - w / h).abs() < 0.02, "{w}x{h}: {c:?}");
-                assert!(c.y >= f.strip_y + f.mini.1 && c.y + c.h <= h - 90.0 && c.x > GAP, "{w}x{h}: {c:?}");
+                assert!(c.y >= f.strip.unwrap() + f.mini.1 && c.y + c.h <= h - 90.0 && c.x > GAP, "{w}x{h}: {c:?}");
                 // Its neighbours are off the screen to begin with, and peek in at the end.
                 assert!(f.card(3, look(&f, 2.0, 0.0)).x >= w && f.card(3, look(&f, 2.0, 1.0)).x < w);
                 assert!(f.mini(0, n).unwrap().x >= 0.0 && f.mini(n - 1, n).unwrap().x + f.mini.0 <= w, "{w}x{h}, {n}");
@@ -381,14 +397,28 @@ mod tests {
     #[test]
     fn a_column_starts_as_the_screen_with_the_others_above_and_below() {
         for (w, h, size) in [(1920.0, 1080.0, Size::Large), (3440.0, 1440.0, Size::Medium), (1080.0, 1920.0, Size::Small), (1280.0, 720.0, Size::Large)] {
-            let f = Frame::new(Style::Column, w, h, [0.0, 38.0, 0.0, 76.0], 5, size);
+            let f = Frame::new(Style::Column, w, h, [0.0, 38.0, 0.0, 76.0], 5, size, true);
             assert_eq!(f.card(2, look(&f, 2.0, 0.0)), rect(0.0, 0.0, w, h));
             assert!(f.card(3, look(&f, 2.0, 0.0)).y >= h && f.card(1, look(&f, 2.0, 0.0)).y + h <= 0.0);
             let [above, c, below] = [1, 2, 3].map(|i| f.card(i, look(&f, 2.0, 1.0)));
             assert!((c.w / c.h - w / h).abs() < 0.02 && c.x == above.x);
             assert!(above.y + above.h < c.y && above.y + above.h > 38.0 && below.y > c.y + c.h && below.y < h - 76.0, "{w}x{h}: {above:?} {below:?}");
-            assert!(f.mini(0, 5).is_none());
+            // The strip is beside it, all of it in sight, and windows aren't brought in under it.
+            let (first, last) = (f.mini(0, 5).unwrap(), f.mini(4, 5).unwrap());
+            assert!(first.x >= 0.0 && first.y >= 38.0 && last.y + last.h <= h - 76.0 && first.x + first.w < c.x, "{w}x{h}: {first:?} {last:?} {c:?}");
+            assert!(f.slab.y >= 38.0 && f.slab.y + f.slab.h <= h - 76.0 && f.slab.x + f.slab.w < c.x);
+            assert!((c.x + f.sight().0 * c.w / w - f.slab.x - f.slab.w).abs() < 1e-6);
         }
+    }
+
+    #[test]
+    fn without_the_strip_there_is_more_room_across_and_the_same_down() {
+        let of = |style, strip| Frame::new(style, 1920.0, 1080.0, [0.0, 38.0, 0.0, 76.0], 4, Size::Large, strip);
+        for style in [Style::Spread, Style::Column] {
+            assert!(of(style, true).mini(0, 4).is_some() && of(style, false).mini(0, 4).is_none());
+        }
+        assert!(of(Style::Spread, false).card.h > of(Style::Spread, true).card.h && of(Style::Spread, false).card.y > 38.0);
+        assert_eq!(of(Style::Column, false).card, of(Style::Column, true).card);
     }
 
     #[test]
@@ -458,7 +488,7 @@ mod tests {
     fn the_grid_shows_all_cards_apart_and_grows_out_of_the_one_in_front() {
         for (w, h) in [(1920.0, 1080.0), (3440.0, 1440.0), (1080.0, 1920.0), (1280.0, 720.0)] {
             for n in 1..=MOST {
-                let f = Frame::new(Style::Grid, w, h, [0.0, 34.0, 0.0, 90.0], n, Size::Large);
+                let f = Frame::new(Style::Grid, w, h, [0.0, 34.0, 0.0, 90.0], n, Size::Large, true);
                 let all: Vec<Rect> = (0..n).map(|i| f.card(i, look(&f, 0.0, 1.0))).collect();
                 for (i, a) in all.iter().enumerate() {
                     assert!(a.x >= 0.0 && a.y >= 34.0 && a.x + a.w <= w && a.y + a.h + CAPTION <= h - 90.0, "{w}x{h}, {n}: {a:?}");
@@ -476,14 +506,14 @@ mod tests {
     #[test]
     fn the_size_chosen_makes_every_style_smaller_or_larger() {
         for style in [Style::Spread, Style::Column, Style::Grid, Style::Ribbon] {
-            let wide = [Size::Small, Size::Medium, Size::Large].map(|s| Frame::new(style, 1920.0, 1080.0, [0.0, 38.0, 0.0, 76.0], 4, s).card.w);
+            let wide = [Size::Small, Size::Medium, Size::Large].map(|s| Frame::new(style, 1920.0, 1080.0, [0.0, 38.0, 0.0, 76.0], 4, s, true).card.w);
             assert!(wide[0] < wide[1] * 0.9 && wide[1] < wide[2] * 0.9, "{style:?}: {wide:?}");
         }
     }
 
     #[test]
     fn a_card_of_the_grid_grows_into_the_screen_straight() {
-        let f = Frame::new(Style::Grid, 1920.0, 1080.0, [0.0, 38.0, 0.0, 76.0], 4, Size::Large);
+        let f = Frame::new(Style::Grid, 1920.0, 1080.0, [0.0, 38.0, 0.0, 76.0], 4, Size::Large, true);
         let middle = |t| { let r = f.card(1, look(&f, 1.0, t)); (r.x + r.w / 2.0, r.y + r.h / 2.0) };
         let (a, b) = (middle(1.0), middle(0.0));
         for t in [0.2, 0.5, 0.8] {
@@ -496,7 +526,7 @@ mod tests {
     fn the_ribbon_fits_and_comes_from_above_the_screen() {
         for (w, h) in [(1920.0, 1080.0), (3440.0, 1440.0), (1080.0, 1920.0), (1280.0, 720.0)] {
             for n in 1..=MOST {
-                let f = Frame::new(Style::Ribbon, w, h, [0.0, 34.0, 0.0, 0.0], n, Size::Large);
+                let f = Frame::new(Style::Ribbon, w, h, [0.0, 34.0, 0.0, 0.0], n, Size::Large, true);
                 let (s, last) = (f.slab, f.card(n - 1, look(&f, 0.0, 1.0)));
                 assert!(s.x >= 0.0 && s.x + s.w <= w && last.x + last.w <= s.x + s.w - PAD + 0.01 && last.y + last.h < s.y + s.h);
                 assert!(s.y + s.h - f.up(0.0) < 0.0);
@@ -506,7 +536,7 @@ mod tests {
 
     #[test]
     fn arrows_go_through_the_grid_and_stop_at_its_edges() {
-        let f = Frame { cols: 3, ..Frame::new(Style::Grid, 1920.0, 1080.0, [0.0; 4], 5, Size::Large) };
+        let f = Frame { cols: 3, ..Frame::new(Style::Grid, 1920.0, 1080.0, [0.0; 4], 5, Size::Large, true) };
         let (left, right, up, down) = ((-1.0, 0.0), (1.0, 0.0), (0.0, -1.0), (0.0, 1.0));
         assert_eq!([f.arrow(0, 5, left), f.arrow(2, 5, right), f.arrow(1, 5, down), f.arrow(4, 5, up)], [0, 3, 4, 1]);
         assert_eq!(f.arrow(2, 5, down), 4, "a short last row takes it at its end");

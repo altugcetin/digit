@@ -551,7 +551,10 @@ pub fn wallpapers(layout: &'static str) -> gtk::DrawingArea {
 /// around it, all in a "grid", or in a "ribbon" at the top. On niri the large one has the others
 /// above and below, as "niri" has in its own overview.
 pub fn workspaces(style: &'static str) -> gtk::DrawingArea {
-    surface_tile(move |_, cr| {
+    let a = surface_tile(move |_, cr| {
+        // These change beside it.
+        let prefs = crate::prefs::read();
+        let (down, strip) = (crate::overview::vertical(&prefs, crate::wm::which() == crate::wm::Wm::Niri), crate::overview::strip(&prefs));
         // The windows of each, from its corner and as parts of it.
         const SPACES: [&[[f64; 4]]; 4] = [&[[0.05, 0.08, 0.55, 0.84], [0.64, 0.08, 0.31, 0.38], [0.64, 0.54, 0.31, 0.38]], &[[0.05, 0.08, 0.9, 0.84]], &[[0.05, 0.08, 0.43, 0.84], [0.52, 0.08, 0.43, 0.84]], &[[0.22, 0.2, 0.56, 0.6]]];
         let fill = |x: f64, y: f64, w: f64, h: f64, r: f64, (shade, a): (f64, f64)| {
@@ -577,7 +580,7 @@ pub fn workspaces(style: &'static str) -> gtk::DrawingArea {
         let _ = cr.set_source(&sky);
         let _ = cr.paint();
         match style {
-            "niri" | "spread" if crate::wm::which() == crate::wm::Wm::Niri => {
+            "niri" | "spread" if style == "niri" || down => {
                 let w = TW * if style == "niri" { 0.46 } else { 0.52 };
                 let (h, x) = (w * 0.5625, (TW - w) / 2.0);
                 if style == "niri" {
@@ -593,11 +596,14 @@ pub fn workspaces(style: &'static str) -> gtk::DrawingArea {
                         fill(x + w + 1.0, y + 0.08 * h, w * 0.4, h * 0.84, 1.5, (1.0, 0.6));
                     }
                 }
+                for i in (0..4).filter(|_| strip && style != "niri") {
+                    space(i, 4.0, TH / 2.0 - 16.5 + i as f64 * 8.75, 12.0, 6.75, 1.2, i == 0);
+                }
             }
             "spread" => {
                 let w = TW * 0.62;
-                let (x, y) = ((TW - w) / 2.0, TH - w * 0.5625 - 5.0);
-                for i in 0..4 {
+                let (x, y) = ((TW - w) / 2.0, if strip { TH - w * 0.5625 - 5.0 } else { (TH - w * 0.5625) / 2.0 });
+                for i in (0..4).filter(|_| strip) {
                     space(i, TW / 2.0 - 27.0 + i as f64 * 14.0, 4.0, 12.0, 6.75, 1.2, i == 0);
                 }
                 for side in [x - w - 4.0, x + w + 4.0] {
@@ -636,7 +642,9 @@ pub fn workspaces(style: &'static str) -> gtk::DrawingArea {
                 }
             }
         }
-    })
+    });
+    LIVE.with(|l| l.borrow_mut().push(a.downgrade()));
+    a
 }
 
 /// The wallpaper picker as it looks in each style: a row of "slanted" pictures or "rectangle"s,

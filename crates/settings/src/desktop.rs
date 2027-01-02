@@ -38,6 +38,8 @@ pub(crate) fn save_many(values: &[(&str, toml::Value)]) -> bool {
         glib::idle_add_local_once(crate::reload_reductions);
     } else if values.iter().any(|(key, _)| *key == Speed::KEY || Part::ALL.iter().any(|p| p.key() == *key)) {
         kit::motion::refresh();
+    } else if values.iter().any(|(key, _)| matches!(*key, kit::overview::DIRECTION | kit::overview::STRIP)) {
+        kit::pictures::redraw_live();
     } else if values.iter().any(|(key, _)| *key == "compositor_motion" || *key == "intro") {
         glib::idle_add_local_once(refresh_controlled);
     }
@@ -1396,7 +1398,19 @@ fn workspaces(body: &gtk::Box, t: &toml::Table) {
     if styles.len() > 1 {
         let current = prefs::get_str(t, "spaces_style", "spread");
         let items = styles.iter().map(|(v, name)| (*name, kit::pictures::workspaces(v).upcast())).collect();
-        tiles(&card, "overview", "Overview style", "All but the panel show their windows live", items, styles.iter().position(|s| s.0 == current).unwrap_or(0), move |i| save("spaces_style", toml::Value::String(styles[i].0.into())));
+        // These two are Spread's alone.
+        let only: Rc<std::cell::RefCell<Vec<gtk::Box>>> = Rc::default();
+        let rows = only.clone();
+        tiles(&card, "overview", "Overview style", "All but the panel show their windows live", items, styles.iter().position(|s| s.0 == current).unwrap_or(0), move |i| {
+            let saved = save("spaces_style", toml::Value::String(styles[i].0.into()));
+            if saved { rows.borrow().iter().for_each(|row| row.set_sensitive(styles[i].0 == "spread")); }
+            saved
+        });
+        let down = kit::overview::vertical(t, kit::wm::which() == kit::wm::Wm::Niri);
+        let direction = choice(&card, "swap_vert", "Spread direction", "", kit::overview::DIRECTION, &[("horizontal", "Horizontal"), ("vertical", "Vertical")], if down { "vertical" } else { "horizontal" });
+        let strip = toggle(&card, "view_sidebar", "All workspaces beside Spread", "Small, above it or on its left", kit::overview::STRIP, kit::overview::strip(t));
+        *only.borrow_mut() = vec![direction.row, strip];
+        only.borrow().iter().for_each(|row| row.set_sensitive(current == "spread"));
     }
     choice(&card, "zoom_out_map", "Workspace size", "", kit::overview::SIZE, &[("small", "Small"), ("medium", "Medium"), ("large", "Large")], kit::overview::Size::read(t).name());
     let always = t.get("spaces_always").and_then(toml::Value::as_integer).unwrap_or(0).clamp(0, 10).to_string();

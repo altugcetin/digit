@@ -59,6 +59,9 @@ pub struct Win {
     pub stable: String,
     /// niri: the column it's tiled in and its place there, from 1.
     pub cell: Option<(u64, u64)>,
+    /// Its workspace is laid out in columns that go on past the screen. On Hyprland only known from
+    /// [`placed`].
+    pub scrolls: bool,
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -230,11 +233,14 @@ fn list(placed: bool) -> Vec<Win> {
                     pid: w.get("pid").and_then(Value::as_u64).map(|p| p as u32),
                     stable: w.get("id")?.as_u64()?.to_string(),
                     cell: w["layout"]["pos_in_scrolling_layout"][0].as_u64().zip(w["layout"]["pos_in_scrolling_layout"][1].as_u64()),
+                    scrolls: true,
                 })
             })
             .collect(),
         Wm::Hyprland => {
             let monitors = hypr_outputs();
+            let spaces = if placed { hypr_json("workspaces").and_then(|v| v.as_array().cloned()).unwrap_or_default() } else { Vec::new() };
+            let scrolls = |id: i64| spaces.iter().any(|w| w.get("id").and_then(Value::as_i64) == Some(id) && text(w, "tiledLayout") == "scrolling");
             let name_of = |id: i64| monitors.iter().find(|m| m.get("id").and_then(Value::as_i64) == Some(id)).map(|m| text(m, "name")).unwrap_or_default();
             hypr_json("clients")
                 .and_then(|v| v.as_array().cloned())
@@ -263,6 +269,7 @@ fn list(placed: bool) -> Vec<Win> {
                         pid: c.get("pid").and_then(Value::as_i64).filter(|p| *p > 0).map(|p| p as u32),
                         stable: text(c, "stableId"),
                         cell: None,
+                        scrolls: scrolls(space),
                     })
                 })
                 .collect()
