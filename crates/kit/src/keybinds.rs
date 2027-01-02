@@ -76,6 +76,22 @@ pub enum Win {
     Center,
 }
 
+impl Win {
+    /// Whether it's for one window, which the overview has under the pointer while it's open. The
+    /// others go to workspaces, which it follows, or belong to the mouse.
+    pub fn aims(self) -> bool {
+        !matches!(self, Self::Workspace(_) | Self::StepWorkspace(_) | Self::Scratchpad | Self::Drag | Self::Resize | Self::Snap(_))
+    }
+}
+
+/// What digit's own shortcut `id` does to windows, if that's what it does.
+pub fn window(id: &str) -> Option<Win> {
+    defaults().into_iter().find(|b| b.id == id).and_then(|b| match b.act {
+        Act::Window(w) => Some(w),
+        _ => None,
+    })
+}
+
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Dir {
     Left,

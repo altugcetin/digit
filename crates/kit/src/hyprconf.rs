@@ -201,6 +201,12 @@ fn render_keybinds_with(binds: &[Bind], across: bool) -> String {
          -- Settings lets keys through to itself while you record a new shortcut; Escape leaves.\n\
          hl.define_submap(\"digit-capture\", function()\n    hl.bind(\"ESCAPE\", hl.dsp.submap(\"reset\"))\nend)\n\n",
     );
+    out.push_str(&format!(
+        "-- While digit's overview is open these are for the window under the pointer there. The focused\n\
+         -- one is somewhere behind it, and Hyprland leaves it focused until the overview closes.\n\
+         local function aimed(id, action)\n    return function()\n        for _, l in ipairs(hl.get_layers({{ namespace = \"digit-overview\" }})) do\n            -- Closing, it has let go of the keyboard.\n            if l.mapped and l.keyboard_interactivity == 1 then\n                hl.dispatch(hl.dsp.exec_cmd({} .. id))\n                return\n            end\n        end\n        run(action)\n    end\nend\n\n",
+        lua_str(&format!("{} key window ", bin().join("digitctl").display()))
+    ));
     // A saved override keeps its keys if a new default lands on the same combination.
     let taken: Vec<_> = binds.iter().filter(|b| supports(b) && (keybinds::changed(&b.id) || b.id.starts_with("custom-"))).map(|b| keybinds::normalize(&b.keys)).collect();
     let mut placed = Vec::new();
@@ -232,7 +238,10 @@ fn render_keybinds_with(binds: &[Bind], across: bool) -> String {
             opts.push("release = true");
         }
         let opts = if opts.is_empty() { String::new() } else { format!(", {{ {} }}", opts.join(", ")) };
-        let act = action(b, across).unwrap();
+        let act = match (&b.act, action(b, across).unwrap()) {
+            (Act::Window(w), act) if w.aims() => format!("aimed({}, {act})", lua_str(&b.id)),
+            (_, act) => act,
+        };
         let keys: &[&str] = if keybinds::super_alone(&b.keys) { &["Super_L", "Super_R"] } else { &[b.keys.as_str()] };
         for keys in keys {
             out.push_str(&format!("bind({}, {act}{opts}) -- {}\n", lua_str(keys), b.label.replace(['\r', '\n'], " ")));
@@ -678,7 +687,7 @@ mod tests {
         let minimize = binds.iter().find(|b| b.id == "minimize").unwrap();
         assert!(supports(minimize));
         let rendered = render_keybinds(std::slice::from_ref(minimize));
-        assert!(rendered.lines().any(|line| line == "bind(\"SUPER + M\", hl.dsp.window.move({ workspace = \"special:minimized\", follow = false })) -- Minimize window"));
+        assert!(rendered.lines().any(|line| line == "bind(\"SUPER + M\", aimed(\"minimize\", hl.dsp.window.move({ workspace = \"special:minimized\", follow = false }))) -- Minimize window"));
         assert!(!crate::niriconf::supports(minimize));
         assert_eq!(crate::niriconf::render_keybinds(&binds), crate::niriconf::render_keybinds(&binds.into_iter().filter(|b| b.id != "minimize").collect::<Vec<_>>()));
     }
@@ -824,6 +833,20 @@ mod tests {
     }
 
     #[test]
+    fn window_shortcuts_are_for_the_overview_while_it_is_open() {
+        let rendered = render_keybinds(&keybinds::defaults());
+        assert!(rendered.contains("bind(\"SUPER + Q\", aimed(\"close\", hl.dsp.window.close()))"));
+        assert!(rendered.contains("/digitctl key window \" .. id"));
+        // It follows the compositor to another workspace by itself, and the mouse's are Hyprland's.
+        assert!(rendered.contains("bind(\"SUPER + 1\", hl.dsp.focus({ workspace = 1 }))"));
+        for b in keybinds::defaults() {
+            let Act::Window(w) = b.act else { continue };
+            assert_eq!(keybinds::window(&b.id), Some(w));
+            assert_eq!(rendered.contains(&format!("aimed(\"{}\", ", b.id)), w.aims() && supports(&b) && !b.keys.is_empty(), "{}", b.id);
+        }
+    }
+
+    #[test]
     fn generated_lua_syntax() {
         use std::process::Command;
         let root = std::env::temp_dir().join(format!("digit-hypr-lua-{}", std::process::id()));
@@ -855,7 +878,7 @@ mod tests {
         assert_eq!(binds.iter().filter(|b| keybinds::normalize(&b.keys) == keybinds::normalize(&pseudo.keys)).count(), 1);
         assert!(supports(pseudo));
         let rendered = render_keybinds(std::slice::from_ref(pseudo));
-        assert!(rendered.lines().any(|line| line == "bind(\"SUPER + SHIFT + V\", hl.dsp.window.pseudo()) -- Pseudotile the window"));
+        assert!(rendered.lines().any(|line| line == "bind(\"SUPER + SHIFT + V\", aimed(\"pseudo\", hl.dsp.window.pseudo())) -- Pseudotile the window"));
         assert!(!crate::niriconf::supports(pseudo));
         assert!(!crate::niriconf::render_keybinds(std::slice::from_ref(pseudo)).contains("Super+Shift+V"));
     }
@@ -918,15 +941,15 @@ mod tests {
     fn workspaces_are_reached_the_way_they_lie() {
         let binds: Vec<_> = keybinds::defaults().into_iter().filter(|b| b.id.starts_with("focus-") || b.id.starts_with("move-") || b.id.starts_with("workspace-") || b.id.starts_with("to-workspace-")).collect();
         let stacked = render_keybinds_with(&binds, false);
-        assert!(stacked.contains("bind(\"SUPER + SHIFT + DOWN\", move_toward(\"down\", 1))"));
-        assert!(stacked.contains("bind(\"SUPER + LEFT\", per_layout({ default = focus_toward(\"left\"), scrolling = hl.dsp.layout(\"focus l\") }))"));
-        assert!(stacked.contains("bind(\"SUPER + SHIFT + LEFT\", per_layout({ default = hl.dsp.window.move({ direction = \"left\" }), scrolling = hl.dsp.layout(\"swapcol l\") }))"));
+        assert!(stacked.contains("bind(\"SUPER + SHIFT + DOWN\", aimed(\"move-down\", move_toward(\"down\", 1)))"));
+        assert!(stacked.contains("bind(\"SUPER + LEFT\", aimed(\"focus-left\", per_layout({ default = focus_toward(\"left\"), scrolling = hl.dsp.layout(\"focus l\") })))"));
+        assert!(stacked.contains("bind(\"SUPER + SHIFT + LEFT\", aimed(\"move-left\", per_layout({ default = hl.dsp.window.move({ direction = \"left\" }), scrolling = hl.dsp.layout(\"swapcol l\") })))"));
         assert!(stacked.contains("bind(\"SUPER + PAGE_DOWN\", step_workspace(1))"));
-        assert!(stacked.contains("bind(\"SUPER + SHIFT + PAGE_UP\", move_step_workspace(-1))"));
+        assert!(stacked.contains("bind(\"SUPER + SHIFT + PAGE_UP\", aimed(\"to-workspace-prev\", move_step_workspace(-1)))"));
         let across = render_keybinds_with(&binds, true);
-        assert!(across.contains("bind(\"SUPER + LEFT\", per_layout({ default = focus_toward(\"left\", -1), scrolling = focus_or_workspace(hl.dsp.layout(\"focus l\"), -1) }))"));
-        assert!(across.contains("bind(\"SUPER + SHIFT + RIGHT\", per_layout({ default = move_toward(\"right\", 1), scrolling = move_or_workspace(hl.dsp.layout(\"swapcol r\"), 1) }))"));
-        assert!(across.contains("bind(\"SUPER + UP\", focus_toward(\"up\"))"));
+        assert!(across.contains("bind(\"SUPER + LEFT\", aimed(\"focus-left\", per_layout({ default = focus_toward(\"left\", -1), scrolling = focus_or_workspace(hl.dsp.layout(\"focus l\"), -1) })))"));
+        assert!(across.contains("bind(\"SUPER + SHIFT + RIGHT\", aimed(\"move-right\", per_layout({ default = move_toward(\"right\", 1), scrolling = move_or_workspace(hl.dsp.layout(\"swapcol r\"), 1) })))"));
+        assert!(across.contains("bind(\"SUPER + UP\", aimed(\"focus-up\", focus_toward(\"up\")))"));
         // Special workspaces have no number: they are skipped, not indexed.
         assert!(stacked.contains("if ws.id then\n            taken[ws.id] = true"));
         assert!(stacked.contains("if ws.id and not ws.special and ws.id > 0"));
@@ -941,7 +964,7 @@ mod tests {
         let binds: Vec<_> = keybinds::defaults().into_iter().filter(|b| matches!(b.id.as_str(), "focus-up" | "workspace-next" | "workspace-prev") || b.id.starts_with("window-")).collect();
         let rendered = render_keybinds_with(&binds, false);
         // The arrows focus, on to the workspace past the last window; the wheel steps workspaces.
-        assert!(rendered.contains("bind(\"SUPER + UP\", focus_toward(\"up\", -1))"));
+        assert!(rendered.contains("bind(\"SUPER + UP\", aimed(\"focus-up\", focus_toward(\"up\", -1)))"));
         assert!(rendered.contains("bind(\"SUPER + mouse_up\", step_workspace(-1))"));
         assert!(rendered.contains("bind(\"SUPER + mouse_down\", step_workspace(1))"));
         assert!(compositor_with(&toml::Table::new(), false, false).contains("binds = { scroll_event_delay = 150 }"));
@@ -949,8 +972,8 @@ mod tests {
         assert!(compositor_with(&toml::Table::new(), false, false).contains("render = { cm_auto_hdr = 0,"));
         let on: toml::Table = toml::from_str("hdr_fullscreen = true").unwrap();
         assert!(compositor_with(&on, false, false).contains("render = { cm_auto_hdr = 1,"));
-        assert!(rendered.contains("bind(\"SUPER + SHIFT + mouse_down\", per_layout({ default = hl.dsp.window.cycle_next({ next = true }), scrolling = hl.dsp.layout(\"focus r\") }))"));
-        assert!(rendered.contains("bind(\"SUPER + SHIFT + mouse_up\", per_layout({ default = hl.dsp.window.cycle_next({ next = false }), scrolling = hl.dsp.layout(\"focus l\") }))"));
+        assert!(rendered.contains("bind(\"SUPER + SHIFT + mouse_down\", aimed(\"window-next\", per_layout({ default = hl.dsp.window.cycle_next({ next = true }), scrolling = hl.dsp.layout(\"focus r\") })))"));
+        assert!(rendered.contains("bind(\"SUPER + SHIFT + mouse_up\", aimed(\"window-prev\", per_layout({ default = hl.dsp.window.cycle_next({ next = false }), scrolling = hl.dsp.layout(\"focus l\") })))"));
     }
 }
 

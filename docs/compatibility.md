@@ -35,6 +35,7 @@ that only reads the older configuration syntax cannot load Digit's Lua files.
 | X11 applications | XWayland | `xwayland-satellite` |
 | Tiling controls | Layout selection and per-workspace layouts | Scrolling columns, widths and centering |
 | Overview with live windows | Spread, Grid and Ribbon | The same from niri 26.12, with Spread from top to bottom, or niri's own overview |
+| Window shortcuts in the overview | For the window under the pointer | The same, once Super, Alt or Ctrl is pressed |
 | Hide the focused window from screen sharing | Menu action or assigned shortcut | Use a window rule |
 | Exclude matching apps from screencasts | Window rule | Window rule |
 | Open an app on a numbered workspace via a rule | Available | Unavailable |

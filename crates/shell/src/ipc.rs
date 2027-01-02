@@ -290,6 +290,14 @@ async fn handle(app: &Rc<App>, words: &[String]) -> String {
                     crate::free::snap(app, &action[5..]);
                     "ok".into()
                 }
+                // Hyprland leaves these to the overview while it's open.
+                "window" => match words.get(2).and_then(|id| kit::keybinds::window(id)) {
+                    Some(act) => {
+                        crate::overview::shortcut(act);
+                        "ok".into()
+                    }
+                    None => "key window needs a window shortcut".into(),
+                },
                 "spaces" => {
                     crate::spaces::cycle(app);
                     "ok".into()

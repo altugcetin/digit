@@ -435,6 +435,40 @@ pub fn close(id: u64) -> bool {
     }
 }
 
+/// Hyprland: does to the window `id` what the shortcut `act` does to the focused one, which stays
+/// where it is. Only for what [`Win::aims`](crate::keybinds::Win::aims) at a window by itself.
+pub fn act_on(id: u64, act: crate::keybinds::Win) -> bool {
+    use crate::keybinds::{Dir, Win as Act};
+    if which() != Wm::Hyprland {
+        return false;
+    }
+    let at = format!("address:0x{id:x}");
+    let (legacy, lua) = match act {
+        Act::Close => return close(id),
+        Act::Minimize => (format!("movetoworkspacesilent special:minimized,{at}"), "window.move({ workspace = \"special:minimized\", follow = false".to_string()),
+        Act::ToScratchpad => (format!("movetoworkspacesilent special:scratchpad,{at}"), "window.move({ workspace = \"special:scratchpad\", follow = false".to_string()),
+        Act::ToMonitor(by) => (format!("movewindow mon:{by:+},silent"), format!("window.move({{ monitor = \"{by:+}\", follow = false")),
+        Act::Float => (format!("togglefloating {at}"), "window.float({ action = \"toggle\"".to_string()),
+        Act::Pseudo => (format!("pseudo {at}"), "window.pseudo({ action = \"toggle\"".to_string()),
+        Act::Pin => (format!("pin {at}"), "window.pin({ action = \"toggle\"".to_string()),
+        Act::Group => ("togglegroup".to_string(), "group.toggle({ toggle = true".to_string()),
+        Act::Maximize => ("fullscreen 1".to_string(), "window.fullscreen({ mode = \"maximized\"".to_string()),
+        Act::Fullscreen => ("fullscreen 0".to_string(), "window.fullscreen({ mode = \"fullscreen\"".to_string()),
+        Act::Move(d) => ("movewindow".to_string(), format!("window.move({{ direction = \"{}\"", d.name())),
+        Act::Grow(d) => {
+            let (x, y) = match d {
+                Dir::Left => (-80, 0),
+                Dir::Right => (80, 0),
+                Dir::Up => (0, -80),
+                Dir::Down => (0, 80),
+            };
+            (format!("resizewindowpixel {x} {y},{at}"), format!("window.resize({{ x = {x}, y = {y}, relative = true"))
+        }
+        _ => return false,
+    };
+    hypr_dispatch(&legacy, &format!("hl.dsp.{lua}, window = \"{at}\" }})"))
+}
+
 pub fn focus_space(id: u64) -> bool {
     match which() {
         Wm::Niri => niri(json!({ "Action": { "FocusWorkspace": { "reference": { "Id": id } } } })).is_some(),

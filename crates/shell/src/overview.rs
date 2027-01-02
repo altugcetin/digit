@@ -21,6 +21,7 @@ use spring::{Hand, Place, Spring, span};
 use gtk::{cairo, gdk, gio, glib, graphene, gsk, pango, prelude::*};
 use gtk4_layer_shell::{Edge, KeyboardMode, Layer, LayerShell};
 use kit::corners::{Corner, Panel};
+use kit::keybinds::{Dir, Win};
 use kit::motion;
 use kit::overview::Size;
 use kit::palette::Palette;
@@ -189,6 +190,8 @@ struct State {
     /// Pictures that came while something moved: loading them would hold it up.
     later: HashMap<u64, Picture>,
     hot: Option<Spot>,
+    /// Where the pointer is. What's under it changes while it rests.
+    pointer: Option<(f64, f64)>,
     press: Option<Spot>,
     drag: Option<Drag>,
     feel: Feel<Spot>,
@@ -595,10 +598,27 @@ fn wire(st: &Shared) {
     window.add_controller(keys);
     let pointer = gtk::EventControllerMotion::new();
     let weak = Rc::downgrade(st);
-    pointer.connect_motion(move |_, x, y| {
+    pointer.connect_enter(move |_, x, y| {
+        if let Some(st) = weak.upgrade()
+            && let Ok(mut s) = st.try_borrow_mut()
+        {
+            s.pointer = Some((x, y));
+        }
+    });
+    let weak = Rc::downgrade(st);
+    pointer.connect_leave(move |_| {
+        if let Some(st) = weak.upgrade()
+            && let Ok(mut s) = st.try_borrow_mut()
+        {
+            s.pointer = None;
+        }
+    });
+    let weak = Rc::downgrade(st);
+    pointer.connect_motion(move |c, x, y| {
         let Some(st) = weak.upgrade() else { return };
         {
             let Ok(mut s) = st.try_borrow_mut() else { return };
+            s.pointer = Some((x, y));
             // It moves under a still pointer while it opens.
             if s.drag.is_some() || !s.open || !s.opening.within(App::now(), 0.02) {
                 return;
@@ -609,6 +629,9 @@ fn wire(st: &Shared) {
             }
             s.point(at);
             s.paint.set_cursor_from_name(at.map(|_| "pointer"));
+        }
+        if c.current_event_state().contains(gdk::ModifierType::SUPER_MASK) {
+            take_keys(&st);
         }
         kick(&st);
     });
@@ -870,8 +893,13 @@ fn press_key(st: &Shared, key: gdk::Key, mods: gdk::ModifierType) -> glib::Propa
                 None => {}
             }
         }
+        gdk::Key::Super_L | gdk::Key::Super_R | gdk::Key::Alt_L | gdk::Key::Alt_R | gdk::Key::Control_L | gdk::Key::Control_R => {
+            take_keys(st);
+            return glib::Propagation::Proceed;
+        }
         gdk::Key::Delete => {
-            if let Some(id) = hot {
+            let meant = st.borrow().meant();
+            if let Some(id) = meant {
                 shut(st, id);
             }
         }
@@ -894,6 +922,96 @@ fn press_key(st: &Shared, key: gdk::Key, mods: gdk::ModifierType) -> glib::Propa
     glib::Propagation::Stop
 }
 
+/// niri's shortcuts are for the window it has focused: as soon as one may follow, that's the one
+/// under the pointer. Hyprland leaves them to `shortcut`, as it focuses none while this is open.
+fn take_keys(st: &Shared) {
+    if !compositor::niri_running() {
+        return;
+    }
+    let meant = st.try_borrow().ok().filter(|s| s.open && s.drag.is_none()).and_then(|s| s.meant());
+    if let Some(id) = meant {
+        spaces::send(move || compositor::focus(id));
+    }
+}
+
+/// A shortcut for windows pressed on Hyprland while it's open: it's for the one under the pointer.
+pub fn shortcut(act: Win) {
+    let Some(st) = opened() else { return };
+    let arrow = match act {
+        Win::Focus(Dir::Left) | Win::StepWindow(..=0) => Some(gdk::Key::Left),
+        Win::Focus(Dir::Right) | Win::StepWindow(_) => Some(gdk::Key::Right),
+        Win::Focus(Dir::Up) => Some(gdk::Key::Up),
+        Win::Focus(Dir::Down) => Some(gdk::Key::Down),
+        _ => None,
+    };
+    if let Some(key) = arrow {
+        press_key(&st, key, gdk::ModifierType::empty());
+        return;
+    }
+    let (id, on, beside, floating) = {
+        let s = st.borrow();
+        let Some(id) = s.meant().filter(|_| s.drag.is_none()) else { return };
+        let Some(on) = s.cards.iter().position(|c| c.windows.iter().any(|w| w.id == id)) else { return };
+        let beside = match act {
+            Win::Move(d) => s.beside(on, id, d),
+            _ => None,
+        };
+        (id, on, beside, s.shot(id).is_some_and(|w| w.floating))
+    };
+    // The workspace of the card `by` further on.
+    let next = |by: i64| usize::try_from(on as i64 + by).ok().and_then(|i| st.borrow().cards.get(i).map(|c| c.idx));
+    let to = match act {
+        Win::ToWorkspace(n) => Some(u64::from(n)),
+        Win::MoveStepWorkspace(by) => next(by.into()),
+        Win::Move(d) if beside.is_none() && !floating => next(if matches!(d, Dir::Left | Dir::Up) { -1 } else { 1 }).filter(|_| kit::keybinds::crosses(d, kit::keybinds::spaces_across())),
+        _ => None,
+    };
+    match (act, beside, to) {
+        (_, _, Some(idx)) => carry(&st, id, idx),
+        (Win::Move(_), Some(other), _) => run(&st, move || kit::wm::swap(id, other)),
+        (Win::Move(_), None, _) if !floating => {}
+        (Win::ToWorkspace(_) | Win::MoveStepWorkspace(_), ..) => {}
+        _ => run(&st, move || kit::wm::act_on(id, act)),
+    }
+}
+
+/// Moves the window `id` to the workspace `idx` and goes along.
+fn carry(st: &Shared, id: u64, idx: u64) {
+    let (target, output) = {
+        let mut s = st.borrow_mut();
+        let card = s.cards.iter().find(|c| c.idx == idx);
+        if card.is_some_and(|c| c.windows.iter().any(|w| w.id == id)) {
+            return;
+        }
+        let target = card.map_or(Target::Index(idx), |c| c.target);
+        s.sending = true;
+        (target, s.output.clone())
+    };
+    let weak = Rc::downgrade(st);
+    glib::spawn_future_local(async move {
+        let on = output.clone();
+        let _ = gio::spawn_blocking(move || match target {
+            Target::Id(space) => kit::wm::move_to_space(id, space),
+            Target::Index(idx) => kit::wm::move_to_space_index(id, idx, &on),
+        })
+        .await;
+        let Some(st) = weak.upgrade() else { return };
+        st.borrow_mut().sending = false;
+        if !st.borrow().open {
+            return;
+        }
+        let at = st.borrow().cards.iter().position(|c| c.idx == idx);
+        match at {
+            Some(at) => slide(&st, at),
+            // It has a card once the compositor is there.
+            None => spaces::send(move || {
+                kit::wm::focus_space_index(idx, &output);
+            }),
+        }
+        again(&weak);
+    });
+}
+
 fn click(st: &Shared, press: Option<Spot>, (x, y): (f64, f64)) {
     let (at, middle, all) = {
         let s = st.borrow();
@@ -913,9 +1031,14 @@ fn click(st: &Shared, press: Option<Spot>, (x, y): (f64, f64)) {
 
 /// Closes the window `id`; the others take its room.
 fn shut(st: &Shared, id: u64) {
+    run(st, move || kit::wm::close(id));
+}
+
+/// Has the compositor do something to its windows, and reads what came of it.
+fn run(st: &Shared, what: impl FnOnce() -> bool + Send + 'static) {
     let weak = Rc::downgrade(st);
     glib::spawn_future_local(async move {
-        let _ = gio::spawn_blocking(move || kit::wm::close(id)).await;
+        let _ = gio::spawn_blocking(what).await;
         again(&weak);
     });
 }
@@ -1237,6 +1360,7 @@ impl State {
             live: None,
             later: HashMap::new(),
             hot: None,
+            pointer: None,
             press: None,
             drag: None,
             feel: Feel::default(),
@@ -1267,6 +1391,23 @@ impl State {
 
     fn middle(&self) -> usize {
         (self.at.target().round().max(0.0) as usize).min(self.cards.len().saturating_sub(1))
+    }
+
+    /// The window a shortcut is for: the one lit, or the one that came under a resting pointer.
+    fn meant(&self) -> Option<u64> {
+        self.hot.and_then(Spot::window).or_else(|| self.pointer.and_then(|(x, y)| self.spot(x, y)).and_then(Spot::window))
+    }
+
+    /// The tiled window `d` of `id` on the card `i`, as the compositor has them.
+    fn beside(&self, i: usize, id: u64, d: Dir) -> Option<u64> {
+        let all: Vec<(u64, Rect)> = self.cards[i].windows.iter().filter(|w| !w.floating).map(|w| (w.id, w.rect)).collect();
+        let way = match d {
+            Dir::Left => (-1.0, 0.0),
+            Dir::Right => (1.0, 0.0),
+            Dir::Up => (0.0, -1.0),
+            Dir::Down => (0.0, 1.0),
+        };
+        toward(all.iter().find(|w| w.0 == id)?.1, &all, way)
     }
 
     /// Where the compositor was sent, while it may still be on its way.
