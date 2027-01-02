@@ -55,8 +55,8 @@ const AGAIN: Duration = Duration::from_millis(700);
 const OPEN_MS: f64 = 350.0;
 const CLOSE_MS: f64 = 330.0;
 const RIBBON_MS: (f64, f64) = (280.0, 220.0);
-/// How long the cards rest before the compositor goes to the workspace in the middle too, so what
-/// opens opens there, and how long it may take to tell that it has.
+/// How often it's looked whether the cards rest: then the compositor goes to the workspace in the
+/// middle too, so what opens opens there. And how long it may take to tell that it has.
 const FOLLOW: Duration = Duration::from_millis(120);
 const TELLS: i64 = 800_000;
 /// How far on fingers that let go carry the cards, in seconds at their speed.
@@ -773,11 +773,16 @@ fn follow(st: &Shared) {
         s.moves += 1;
         (Rc::downgrade(st), s.moves)
     };
-    glib::timeout_add_local_once(FOLLOW, move || {
-        if let Some(st) = weak.upgrade().filter(|st| st.try_borrow().is_ok_and(|s| s.open && !s.held && s.moves == moves)) {
-            let at = st.borrow().middle();
-            send_to(&st, at);
+    glib::timeout_add_local(FOLLOW, move || {
+        let Some(st) = weak.upgrade().filter(|st| st.try_borrow().is_ok_and(|s| s.open && !s.held && s.moves == moves)) else { return glib::ControlFlow::Break };
+        // Not under moving cards: going there is a lot at once for the compositor and the rest of
+        // the shell.
+        if !st.borrow().at.within(glib::monotonic_time(), 0.01) {
+            return glib::ControlFlow::Continue;
         }
+        let at = st.borrow().middle();
+        send_to(&st, at);
+        glib::ControlFlow::Break
     });
 }
 
@@ -1459,13 +1464,17 @@ impl State {
                 _ if !self.lively => (NOT_NOW, NOT_NOW),
                 (Style::Spread | Style::Column, 0) => (MIDDLE, MIDDLE * 7),
                 (Style::Spread | Style::Column, 1) => (BESIDE, BESIDE * 4),
-                (Style::Spread | Style::Column, _) => (ELSEWHERE, ELSEWHERE),
+                (Style::Spread, _) => (ELSEWHERE, ELSEWHERE),
+                (Style::Column, _) => (NOT_NOW, NOT_NOW),
                 // The large one is for when it's closed onto.
                 _ => (ELSEWHERE, GLANCE),
             };
             // These are seen small: it's those that follow what goes on.
             let busy = if self.lively && !self.style.single() { CHANGING } else { glance };
-            for w in c.windows.iter().filter(|w| !w.private) {
+            // Out of sight one picture will do: niri has apps draw at full speed while they're
+            // pictured.
+            let enough = |w: &Shot| self.style == Style::Column && away > 1 && w.picture.is_some();
+            for w in c.windows.iter().filter(|w| !w.private && !enough(w)) {
                 let want = |gap, busy, small| Want { id: w.id, app_id: w.app_id.clone(), title: w.title.clone(), stable: w.stable.clone(), gap, busy, small };
                 if self.style != Style::Ribbon || w.small.is_none() {
                     out.push((away, want(gap, gap, false)));
