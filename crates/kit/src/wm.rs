@@ -7,6 +7,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::Duration;
 
 mod hypr_preview;
+mod niri_place;
 mod niri_preview;
 use hypr_preview::HyprPreview;
 use niri_preview::NiriPreview;
@@ -45,7 +46,7 @@ pub struct Win {
     pub minimized: bool,
     pub space: u64,
     pub floating: bool,
-    /// Fullscreen, not just maximized. Only known on Hyprland.
+    /// Fullscreen, not just maximized. On niri only known from [`placed`], as `output` and `rect`.
     pub fullscreen: bool,
     /// Left out of screen sharing (see [`set_private`]). Only known on Hyprland.
     pub private: bool,
@@ -53,7 +54,7 @@ pub struct Win {
     pub output: String,
     pub rect: Option<(f64, f64, f64, f64)>,
     pub pid: Option<u32>,
-    /// What the compositor calls it in its list of toplevels too. Only known on Hyprland.
+    /// What the compositor calls it in its list of toplevels too.
     pub stable: String,
 }
 
@@ -180,10 +181,33 @@ fn hypr_minimized(client: &Value) -> bool {
 }
 
 pub fn windows() -> Vec<Win> {
+    list(false)
+}
+
+/// Whether the compositor hands out pictures of single windows, as niri does since 26.12.
+pub fn pictured() -> bool {
+    match which() {
+        Wm::Niri => niri(json!("Version")).is_some_and(|v| since(&text(&v, "Version"), (26, 12))),
+        Wm::Hyprland => true,
+        Wm::Other => false,
+    }
+}
+
+/// Whether niri's `version`, "26.04 (v26.04)" say, is `least` or later.
+fn since(version: &str, least: (u32, u32)) -> bool {
+    let mut parts = version.split(|c: char| !c.is_ascii_digit()).filter_map(|p| p.parse().ok());
+    parts.next().zip(parts.next()).is_some_and(|v| v >= least)
+}
+
+/// The windows with where they are, which niri has to be asked more for.
+pub fn placed() -> Vec<Win> {
+    list(true)
+}
+
+fn list(placed: bool) -> Vec<Win> {
+    let told = if which() == Wm::Niri { crate::niri::windows() } else { Vec::new() };
     let mut out: Vec<Win> = match which() {
-        Wm::Niri => niri(json!("Windows"))
-            .and_then(|v| v.get("Windows").and_then(Value::as_array).cloned())
-            .unwrap_or_default()
+        Wm::Niri => told
             .iter()
             .filter_map(|w| {
                 Some(Win {
@@ -200,7 +224,7 @@ pub fn windows() -> Vec<Win> {
                     output: String::new(),
                     rect: None,
                     pid: w.get("pid").and_then(Value::as_u64).map(|p| p as u32),
-                    stable: String::new(),
+                    stable: w.get("id")?.as_u64()?.to_string(),
                 })
             })
             .collect(),
@@ -239,6 +263,9 @@ pub fn windows() -> Vec<Win> {
         }
         Wm::Other => Vec::new(),
     };
+    if placed && !told.is_empty() {
+        niri_place::fill(&mut out, &told);
+    }
     // A game under gamescope goes by its own name, not gamescope's.
     for w in out.iter_mut().filter(|w| crate::gamescope::is_gamescope(&w.app_id)) {
         w.app_id = crate::gamescope::real_id(&w.app_id, w.pid);
@@ -1040,6 +1067,12 @@ mod minimized_tests {
             assert_eq!(hypr_minimized(&json!({ "workspace": { "id": -99, "name": name } })), expected);
         }
         assert!(!hypr_minimized(&json!({})));
+    }
+
+    #[test]
+    fn niris_version_is_told_from_an_earlier_one() {
+        assert!(since("26.12 (v26.12)", (26, 12)) && since("27.04", (26, 12)) && since("26.12.1 (abc123)", (26, 12)));
+        assert!(!since("26.04 (v26.04)", (26, 12)) && !since("25.11", (26, 12)) && !since("unknown", (26, 12)) && !since("", (26, 12)));
     }
 
     #[test]

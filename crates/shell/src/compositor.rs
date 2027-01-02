@@ -226,6 +226,22 @@ pub fn shows(spaces: &[Space], output: &str, is: impl Fn(&Space) -> bool) -> boo
     spaces.iter().any(|s| s.output == output && s.active && is(s))
 }
 
+/// Keeps `live`, the casts there are and whether they are on, with niri's events. Those of the
+/// process `own` aren't: digit's pictures of windows come as casts too.
+fn read_casts(event: &Value, live: &mut std::collections::HashMap<u64, bool>, own: u32) {
+    let entry = |c: &Value| {
+        let mine = c.get("pid").and_then(Value::as_u64) == Some(own.into());
+        if mine { None } else { Some((c.get("stream_id")?.as_u64()?, c.get("is_active").and_then(Value::as_bool).unwrap_or(true))) }
+    };
+    if let Some(all) = event.get("CastsChanged").and_then(|e| e.get("casts")).and_then(Value::as_array) {
+        *live = all.iter().filter_map(entry).collect();
+    } else if let Some(cast) = event.get("CastStartedOrChanged").and_then(|e| e.get("cast")) {
+        live.extend(entry(cast));
+    } else if let Some(id) = event.get("CastStopped").and_then(|e| e.get("stream_id")).and_then(Value::as_u64) {
+        live.remove(&id);
+    }
+}
+
 /// Keeps `tiles`, the workspace of each tiled window by its id, with niri's events.
 fn read_tiles(event: &Value, tiles: &mut std::collections::HashMap<u64, u64>) {
     let one = event.get("WindowOpenedOrChanged").and_then(|e| e.get("window"));
@@ -320,14 +336,7 @@ fn events(tx: async_channel::Sender<Feed>) {
                     }
                     if line.starts_with("{\"Cast") {
                         if let Ok(event) = serde_json::from_str::<Value>(&line) {
-                            let entry = |c: &Value| Some((c.get("stream_id")?.as_u64()?, c.get("is_active").and_then(Value::as_bool).unwrap_or(true)));
-                            if let Some(all) = event.get("CastsChanged").and_then(|e| e.get("casts")).and_then(Value::as_array) {
-                                live = all.iter().filter_map(entry).collect();
-                            } else if let Some((id, active)) = event.get("CastStartedOrChanged").and_then(|e| e.get("cast")).and_then(entry) {
-                                live.insert(id, active);
-                            } else if let Some(id) = event.get("CastStopped").and_then(|e| e.get("stream_id")).and_then(Value::as_u64) {
-                                live.remove(&id);
-                            }
+                            read_casts(&event, &mut live, std::process::id());
                             let n = live.values().filter(|a| **a).count();
                             if n != sent {
                                 sent = n;
@@ -659,6 +668,19 @@ mod compositor_tests {
         assert!(niri_desktop_focus(&json!({"WindowFocusChanged": {"id": 9}}), &running));
         assert!(!niri_desktop_focus(&json!({"WindowFocusChanged": {"id": null}}), &running));
         assert!(niri_desktop_focus(&json!({"WindowOpenedOrChanged": {"window": {"id": 9, "is_focused": true}}}), &running));
+    }
+
+    #[test]
+    fn niri_digits_own_pictures_of_windows_are_not_sharing() {
+        let mut live = std::collections::HashMap::new();
+        let cast = |id: u64, pid: Value| json!({ "stream_id": id, "pid": pid, "is_active": true });
+        read_casts(&json!({"CastsChanged": {"casts": [cast(1, json!(42)), cast(2, json!(7)), cast(3, Value::Null)]}}), &mut live, 42);
+        assert!(live.len() == 2 && !live.contains_key(&1));
+        read_casts(&json!({"CastStartedOrChanged": {"cast": cast(4, json!(42))}}), &mut live, 42);
+        read_casts(&json!({"CastStopped": {"stream_id": 4}}), &mut live, 42);
+        read_casts(&json!({"CastStopped": {"stream_id": 2}}), &mut live, 42);
+        read_casts(&json!({"CastStartedOrChanged": {"cast": cast(5, json!(7))}}), &mut live, 42);
+        assert!(live.len() == 2 && live.contains_key(&3) && live.contains_key(&5));
     }
 
     #[test]

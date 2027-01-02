@@ -296,7 +296,9 @@ fn pair(wants: &[Want], tops: &[(&str, &str, &str)]) -> Vec<Option<usize>> {
             out[w] = Some(i);
         }
     }
-    let told = |want: &Want| !want.stable.is_empty() && tops.iter().all(|t| t.2.len() == want.stable.len());
+    // Hyprland's are all as long, niri's are plain numbers.
+    let number = |s: &str| s.parse::<u64>().is_ok();
+    let told = |want: &Want| !want.stable.is_empty() && tops.iter().all(|t| t.2.len() == want.stable.len() || number(t.2) && number(&want.stable));
     for pass in 0..3 {
         for (w, want) in wants.iter().enumerate() {
             if out[w].is_some() || told(want) {
@@ -729,6 +731,9 @@ mod tests {
         assert_eq!(pair(&[named("18000202"), named("18000009")], &tops), [Some(0), Some(1)]);
         // One that isn't in the list yet takes no other's place.
         assert_eq!(pair(&[named("18000300")], &tops), [None]);
+        // niri's are numbers, not all as long.
+        let tops = [("kitty", "kitty", "9"), ("kitty", "~", "10")];
+        assert_eq!(pair(&[named("10"), named("9"), named("11")], &tops), [Some(1), Some(0), None]);
     }
 
     #[test]

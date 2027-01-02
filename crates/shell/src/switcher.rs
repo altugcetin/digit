@@ -208,7 +208,7 @@ fn offered(mut windows: Vec<kit::wm::Win>, same: bool) -> Vec<kit::wm::Win> {
 }
 
 fn show(st: &Shared, by: i32, same: bool) {
-    let windows = offered(kit::wm::windows(), same);
+    let windows = offered(kit::wm::placed(), same);
     // With one window of the app there is nothing to switch to.
     if windows.is_empty() || (same && windows.len() < 2) {
         return;

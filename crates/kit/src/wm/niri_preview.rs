@@ -15,7 +15,16 @@ struct Columns {
     center: String,
 }
 
+/// How far apart columns are.
+pub(super) fn gap() -> f64 {
+    Columns::now().gap
+}
+
 impl Columns {
+    fn now() -> Self {
+        Self::read(&std::fs::read_to_string(crate::niriconf::dir().join("digit-compositor.kdl")).unwrap_or_default())
+    }
+
     /// From the config digit writes; niri's own defaults where it has none.
     fn read(config: &str) -> Self {
         let value = |key: &str, nth: usize| config.lines().map(str::trim).find(|l| l.split_whitespace().next() == Some(key)).and_then(|l| l.split_whitespace().nth(nth)).map(|v| v.trim_matches([';', '"']));
@@ -56,8 +65,7 @@ impl NiriPreview {
         let spaces = niri(json!("Workspaces"))?;
         let space = spaces["Workspaces"].as_array()?.iter().find(|w| text(w, "output") == output && w["is_active"] == true)?;
         let windows = niri(json!("Windows"))?;
-        let config = std::fs::read_to_string(crate::niriconf::dir().join("digit-compositor.kdl")).unwrap_or_default();
-        Some(Self { work, tile: tile(windows["Windows"].as_array()?, space, moving, work, &Columns::read(&config)) })
+        Some(Self { work, tile: tile(windows["Windows"].as_array()?, space, moving, work, &Columns::now()) })
     }
 
     pub fn rect(&self, zone: Zone) -> Option<Rect> {
