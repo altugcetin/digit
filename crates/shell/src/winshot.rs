@@ -5,6 +5,8 @@
 
 use crate::gbm::{self, Bo};
 use gtk::{gdk, glib, prelude::*};
+use std::collections::{HashMap, HashSet};
+use std::os::unix::net::UnixDatagram;
 use std::os::fd::{AsFd, AsRawFd, FromRawFd, OwnedFd};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
@@ -21,6 +23,23 @@ use wayland_protocols::ext::image_copy_capture::v1::client::{ext_image_copy_capt
 const TRIES: usize = 5;
 const REST: Duration = Duration::from_secs(1);
 
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Kind {
+    Full,
+    /// A thumbnail with a maximum edge length.
+    Mini(usize),
+    /// A target width in physical pixels, keeping the original for zoom.
+    Grid(usize),
+    /// Check the original for changes, optionally feeding the strip as well.
+    Probe(Option<usize>),
+}
+
+impl Kind {
+    fn small(self) -> bool {
+        self != Self::Full
+    }
+}
+
 /// A window to picture, and again once `gap` has passed.
 #[derive(Clone)]
 pub struct Want {
@@ -32,13 +51,12 @@ pub struct Want {
     pub gap: Duration,
     /// The same while what's in it goes on changing, for a small one.
     pub busy: Duration,
-    /// A small picture (see [`Live::new`]), besides the full one or instead of it.
-    pub small: bool,
+    pub kind: Kind,
 }
 
 impl Want {
     fn key(&self) -> (u64, bool) {
-        (self.id, self.small)
+        (self.id, self.kind.small())
     }
 }
 
@@ -86,9 +104,14 @@ pub struct Picture {
     /// How large it was taken, in pixels.
     pub size: (u32, u32),
     full: Full,
+    zoom: Option<Pixels>,
 }
 
 impl Picture {
+    pub fn original(&self) -> Option<gdk::Texture> {
+        self.zoom.as_ref().map(Pixels::texture)
+    }
+
     /// Whether showing it takes next to no time.
     pub fn quick(&self) -> bool {
         self.small || matches!(self.full, Full::Card { .. })
@@ -167,8 +190,10 @@ struct Job {
     due: Instant,
     /// It has been pictured, or is being.
     begun: bool,
-    /// When it was last, or what's in it last changed for a small one.
+    /// Last GPU capture request, or last change to a picture in memory.
     at: Option<Instant>,
+    /// Last time the strip was updated directly from the full SHM image.
+    strip_at: Option<Instant>,
     /// What was sent last: a window that looks the same isn't sent again.
     last: Option<glib::Bytes>,
 }
@@ -189,6 +214,9 @@ impl Job {
     }
 
     fn leave_buffers(&mut self) {
+        self.last = None;
+        self.strip_at = None;
+        self.at = None;
         self.buffers.drain(..).for_each(|b| b.buffer.destroy());
     }
 
@@ -231,19 +259,26 @@ pub fn busy() -> bool {
 /// Pictures the windows asked for until it's dropped.
 pub struct Live {
     asks: std::sync::mpsc::Sender<Vec<Want>>,
+    wake: Option<UnixDatagram>,
     pub pictures: async_channel::Receiver<Picture>,
 }
 
 impl Drop for Live {
     fn drop(&mut self) {
         self.pictures.close();
+        self.wake();
     }
 }
 
 impl Live {
-    /// Pictures of `wants`, the small ones scaled down until neither side is over `small`.
-    pub fn new(wants: Vec<Want>, small: usize) -> Self {
+    pub fn new(wants: Vec<Want>) -> Self {
         let (asks, asked) = std::sync::mpsc::channel();
+        // A swipe can change the visible windows while Wayland is quiet.
+        let (wake, signal) = UnixDatagram::pair().ok().and_then(|(tx, rx)| {
+            tx.set_nonblocking(true).ok()?;
+            rx.set_nonblocking(true).ok()?;
+            Some((tx, rx))
+        }).unzip();
         // What isn't taken yet holds up the next: pictures never pile up.
         let (tx, pictures) = async_channel::bounded(4);
         let shown = shown();
@@ -251,22 +286,27 @@ impl Live {
         RUNNING.fetch_add(1, Ordering::Relaxed);
         std::thread::spawn(move || {
             let mut wants = wants;
-            if run(&mut wants, &asked, small, &shown, &tx).is_none() {
+            if run(&mut wants, &asked, signal.as_ref(), &shown, &tx).is_none() {
                 // A compositor that doesn't take a buffer ends the connection.
                 let again = !shown.is_empty() && !tx.is_closed() && !NO_CARD.swap(true, Ordering::Relaxed);
-                if !again || run(&mut wants, &asked, small, &[], &tx).is_none() {
+                if !again || run(&mut wants, &asked, signal.as_ref(), &[], &tx).is_none() {
                     eprintln!("digit: window pictures aren't available");
                 }
             }
             ENDED.store((began().elapsed().as_millis() as usize).max(1), Ordering::Relaxed);
             RUNNING.fetch_sub(1, Ordering::Relaxed);
         });
-        Self { asks, pictures }
+        Self { asks, pictures, wake }
+    }
+
+    fn wake(&self) {
+        if let Some(wake) = &self.wake { let _ = wake.send(&[1]); }
     }
 
     /// Pictures these from now on.
     pub fn ask(&self, wants: Vec<Want>) {
         let _ = self.asks.send(wants);
+        self.wake();
     }
 }
 
@@ -327,10 +367,27 @@ fn pair(wants: &[Want], tops: &[(&str, &str, &str)]) -> Vec<Option<usize>> {
 /// `data` (4 bytes a pixel, no padding) averaged down so that neither side is over `limit`.
 fn shrink(data: &[u8], w: usize, h: usize, limit: usize) -> Option<(Vec<u8>, usize, usize)> {
     let k = w.max(h).div_ceil(limit.max(1)).max(1);
-    if k == 1 {
+    average(data, w, h, k)
+}
+
+/// Average complete pixel groups. The most common grid scales have a
+/// constant divisor so the compiler can vectorize the four channels.
+fn average(data: &[u8], w: usize, h: usize, k: usize) -> Option<(Vec<u8>, usize, usize)> {
+    if k <= 1 {
         return None;
     }
     let (sw, sh) = ((w / k).max(1), (h / k).max(1));
+    if w >= k && h >= k {
+        let scaled = match k {
+            2 => Some(boxes::<2>(data, w, sw, sh)),
+            3 => Some(boxes::<3>(data, w, sw, sh)),
+            4 => Some(boxes::<4>(data, w, sw, sh)),
+            _ => None,
+        };
+        if let Some(pixels) = scaled {
+            return Some((pixels, sw, sh));
+        }
+    }
     // Of many pixels that become one, some will do.
     let skip = (k / 3).max(1);
     let mut out = vec![0; sw * sh * 4];
@@ -352,6 +409,27 @@ fn shrink(data: &[u8], w: usize, h: usize, limit: usize) -> Option<(Vec<u8>, usi
         }
     }
     Some((out, sw, sh))
+}
+
+fn boxes<const K: usize>(data: &[u8], w: usize, sw: usize, sh: usize) -> Vec<u8> {
+    let mut out = vec![0; sw * sh * 4];
+    for (rows, row) in data.chunks_exact(w * 4 * K).zip(out.chunks_exact_mut(sw * 4)) {
+        for (x, pixel) in row.as_chunks_mut::<4>().0.iter_mut().enumerate() {
+            let mut sum = [0u16; 4];
+            for y in 0..K {
+                let start = (y * w + x * K) * 4;
+                for p in rows[start..start + K * 4].as_chunks::<4>().0 {
+                    for c in 0..4 {
+                        sum[c] += u16::from(p[c]);
+                    }
+                }
+            }
+            for c in 0..4 {
+                pixel[c] = (sum[c] / (K * K) as u16) as u8;
+            }
+        }
+    }
+    out
 }
 
 /// Whether a window where something last `changed` then, and that was last pictured in full `at`,
@@ -381,7 +459,7 @@ struct Buffer {
 }
 
 enum Place {
-    Memory { fd: OwnedFd, len: usize, format: wl_shm::Format },
+    Memory { fd: std::fs::File, len: usize, format: wl_shm::Format },
     Card { fourcc: u32, bo: Bo },
 }
 
@@ -416,7 +494,7 @@ impl Buffer {
         let pool = shm.create_pool(fd.as_fd(), len as i32, qh, ());
         let buffer = pool.create_buffer(0, w as i32, h as i32, w as i32 * 4, format, qh, ());
         pool.destroy();
-        Some(Self { buffer, size: (w, h), place: Place::Memory { fd, len, format }, busy: Arc::default() })
+        Some(Self { buffer, size: (w, h), place: Place::Memory { fd: fd.into(), len, format }, busy: Arc::default() })
     }
 }
 
@@ -440,7 +518,7 @@ fn common(card: &[(u32, Vec<u64>)], shown: &[(u32, u64)]) -> Option<(u32, Vec<u6
 
 
 /// Handles the events there are, waiting for some `until` then; false once the connection fails.
-fn pump(queue: &mut EventQueue<St>, st: &mut St, until: Instant) -> bool {
+fn pump(queue: &mut EventQueue<St>, st: &mut St, signal: Option<&UnixDatagram>, until: Instant) -> bool {
     match queue.dispatch_pending(st) {
         Ok(0) => {}
         r => return r.is_ok(),
@@ -450,17 +528,24 @@ fn pump(queue: &mut EventQueue<St>, st: &mut St, until: Instant) -> bool {
     }
     let Some(guard) = queue.prepare_read() else { return true };
     let left = until.saturating_duration_since(Instant::now());
-    let mut fd = libc::pollfd { fd: guard.connection_fd().as_raw_fd(), events: libc::POLLIN, revents: 0 };
-    // SAFETY: one valid pollfd, for a descriptor the guard keeps open.
-    match unsafe { libc::poll(&mut fd, 1, left.as_millis() as i32 + 1) } {
+    let poll = |fd| libc::pollfd { fd, events: libc::POLLIN, revents: 0 };
+    let mut fds = [poll(guard.connection_fd().as_raw_fd()), poll(signal.map_or(-1, AsRawFd::as_raw_fd))];
+    // SAFETY: both entries live through poll. The guard and signal own the
+    // descriptors, and poll ignores a negative fd when there is no signal.
+    match unsafe { libc::poll(fds.as_mut_ptr(), 2, left.as_millis() as i32 + 1) } {
         0 => true,
         n if n < 0 => std::io::Error::last_os_error().kind() == std::io::ErrorKind::Interrupted,
-        _ => guard.read().is_ok() && queue.dispatch_pending(st).is_ok(),
+        _ => {
+            if fds[1].revents != 0 && let Some(signal) = signal {
+                while signal.recv(&mut [0]).is_ok() {}
+            }
+            fds[0].revents == 0 || guard.read().is_ok() && queue.dispatch_pending(st).is_ok()
+        }
     }
 }
 
 /// None when there was nothing to picture with, or the connection failed.
-fn run(wants: &mut Vec<Want>, asked: &std::sync::mpsc::Receiver<Vec<Want>>, small: usize, shown: &[(u32, u64)], tx: &async_channel::Sender<Picture>) -> Option<()> {
+fn run(wants: &mut Vec<Want>, asked: &std::sync::mpsc::Receiver<Vec<Want>>, signal: Option<&UnixDatagram>, shown: &[(u32, u64)], tx: &async_channel::Sender<Picture>) -> Option<()> {
     let conn = Connection::connect_to_env().ok()?;
     let mut queue = conn.new_event_queue::<St>();
     let qh = queue.handle();
@@ -472,39 +557,59 @@ fn run(wants: &mut Vec<Want>, asked: &std::sync::mpsc::Receiver<Vec<Want>>, smal
     let (shm, sources, copier) = (st.shm.clone()?, st.sources.clone()?, st.copier.clone()?);
     st.list.as_ref()?;
     let mut device: Option<Option<gbm::Device>> = None;
+    let mut scratch = Vec::new();
+    let mut present = HashSet::new();
+    let mut cards = HashSet::new();
+    let mut changes = HashMap::new();
+    let probes = |list: &[Want]| list.iter().filter_map(|w| match w.kind {
+        Kind::Probe(limit) => Some((w.id, (limit, w.gap))),
+        _ => None,
+    }).collect::<HashMap<_, _>>();
+    let mut watch = probes(wants);
     while !tx.is_closed() {
         if let Some(next) = asked.try_iter().last() {
             *wants = next;
-            for job in st.jobs.extract_if(.., |j| !wants.iter().any(|w| w.key() == j.want.key())) {
+            watch = probes(wants);
+            let by_key: HashMap<_, _> = wants.iter().enumerate().map(|(i, w)| (w.key(), i)).collect();
+            for job in st.jobs.extract_if(.., |j| by_key.get(&j.want.key()).is_none_or(|&i| {
+                let w = &wants[i];
+                w.kind != j.want.kind || w.stable != j.want.stable || w.app_id != j.want.app_id
+            })) {
                 job.end();
             }
+            st.jobs.sort_by_key(|j| by_key[&j.want.key()]);
             for job in &mut st.jobs {
-                if let Some(want) = wants.iter().find(|w| w.key() == job.want.key()) {
+                let want = &wants[by_key[&job.want.key()]];
+                if job.begun && !job.over && want.gap != job.want.gap {
                     let next = Instant::now() + want.gap;
-                    // Its first picture doesn't wait.
-                    if job.begun {
-                        job.due = if want.gap > job.want.gap { next } else { job.due.min(next) };
-                    }
-                    job.want = want.clone();
+                    job.due = if want.gap > job.want.gap { next } else { job.due.min(next) };
                 }
+                job.want = want.clone();
             }
         }
-        let new: Vec<Want> = wants.iter().filter(|w| !st.jobs.iter().any(|j| j.want.key() == w.key())).cloned().collect();
+        // A separate probe is useful only when GTK gets a GPU buffer. In
+        // memory the full job already compares the exact pixels on each read.
+        cards.clear();
+        cards.extend(st.jobs.iter().filter(|j| j.want.kind == Kind::Full && j.buffers.iter().any(|b| matches!(b.place, Place::Card { .. }))).map(|j| j.want.id));
+        st.jobs.extract_if(.., |j| matches!(j.want.kind, Kind::Probe(_)) && !cards.contains(&j.want.id)).for_each(Job::end);
+        present.clear();
+        present.extend(st.jobs.iter().map(|j| j.want.key()));
         for small in [false, true] {
-            let new: Vec<Want> = new.iter().filter(|w| w.small == small).cloned().collect();
+            let new: Vec<Want> = wants.iter().filter(|w| {
+                w.kind.small() == small && !present.contains(&w.key()) && (!matches!(w.kind, Kind::Probe(_)) || cards.contains(&w.id))
+            }).cloned().collect();
             if new.is_empty() {
                 continue;
             }
-            let free: Vec<&Top> = st.tops.iter().filter(|t| !st.jobs.iter().any(|j| j.want.small == small && j.top == t.handle)).collect();
+            let free: Vec<&Top> = st.tops.iter().filter(|t| !st.jobs.iter().any(|j| j.want.kind.small() == small && j.top == t.handle)).collect();
             let found = pair(&new, &free.iter().map(|t| (t.app_id.as_str(), t.title.as_str(), t.identifier.as_str())).collect::<Vec<_>>());
             let found: Vec<_> = new.into_iter().zip(found).filter_map(|(w, i)| Some((w, free[i?].handle.clone()))).collect();
             for (want, top) in found {
                 let source = sources.create_source(&top, &qh, ());
                 let session = copier.create_session(&source, copier::Options::empty(), &qh, want.key());
                 source.destroy();
-                // Small ones are copied through memory: one after the other.
-                let due = Instant::now() + Duration::from_millis(if small { 15 * st.jobs.iter().filter(|j| j.want.small).count() as u64 } else { 0 });
-                st.jobs.push(Job { want, top, session, size: (0, 0), format: None, card: Vec::new(), constrained: false, buffers: Vec::new(), into: 0, frame: None, ready: false, failed: false, stopped: false, fails: 0, over: false, due, begun: false, at: None, last: None });
+                let due = Instant::now();
+                st.jobs.push(Job { want, top, session, size: (0, 0), format: None, card: Vec::new(), constrained: false, buffers: Vec::new(), into: 0, frame: None, ready: false, failed: false, stopped: false, fails: 0, over: false, due, begun: false, at: None, strip_at: None, last: None });
             }
         }
         // Given up on for now: from the start once it has rested.
@@ -516,7 +621,12 @@ fn run(wants: &mut Vec<Want>, asked: &std::sync::mpsc::Receiver<Vec<Want>>, smal
         }
         st.jobs.extract_if(.., |j| j.over && j.due <= now).for_each(Job::end);
         let mut next = now + Duration::from_millis(50);
-        let changes: Vec<(u64, Option<Instant>)> = st.jobs.iter().filter(|j| j.want.small).map(|j| (j.want.id, j.at)).collect();
+        changes.clear();
+        changes.extend(st.jobs.iter().filter(|j| matches!(j.want.kind, Kind::Probe(_)) && !j.over).filter_map(|j| Some((j.want.id, j.at?))));
+        // Admit a 4K picture or several smaller ones per batch. Established
+        // live streams keep their own cadence even during a large first load.
+        const BATCH: u64 = 3840 * 2160;
+        let mut pixels = 0;
         for job in &mut st.jobs {
             if job.over {
                 continue;
@@ -535,23 +645,43 @@ fn run(wants: &mut Vec<Want>, asked: &std::sync::mpsc::Receiver<Vec<Want>>, smal
             if std::mem::take(&mut job.ready) {
                 job.leave_frame();
                 job.fails = 0;
-                if let Some(picture) = job.picture(small)
+                if let Some(picture) = job.picture(&mut scratch)
                     && tx.send_blocking(picture).is_err()
                 {
                     break;
                 }
             }
             let now = Instant::now();
+            let probe = watch.get(&job.want.id).filter(|_| job.want.kind == Kind::Full && !cards.contains(&job.want.id));
+            if let Some(&(Some(limit), gap)) = probe
+                && let Some(changed) = job.at
+                && job.strip_at.is_none_or(|at| at < changed)
+            {
+                let due = job.strip_at.map_or(now, |at| at + gap);
+                if due > now {
+                    next = next.min(due);
+                } else if let Some(picture) = job.thumbnail(limit) {
+                    job.strip_at = Some(now);
+                    if tx.send_blocking(picture).is_err() { break; }
+                }
+            }
             if job.frame.is_none() && job.constrained && !job.over {
                 if job.due > now {
                     next = next.min(job.due);
                     continue;
                 }
-                let changed = changes.iter().find(|c| c.0 == job.want.id && !job.want.small).and_then(|c| c.1);
-                if changed.is_some_and(|c| still(c, job.at, now)) {
+                if job.want.kind == Kind::Full && changes.get(&job.want.id).is_some_and(|&c| still(c, job.at, now)) {
                     continue;
                 }
-                let on_card = !job.want.small && !job.card.is_empty() && !shown.is_empty() && !NO_CARD.load(Ordering::Relaxed);
+                if !job.begun && job.want.kind.small() {
+                    let size = u64::from(job.size.0) * u64::from(job.size.1);
+                    if pixels > 0 && pixels + size > BATCH {
+                        next = next.min(now + Duration::from_millis(2));
+                        continue;
+                    }
+                    pixels += size;
+                }
+                let on_card = !job.want.kind.small() && !job.card.is_empty() && !shown.is_empty() && !NO_CARD.load(Ordering::Relaxed);
                 if job.buffers.iter().any(|b| b.size != job.size || matches!(b.place, Place::Card { .. }) && !on_card) {
                     job.leave_buffers();
                 }
@@ -573,19 +703,24 @@ fn run(wants: &mut Vec<Want>, asked: &std::sync::mpsc::Receiver<Vec<Want>>, smal
                 }
                 let frame = job.session.create_frame(&qh, job.want.key());
                 frame.attach_buffer(&job.buffers[job.into].buffer);
-                frame.damage_buffer(0, 0, job.size.0 as i32, job.size.1 as i32);
+                // The one SHM buffer is read, never modified, between captures.
+                // The compositor knows its own damage since the previous frame.
+                let gpu = matches!(job.buffers[job.into].place, Place::Card { .. });
+                if gpu || job.buffers.len() > 1 || job.last.is_none() {
+                    frame.damage_buffer(0, 0, job.size.0 as i32, job.size.1 as i32);
+                }
                 frame.capture();
                 job.frame = Some(frame);
                 // What changed a moment ago likely goes on.
-                let changing = job.want.small && job.at.is_some_and(|at| now.duration_since(at) < LINGER);
-                job.due = now + if changing { job.want.busy } else { job.want.gap };
+                let changing = job.at.is_some_and(|at| now.duration_since(at) < LINGER);
+                job.due = now + if gpu || changing { job.want.busy } else { probe.map_or(job.want.gap, |p| p.1) };
                 job.begun = true;
-                if !job.want.small {
+                if gpu {
                     job.at = Some(now);
                 }
             }
         }
-        if !pump(&mut queue, &mut st, next) {
+        if !pump(&mut queue, &mut st, signal, next) {
             return None;
         }
     }
@@ -597,30 +732,76 @@ fn run(wants: &mut Vec<Want>, asked: &std::sync::mpsc::Receiver<Vec<Want>>, smal
 }
 
 impl Job {
+    fn thumbnail(&self, limit: usize) -> Option<Picture> {
+        let buffer = self.buffers.get(self.into)?;
+        let Place::Memory { format, .. } = buffer.place else { return None };
+        let data = self.last.as_ref()?;
+        let (w, h) = buffer.size;
+        let (data, w, h) = shrink(data, w as usize, h as usize, limit)
+            .map_or_else(|| (data.clone(), w as i32, h as i32), |(d, w, h)| (glib::Bytes::from_owned(d), w as i32, h as i32));
+        let pixels = Pixels { w, h, format: memory(format)?, data };
+        Some(Picture { id: self.want.id, small: true, size: buffer.size, full: Full::Memory(pixels), zoom: None })
+    }
+
     /// What was just copied, if it's anything new.
-    fn picture(&mut self, small: usize) -> Option<Picture> {
+    fn picture(&mut self, scratch: &mut Vec<u8>) -> Option<Picture> {
         let buffer = self.buffers.get(self.into)?;
         let (fd, len, format) = match &buffer.place {
-            Place::Card { fourcc, bo } => return Some(Picture { id: self.want.id, small: false, size: buffer.size, full: Full::Card { size: buffer.size, fourcc: *fourcc, bo: bo.clone(), lease: Lease::new(&buffer.busy) } }),
+            Place::Card { fourcc, bo } => return Some(Picture { id: self.want.id, small: false, size: buffer.size, zoom: None, full: Full::Card { size: buffer.size, fourcc: *fourcc, bo: bo.clone(), lease: Lease::new(&buffer.busy) } }),
             Place::Memory { fd, len, format } => (fd, *len, memory(*format)?),
         };
-        let (w, h) = (buffer.size.0 as usize, buffer.size.1 as usize);
-        let mut data = vec![0; len];
-        std::os::unix::fs::FileExt::read_exact_at(&std::fs::File::from(fd.try_clone().ok()?), &mut data, 0).ok()?;
-        if self.last.as_ref().is_some_and(|l| **l == *data) {
+        scratch.resize(len, 0);
+        std::os::unix::fs::FileExt::read_exact_at(fd, scratch, 0).ok()?;
+        let (pixels, zoom) = snapshot(self.want.kind, scratch, buffer.size, format, &mut self.last)?;
+        let now = Instant::now();
+        self.at = Some(now);
+        self.due = self.due.min(now + self.want.busy);
+        if self.want.kind == Kind::Probe(None) {
             return None;
         }
-        let data = glib::Bytes::from_owned(data);
-        self.last = Some(data.clone());
-        if self.want.small {
-            self.at = Some(Instant::now());
-        }
-        let (data, w, h) = match shrink(&data, w, h, small).filter(|_| self.want.small) {
-            Some((d, w, h)) => (glib::Bytes::from_owned(d), w, h),
-            None => (data, w, h),
-        };
-        Some(Picture { id: self.want.id, small: self.want.small, size: buffer.size, full: Full::Memory(Pixels { w: w as i32, h: h as i32, format, data }) })
+        Some(Picture { id: self.want.id, small: self.want.kind.small(), size: buffer.size, full: Full::Memory(pixels), zoom })
     }
+}
+
+/// Miniatures share one full-size scratch buffer. All other jobs compare the
+/// original pixels, including changes too small to show in a thumbnail.
+fn snapshot(kind: Kind, scratch: &mut Vec<u8>, size: (u32, u32), format: gdk::MemoryFormat, last: &mut Option<glib::Bytes>) -> Option<(Pixels, Option<Pixels>)> {
+    let (w, h) = (size.0 as usize, size.1 as usize);
+    let same = |data: &[u8]| last.as_ref().is_some_and(|l| l.as_ref() == data);
+    if !matches!(kind, Kind::Mini(_)) && same(scratch) {
+        return None;
+    }
+    let scaled = match kind {
+        Kind::Mini(limit) | Kind::Probe(Some(limit)) => shrink(scratch, w, h, limit),
+        Kind::Grid(width) => average(scratch, w, h, w / width.max(1)),
+        Kind::Full | Kind::Probe(None) => None,
+    };
+    if matches!(kind, Kind::Mini(_)) && same(scaled.as_ref().map_or(scratch.as_slice(), |s| &s.0)) {
+        return None;
+    }
+    let pixels = |data, w: usize, h: usize| Pixels { w: w as i32, h: h as i32, format, data };
+    let mut zoom = None;
+    let picture = match scaled {
+        Some((data, sw, sh)) => {
+            let small = pixels(glib::Bytes::from_owned(data), sw, sh);
+            if matches!(kind, Kind::Mini(_)) {
+                *last = Some(small.data.clone());
+            } else {
+                let original = glib::Bytes::from_owned(std::mem::take(scratch));
+                if matches!(kind, Kind::Grid(_)) {
+                    zoom = Some(pixels(original.clone(), w, h));
+                }
+                *last = Some(original);
+            }
+            small
+        }
+        None => {
+            let original = glib::Bytes::from_owned(std::mem::take(scratch));
+            *last = Some(original.clone());
+            pixels(original, w, h)
+        }
+    };
+    Some((picture, zoom))
 }
 
 impl Dispatch<wl_registry::WlRegistry, ()> for St {
@@ -667,12 +848,12 @@ impl Dispatch<handle::ExtForeignToplevelHandleV1, ()> for St {
 }
 
 impl Dispatch<session::ExtImageCopyCaptureSessionV1, (u64, bool)> for St {
-    fn event(s: &mut Self, _: &session::ExtImageCopyCaptureSessionV1, e: session::Event, key: &(u64, bool), _: &Connection, _: &QueueHandle<Self>) {
+    fn event(s: &mut Self, session: &session::ExtImageCopyCaptureSessionV1, e: session::Event, key: &(u64, bool), _: &Connection, _: &QueueHandle<Self>) {
         if let session::Event::DmabufDevice { device } = &e {
             s.device = device.as_slice().try_into().ok().map(u64::from_ne_bytes);
             return;
         }
-        let Some(job) = s.jobs.iter_mut().find(|j| j.want.key() == *key) else { return };
+        let Some(job) = s.jobs.iter_mut().find(|j| j.want.key() == *key && &j.session == session) else { return };
         match e {
             session::Event::DmabufFormat { format, modifiers } => {
                 job.told_anew();
@@ -691,8 +872,8 @@ impl Dispatch<session::ExtImageCopyCaptureSessionV1, (u64, bool)> for St {
 }
 
 impl Dispatch<frame::ExtImageCopyCaptureFrameV1, (u64, bool)> for St {
-    fn event(s: &mut Self, _: &frame::ExtImageCopyCaptureFrameV1, e: frame::Event, key: &(u64, bool), _: &Connection, _: &QueueHandle<Self>) {
-        let Some(job) = s.jobs.iter_mut().find(|j| j.want.key() == *key) else { return };
+    fn event(s: &mut Self, frame: &frame::ExtImageCopyCaptureFrameV1, e: frame::Event, key: &(u64, bool), _: &Connection, _: &QueueHandle<Self>) {
+        let Some(job) = s.jobs.iter_mut().find(|j| j.want.key() == *key && j.frame.as_ref() == Some(frame)) else { return };
         match e {
             frame::Event::Ready => job.ready = true,
             frame::Event::Failed { .. } => job.failed = true,
@@ -715,7 +896,7 @@ mod tests {
     use super::*;
 
     fn want(id: u64, title: &str) -> Want {
-        Want { id, app_id: "term".into(), title: title.into(), stable: String::new(), gap: Duration::ZERO, busy: Duration::ZERO, small: false }
+        Want { id, app_id: "term".into(), title: title.into(), stable: String::new(), gap: Duration::ZERO, busy: Duration::ZERO, kind: Kind::Full }
     }
 
     #[test]
@@ -769,6 +950,49 @@ mod tests {
         assert!(busy.load(Ordering::Acquire));
         drop(lease);
         assert!(!busy.load(Ordering::Acquire));
+    }
+
+    #[test]
+    fn full_and_zoom_keep_the_exact_frame_while_miniatures_reuse_the_read_buffer() {
+        let format = gdk::MemoryFormat::B8g8r8a8Premultiplied;
+        let data: Vec<u8> = (0..96).collect();
+        for kind in [Kind::Full, Kind::Grid(2), Kind::Grid(5), Kind::Mini(3), Kind::Probe(None), Kind::Probe(Some(3))] {
+            let mut last = None;
+            let mut buffer = data.clone();
+            let (picture, zoom) = snapshot(kind, &mut buffer, (6, 4), format, &mut last).unwrap();
+            match kind {
+                Kind::Grid(2) => {
+                    assert_eq!((picture.w, picture.h), (2, 1));
+                    assert_eq!(zoom.unwrap().data.as_ref(), data);
+                }
+                Kind::Mini(_) => {
+                    assert_eq!(buffer, data);
+                    assert_eq!(last.as_ref().unwrap().len(), 3 * 2 * 4);
+                }
+                Kind::Probe(Some(_)) => assert_eq!((picture.w, picture.h), (3, 2)),
+                _ => assert_eq!(picture.data.as_ref(), data),
+            }
+            assert!(snapshot(kind, &mut data.clone(), (6, 4), format, &mut last).is_none());
+            let mut changed = data.clone();
+            changed[0] += 1;
+            // One bit hidden by averaging still changes the zoom and wakes a full capture.
+            assert_eq!(snapshot(kind, &mut changed, (6, 4), format, &mut last).is_some(), !matches!(kind, Kind::Mini(_)));
+        }
+    }
+
+    #[test]
+    fn optimized_averages_match_each_channel_even_on_odd_sizes() {
+        for k in [2, 3, 4] {
+            let (w, h) = (31, 19);
+            let data: Vec<u8> = (0..w * h * 4).map(|i| (i * 37) as u8).collect();
+            let (scaled, sw, sh) = average(&data, w, h, k).unwrap();
+            assert_eq!((sw, sh), (w / k, h / k));
+            for (i, &value) in scaled.iter().enumerate() {
+                let start = (i / 4 / sw * w + i / 4 % sw) * k * 4 + i % 4;
+                let sum: usize = (0..k*k).map(|j| data[start + (j / k * w + j % k) * 4] as usize).sum();
+                assert_eq!(value as usize, sum / (k * k));
+            }
+        }
     }
 
     #[test]

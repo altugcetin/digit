@@ -78,13 +78,13 @@ pub struct Look {
 /// and bottom.
 #[derive(Clone, Debug)]
 pub struct Frame {
-    w: f64,
+    pub(super) w: f64,
     h: f64,
-    style: Style,
+    pub(super) style: Style,
     /// The middle card once it's open.
     pub card: Rect,
     /// How far the strip is from the top, or from the left beside a column; None without one.
-    strip: Option<f64>,
+    pub(super) strip: Option<f64>,
     pub mini: (f64, f64),
     /// The grid's and the ribbon's cards, and how many are in a row.
     cells: Vec<Rect>,
@@ -149,6 +149,13 @@ impl Frame {
         let k = self.card.w / self.w;
         let left = self.strip.filter(|_| self.style == Style::Column).map_or(0.0, |_| self.slab.x + self.slab.w);
         ((left - self.card.x) / k, (self.w - self.card.x) / k)
+    }
+
+    /// Only in the vertical spread can columns continue past the screen.
+    pub fn in_view(&self, slot: Rect, margin: f64) -> bool {
+        if self.style != Style::Column { return true; }
+        let (left, right) = self.sight();
+        slot.x + slot.w > left - margin && slot.x < right + margin
     }
 
     /// As many in a row as lets the cards be largest, in the middle of what's free.
@@ -296,15 +303,20 @@ pub fn spread(at: &[Rect], w: f64, h: f64) -> Vec<Rect> {
     let n = at.len();
     let (px, py, gap) = (w * 0.04, h * 0.055, w * 0.024);
     let (aw, ah) = (w - 2.0 * px, h - 2.0 * py);
-    let lying = shrunk(at, w, h, (aw, ah), gap * 0.7);
+    let mut lying = shrunk(at, w, h, (aw, ah), gap * 0.7);
+    // The alternative can never win at this scale.
+    if let Some((_, all)) = lying.take_if(|(k, _)| *k >= 0.85) {
+        return all;
+    }
     let size = |i: usize| (at[i].w.clamp(1.0, w), at[i].h.clamp(1.0, h));
     let mut order: Vec<usize> = (0..n).collect();
     // Columns that go on past the screen read from left to right, row after row.
     let along = |i: usize| if lying.is_some() { at[i].x + at[i].w / 2.0 } else { at[i].y + at[i].h / 2.0 };
     order.sort_by(|&a, &b| along(a).total_cmp(&along(b)));
     let mut best: Option<(f64, Vec<Vec<usize>>)> = None;
+    let total = order.iter().map(|&i| size(i).0).sum::<f64>();
     for count in 1..=n {
-        let share = order.iter().map(|&i| size(i).0).sum::<f64>() / count as f64;
+        let share = total / count as f64;
         let mut rows: Vec<Vec<usize>> = vec![Vec::new()];
         let mut filled = 0.0;
         for &i in &order {

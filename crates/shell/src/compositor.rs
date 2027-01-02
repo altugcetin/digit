@@ -147,27 +147,55 @@ pub fn hold_focus() {
     kit::wm::hold_pointer_focus(Duration::from_secs(1));
 }
 
-/// For a panel that just gave up the keyboard. Hyprland refuses focus until it has seen that
-/// commit, and as the panel goes it may refocus what's under the pointer, so watch that moment.
+// A new selection disconnects the previous waiter, including a switch still
+// waiting for the panel to disappear. Events only wake it, IPC verifies focus.
+static PANEL: std::sync::Mutex<Option<std::sync::mpsc::SyncSender<()>>> = std::sync::Mutex::new(None);
+
+pub fn cancel_panel_focus() {
+    PANEL.lock().unwrap().take();
+}
+
+fn focus_changed() {
+    if let Some(tx) = PANEL.lock().unwrap().as_ref() {
+        let _ = tx.try_send(());
+    }
+}
+
+/// Hyprland can refuse focus until it sees the keyboard release, then refocus
+/// what's under the pointer as the panel goes. Verify once more at the end.
 pub fn focus_after_panel(id: u64) {
+    let (tx, rx) = std::sync::mpsc::sync_channel(1);
+    *PANEL.lock().unwrap() = Some(tx);
     hold_focus();
-    for _ in 0..15 {
-        if focused_id() != Some(id) {
-            focus(id);
+    watch_focus(&rx, || kit::wm::active_window_id() == Some(id), || focus(id), Duration::from_millis(150));
+}
+
+fn watch_focus(rx: &std::sync::mpsc::Receiver<()>, active: impl Fn() -> bool, focus: impl Fn(), span: Duration) {
+    use std::sync::mpsc::RecvTimeoutError;
+    let until = std::time::Instant::now() + span;
+    let mut retry = Duration::from_millis(10);
+    loop {
+        let correct = active();
+        if !correct {
+            focus();
         }
-        std::thread::sleep(Duration::from_millis(10));
+        let left = until.saturating_duration_since(std::time::Instant::now());
+        if left.is_zero() { return; }
+        let wait = if correct { left } else { left.min(retry) };
+        if rx.recv_timeout(wait) == Err(RecvTimeoutError::Disconnected) { return; }
+        retry = (retry * 2).min(Duration::from_millis(40));
     }
 }
 
 /// For a panel that gives up the keyboard but stays until the window has the focus.
 pub fn focus_once_free(id: u64) {
     hold_focus();
-    for _ in 0..15 {
+    for ms in [0, 10, 20, 30, 40, 40] {
+        std::thread::sleep(Duration::from_millis(ms));
         focus(id);
-        if focused_id() == Some(id) {
+        if kit::wm::active_window_id() == Some(id) {
             return;
         }
-        std::thread::sleep(Duration::from_millis(10));
     }
 }
 
@@ -313,6 +341,7 @@ fn read_spaces(event: &Value, spaces: &mut Vec<Space>) -> bool {
 }
 
 fn events(tx: async_channel::Sender<Feed>) {
+    crate::winshot::able();
     let mut wait = 1;
     loop {
         if let Some(mut stream) = std::env::var_os("NIRI_SOCKET").and_then(|p| UnixStream::connect(p).ok()) {
@@ -359,6 +388,7 @@ fn events(tx: async_channel::Sender<Feed>) {
                         }
                     } else if line.starts_with("{\"Window") {
                         if let Ok(event) = serde_json::from_str::<Value>(&line) {
+                            if event.get("WindowFocusChanged").is_some() { focus_changed(); }
                             let focused = niri_focused(&event);
                             if niri_desktop_focus(&event, &windows) && tx.send_blocking(Feed::DesktopFocus { opened: None, focused }).is_err() {
                                 return;
@@ -503,6 +533,7 @@ fn hypr_events(tx: async_channel::Sender<Feed>) {
             for line in BufReader::new(stream).lines() {
                 let Ok(line) = line else { break };
                 let (event, data) = line.split_once(">>").unwrap_or((line.as_str(), ""));
+                if event == "activewindowv2" { focus_changed(); }
                 kit::wm::leave_desktop(event, data);
                 if let Some((opened, focused)) = hypr_desktop_focus(event, data)
                     && tx.send_blocking(Feed::DesktopFocus { opened, focused }).is_err() {
@@ -659,6 +690,24 @@ mod compositor_tests {
         for (name, said) in [("Turkish (F)", "Turkish (F)"), ("Turkish", "Turkish"), ("English (US)", "English")] {
             assert_eq!(hypr_layout(&format!("kbd,{name}"), all).as_deref(), Some(said));
         }
+    }
+
+    #[test]
+    fn stable_focus_is_checked_only_at_panel_release_and_afterwards() {
+        let (_tx, rx) = std::sync::mpsc::sync_channel(1);
+        let calls = std::cell::Cell::new(0);
+        watch_focus(&rx, || { calls.set(calls.get() + 1); true }, || panic!("already focused"), Duration::from_millis(5));
+        assert_eq!(calls.get(), 2);
+    }
+
+    #[test]
+    fn a_focus_event_can_restore_the_pick_and_a_new_selection_cancels_the_wait() {
+        let (tx, rx) = std::sync::mpsc::sync_channel(1);
+        tx.send(()).unwrap();
+        let tx = std::cell::RefCell::new(Some(tx));
+        let first = std::cell::Cell::new(true);
+        watch_focus(&rx, || first.replace(false), || { assert!(tx.borrow_mut().take().is_some()); }, Duration::from_secs(1));
+        assert!(tx.borrow().is_none());
     }
 
     #[test]

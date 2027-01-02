@@ -336,13 +336,15 @@ fn from_screen(side: Side, (x, y): (f64, f64), screen: (f64, f64)) -> (f64, f64)
 }
 
 /// As [`room`], for what the dock is over while it's lifted: it's out then, auto-hiding or not.
-pub fn cover(output: &str, screen: (f64, f64)) -> [f64; 3] {
-    let on = current().is_some_and(|st| st.try_borrow().is_ok_and(|s| s.output == output));
-    match seen(screen).filter(|_| on) {
-        Some(("left", reach, _)) => [reach, 0.0, 0.0],
-        Some(("right", reach, _)) => [0.0, reach, 0.0],
-        Some((_, reach, _)) => [0.0, 0.0, reach],
-        None => [0.0; 3],
+pub fn cover(output: &str) -> [f64; 3] {
+    let Some(st) = current() else { return [0.0; 3] };
+    let Ok(s) = st.try_borrow() else { return [0.0; 3] };
+    if s.output != output { return [0.0; 3]; }
+    let reach = s.geo.reach();
+    match s.geo.side {
+        Side::Left => [reach, 0.0, 0.0],
+        Side::Right => [0.0, reach, 0.0],
+        Side::Bottom => [0.0, 0.0, reach],
     }
 }
 

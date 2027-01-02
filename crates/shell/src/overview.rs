@@ -14,7 +14,7 @@ use crate::feel::Feel;
 use crate::paint::Paint;
 use crate::panel_corner::Rect;
 use crate::spaces::{self, Target};
-use crate::winshot::{Live, Picture, Want};
+use crate::winshot::{Kind, Live, Picture, Want};
 use frame::{CAPTION, Frame, Look, between, mix, pan, spread, toward};
 pub use frame::Style;
 use spring::{Hand, Place, Spring, span};
@@ -123,6 +123,8 @@ struct Shot {
     past: (f64, f64),
     /// Where it is among the others, on a card as large as the screen.
     place: Place,
+    /// The unmodified slot, for hit testing while neighbours move aside.
+    slot: Rect,
     icon: Option<gdk::Paintable>,
     picture: Option<gdk::Texture>,
     small: Option<gdk::Texture>,
@@ -135,6 +137,26 @@ struct Card {
     /// Its windows are in columns that go on past the screen.
     scrolls: bool,
     windows: Vec<Shot>,
+}
+
+impl Card {
+    fn unchanged(&self, plan: &spaces::CardPlan, windows: &[kit::wm::Win], screen: Rect) -> bool {
+        if (plan.target, plan.idx, plan.active) != (self.target, self.idx, self.active) {
+            return false;
+        }
+        let mut mine = windows.iter().filter(|w| plan.target == Target::Id(w.space));
+        let mut scrolls = false;
+        for shot in &self.windows {
+            let Some(w) = mine.next() else { return false };
+            scrolls |= w.scrolls;
+            if shot.id != w.id || shot.app_id != w.app_id || shot.stable != w.stable || shot.title != w.title
+                || shot.private != w.private || shot.floating != w.floating || shot.cell != w.cell || shot.rect != on_screen(w, screen)
+            {
+                return false;
+            }
+        }
+        self.scrolls == scrolls && mine.next().is_none()
+    }
 }
 
 /// What a card goes by from one reading to the next. niri numbers workspaces by place: one that
@@ -172,6 +194,23 @@ struct Flight {
     place: Place,
 }
 
+/// Wait for pictures, draw the first frames unseen, then animate.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Start {
+    Waiting,
+    Warming(u8),
+    Started,
+}
+
+impl Start {
+    fn advance(&mut self, open: bool) -> bool {
+        let Self::Warming(n) = *self else { return false };
+        if !open { return false; }
+        *self = if n < WARM { Self::Warming(n + 1) } else { Self::Started };
+        true
+    }
+}
+
 struct State {
     app: Rc<App>,
     style: Style,
@@ -184,6 +223,9 @@ struct State {
     /// All of them are small beside the large one too.
     strip: bool,
     frame: Frame,
+    room: [f64; 4],
+    column_gap: f64,
+    scale: i32,
     rounding: f64,
     wallpaper: Option<(gdk::Texture, graphene::Rect)>,
     blurred: Option<gdk::Texture>,
@@ -200,13 +242,11 @@ struct State {
     drag: Option<Drag>,
     feel: Feel<Spot>,
     open: bool,
-    /// It hasn't set off yet: first it waits for pictures, then, `ready`, it's drawn unseen.
-    waiting: bool,
-    ready: bool,
-    warmed: u8,
+    start: Start,
     /// The windows are being read, and there is something new to read.
     reading: bool,
     stale: bool,
+    retry: u64,
     /// How far it's open.
     opening: Spring,
     veil: f64,
@@ -228,6 +268,8 @@ struct State {
     turned: i64,
     /// Nothing moves, and the windows are pictured as often as they're to be.
     lively: bool,
+    /// The visible range changed during a gesture, or a one-shot capture arrived.
+    retarget: bool,
     scroll: f64,
     /// The notch and the dock are over it.
     lifted: bool,
@@ -273,16 +315,37 @@ fn refresh(st: &Shared) {
     }
     let weak = Rc::downgrade(st);
     glib::spawn_future_local(async move {
-        while weak.upgrade().is_some_and(|st| std::mem::take(&mut st.borrow_mut().stale)) {
-            let windows = gio::spawn_blocking(kit::wm::placed).await;
+        while let Some(turn) = weak.upgrade().and_then(|st| {
+            let mut s = st.borrow_mut();
+            std::mem::take(&mut s.stale).then_some(s.turn)
+        }) {
+            let windows = gio::spawn_blocking(|| {
+                let windows = kit::wm::placed();
+                crate::winshot::able();
+                windows
+            }).await;
             let Some(st) = weak.upgrade().filter(|st| st.borrow().open) else { break };
             // It's read again once the window is there.
-            let sending = st.borrow().sending;
+            let current = {
+                let s = st.borrow();
+                s.turn == turn && !s.sending
+            };
             if let Ok(windows) = windows
-                && !sending
+                && current
             {
-                load(&st, windows, true);
-                kick(&st);
+                let first = st.borrow().cards.is_empty();
+                if load(&st, windows, !first) {
+                    kick(&st);
+                }
+                if first {
+                    let weak = Rc::downgrade(&st);
+                    glib::timeout_add_local_once(WAIT, move || {
+                        if let Some(st) = weak.upgrade().filter(|st| st.borrow().turn == turn) {
+                            begin(&st, true);
+                        }
+                    });
+                    begin(&st, false);
+                }
             }
         }
         if let Some(st) = weak.upgrade() {
@@ -297,7 +360,7 @@ fn show(app: &Rc<App>, style: Style, output: Option<String>) {
     let closing = ONE.with(|one| one.borrow().clone());
     if let Some(old) = closing {
         // One that is still closing turns back, or makes room.
-        let same = old.try_borrow().is_ok_and(|s| s.output == output && s.style == style && !s.cards.is_empty());
+        let same = old.try_borrow().is_ok_and(|s| s.output == output && s.style == style && !s.cards.is_empty() && s.start == Start::Started);
         if same {
             return reopen(&old);
         }
@@ -324,20 +387,13 @@ fn show(app: &Rc<App>, style: Style, output: Option<String>) {
     let st = Rc::new(RefCell::new(State::new(app, style, window.clone(), paint, output.clone(), screen)));
     wire(&st);
     ONE.with(|one| *one.borrow_mut() = Some(st.clone()));
-    load(&st, kit::wm::placed(), false);
+    refresh(&st);
     if style != Style::Ribbon {
         crate::dock::sink();
     }
     window.present();
     keep_corners(&st);
     watch(&st);
-    let weak = Rc::downgrade(&st);
-    glib::timeout_add_local_once(WAIT, move || {
-        if let Some(st) = weak.upgrade() {
-            begin(&st, true);
-        }
-    });
-    begin(&st, false);
 }
 
 /// Reads the windows every so often while it's open: those that move or change size don't say so.
@@ -345,7 +401,7 @@ fn watch(st: &Shared) {
     let (weak, turn) = (Rc::downgrade(st), st.borrow().turn);
     glib::timeout_add_local(AGAIN, move || {
         let Some(st) = weak.upgrade().filter(|st| st.try_borrow().is_ok_and(|s| s.open && s.turn == turn)) else { return glib::ControlFlow::Break };
-        if !st.borrow().waiting {
+        if st.borrow().start == Start::Started {
             refresh(&st);
         }
         glib::ControlFlow::Continue
@@ -357,6 +413,13 @@ fn reopen(st: &Shared) {
     {
         let mut s = st.borrow_mut();
         let now = App::now();
+        // A window may have become private while the closing animation ran.
+        let app = s.app.clone();
+        for hidden in app.running.borrow().iter().filter(|w| w.private) {
+            if let Some(w) = s.cards.iter_mut().flat_map(|c| &mut c.windows).find(|w| w.id == hidden.id) {
+                (w.private, w.picture, w.small) = (true, None, None);
+            }
+        }
         s.open = true;
         s.turn += 1;
         s.lively = false;
@@ -369,7 +432,7 @@ fn reopen(st: &Shared) {
         }
     }
     keep_corners(st);
-    load(st, kit::wm::placed(), true);
+    refresh(st);
     watch(st);
     kick(st);
 }
@@ -403,22 +466,26 @@ fn lift(app: &App, style: Style, output: &str, on: bool) {
 fn begin(st: &Shared, anyway: bool) {
     {
         let mut s = st.borrow_mut();
+        if !s.open || s.start != Start::Waiting { return; }
         // What lies under a fullscreen window isn't pictured.
         let seen = s.cards.iter().filter(|c| c.active).all(|c| {
             let full = c.windows.iter().any(|w| s.fills(w));
-            c.windows.iter().all(|w| w.private || w.picture.is_some() || full && !s.fills(w))
+            c.windows.iter().all(|w| {
+                w.private || full && !s.fills(w) || !s.frame.in_view(w.place.target(), 0.0)
+                    || if s.style == Style::Ribbon { w.small.is_some() } else { w.picture.is_some() }
+            })
         });
-        if !s.open || !s.waiting || !(anyway || seen) {
+        if !anyway && !seen {
             return;
         }
-        s.ready = true;
+        s.start = Start::Warming(0);
     }
     kick(st);
 }
 
 /// Takes in the workspaces and `windows`. With `keep` a workspace that went away stays, empty, as
 /// in the panel.
-fn load(st: &Shared, mut windows: Vec<kit::wm::Win>, keep: bool) {
+fn load(st: &Shared, mut windows: Vec<kit::wm::Win>, keep: bool) -> bool {
     let mut s = st.borrow_mut();
     let s = &mut *s;
     let app = s.app.clone();
@@ -436,6 +503,20 @@ fn load(st: &Shared, mut windows: Vec<kit::wm::Win>, keep: bool) {
     // Drawn bottom first: tiled, then fullscreen, then floating, the last used of each on top.
     windows.sort_by_key(|w| (w.floating, w.fullscreen, w.stamp));
     let (sw, sh) = (s.screen.w, s.screen.h);
+    let top = app.header();
+    let room = if s.style == Style::Ribbon {
+        [0.0, top, 0.0, 0.0]
+    } else {
+        let [left, right, bottom] = crate::dock::cover(&s.output);
+        [left, top, right, bottom]
+    };
+    let gap = windows.iter().find_map(|w| w.column_gap).unwrap_or(s.column_gap);
+    if keep && (s.live.is_some() || !crate::winshot::able()) && s.room == room && s.scale == scale && s.column_gap == gap
+        && plans.len() == s.cards.len() && plans.iter().zip(&s.cards).all(|(p, c)| c.unchanged(p, &windows, s.screen))
+    {
+        return false;
+    }
+    (s.room, s.scale, s.column_gap) = (room, scale, gap);
     // Where each card was, for windows that are on another now.
     let was = s.look(now, true);
     let before: HashMap<u64, (Key, Rect)> = s.cards.iter().enumerate().flat_map(|(i, c)| c.windows.iter().map(move |w| (w.id, (i, key(c))))).map(|(id, (i, from))| (id, (from, s.frame.card(i, was)))).collect();
@@ -445,7 +526,7 @@ fn load(st: &Shared, mut windows: Vec<kit::wm::Win>, keep: bool) {
         let scrolls = mine.iter().any(|w| w.scrolls);
         let windows = mine.into_iter().map(|w| {
             let rect = on_screen(w, s.screen);
-            match old.remove(&w.id) {
+            match old.remove(&w.id).filter(|shot| shot.stable == w.stable && shot.app_id == w.app_id) {
                 Some(mut shot) => {
                     shot.title = w.title.clone();
                     shot.private = w.private;
@@ -457,7 +538,7 @@ fn load(st: &Shared, mut windows: Vec<kit::wm::Win>, keep: bool) {
                     shot.rect = rect;
                     shot
                 }
-                None => Shot { id: w.id, app_id: w.app_id.clone(), title: w.title.clone(), stable: w.stable.clone(), name: app.apps.display_name(&w.app_id), private: w.private, floating: w.floating, cell: w.cell, rect, past: (1.0, 1.0), place: Place::still(rect), icon: draw::app_icon(&app.apps, &w.app_id, ICON as i32, scale), picture: None, small: None },
+                None => Shot { id: w.id, app_id: w.app_id.clone(), title: w.title.clone(), stable: w.stable.clone(), name: app.apps.display_name(&w.app_id), private: w.private, floating: w.floating, cell: w.cell, rect, past: (1.0, 1.0), place: Place::still(rect), slot: rect, icon: draw::app_icon(&app.apps, &w.app_id, ICON as i32, scale), picture: None, small: None },
             }
         });
         s.cards.push(Card { target: plan.target, idx: plan.idx, active: plan.active, scrolls, windows: windows.collect() });
@@ -467,9 +548,6 @@ fn load(st: &Shared, mut windows: Vec<kit::wm::Win>, keep: bool) {
     if s.window.layer() != layer {
         s.window.set_layer(layer);
     }
-    let top = app.header();
-    let [left, right, bottom] = crate::dock::cover(&s.output, (sw, sh));
-    let room = if s.style == Style::Ribbon { [0.0, top, 0.0, 0.0] } else { [left, top, right, bottom] };
     s.frame = Frame::new(s.style, sw, sh, room, s.cards.len(), s.size, s.strip);
     let last = s.cards.len().saturating_sub(1) as f64;
     if !keep {
@@ -514,17 +592,19 @@ fn load(st: &Shared, mut windows: Vec<kit::wm::Win>, keep: bool) {
     if s.drag.as_ref().is_some_and(|d| s.shot(d.window).is_none()) {
         s.drag = None;
     }
+    s.later.retain(|id, _| s.cards.iter().any(|c| c.windows.iter().any(|w| w.id == *id && !w.private)));
+    s.retarget = false;
     let wants = s.wants();
     match &s.live {
         Some(live) => live.ask(wants),
         None if crate::winshot::able() => {
-            let small = if s.style.single() { SMALL } else { SMALL.max((s.frame.card.w * scale as f64).ceil() as usize) };
-            let live = Live::new(wants, small);
-            listen(st, &live);
+            let live = Live::new(wants);
+            listen(st, &live, s.turn);
             s.live = Some(live);
         }
         None => {}
     }
+    true
 }
 
 /// The windows tiled in columns, where they are at `rects`.
@@ -544,7 +624,7 @@ fn over_all(s: &State) -> bool {
     !compositor::niri_running() || s.cards.iter().flat_map(|c| &c.windows).any(|w| s.fills(w))
 }
 
-fn listen(st: &Shared, live: &Live) {
+fn listen(st: &Shared, live: &Live, turn: u64) {
     let pictures = live.pictures.clone();
     let weak = Rc::downgrade(st);
     glib::spawn_future_local(async move {
@@ -552,12 +632,17 @@ fn listen(st: &Shared, live: &Live) {
             let Some(st) = weak.upgrade() else { return };
             let first = {
                 let mut s = st.borrow_mut();
-                if s.shot(p.id).is_none_or(|w| w.private) {
-                    continue;
+                if !s.open || s.turn != turn { return; }
+                let Some(w) = s.shot(p.id).filter(|w| !w.private) else { continue };
+                let first = if p.small { w.small.is_none() } else { w.picture.is_none() };
+                if first && s.style.single() && (!p.small || compositor::niri_running()) {
+                    s.retarget = true;
                 }
-                let first = !p.small && s.shot(p.id).is_some_and(|w| w.picture.is_none());
+                if p.small && s.style == Style::Grid {
+                    s.later.remove(&p.id);
+                }
                 // Loading one from memory can hold up a frame: only the first ones may.
-                if p.quick() || first && s.waiting {
+                if p.quick() || first && (s.start != Start::Started || s.style.single()) {
                     s.take(p);
                 } else {
                     s.later.insert(p.id, p);
@@ -716,7 +801,7 @@ fn wire(st: &Shared) {
 fn panned(st: &Shared, by: f64, fingers: bool) {
     {
         let mut s = st.borrow_mut();
-        if !s.open {
+        if !s.open || s.cards.is_empty() {
             return;
         }
         let (i, now) = (s.middle(), App::now());
@@ -745,7 +830,9 @@ fn scrolled(st: &Shared, by: f64, fingers: bool) {
         let at = s.at.value(now);
         // Past the ends it gives less and less.
         let past = (-at).max(at - last).max(0.0);
+        let was = s.middle();
         s.at.set((at + by * (1.0 - past * 4.0).max(0.1)).clamp(-0.25, last + 0.25));
+        s.retarget |= s.middle() != was;
         if !s.style.single() {
             s.ring = Place::still(s.frame.cell(s.at.target()));
         }
@@ -796,13 +883,13 @@ fn slide(st: &Shared, to: usize) {
 
 /// Sends the compositor to the workspace in the middle once the cards rest there.
 fn follow(st: &Shared) {
-    let (weak, moves) = {
+    let (weak, moves, turn) = {
         let mut s = st.borrow_mut();
         s.moves += 1;
-        (Rc::downgrade(st), s.moves)
+        (Rc::downgrade(st), s.moves, s.turn)
     };
     glib::timeout_add_local(FOLLOW, move || {
-        let Some(st) = weak.upgrade().filter(|st| st.try_borrow().is_ok_and(|s| s.open && !s.held && s.moves == moves)) else { return glib::ControlFlow::Break };
+        let Some(st) = weak.upgrade().filter(|st| st.try_borrow().is_ok_and(|s| s.open && !s.held && s.moves == moves && s.turn == turn)) else { return glib::ControlFlow::Break };
         // Not under moving cards: going there is a lot at once for the compositor and the rest of
         // the shell.
         if !st.borrow().at.within(App::now(), 0.01) {
@@ -842,6 +929,12 @@ fn press_key(st: &Shared, key: gdk::Key, mods: gdk::ModifierType) -> glib::Propa
         let s = st.borrow();
         (s.middle(), s.cards.len(), s.hot.and_then(Spot::window))
     };
+    if n == 0 {
+        if matches!(key, gdk::Key::Escape | gdk::Key::Return | gdk::Key::KP_Enter | gdk::Key::space) {
+            close(st, 0, false);
+        }
+        return glib::Propagation::Stop;
+    }
     let step = |by: i64| slide(st, (middle as i64 + by).clamp(0, n as i64 - 1) as usize);
     match key {
         gdk::Key::Escape => back(st),
@@ -1051,10 +1144,19 @@ fn run(st: &Shared, what: impl FnOnce() -> bool + Send + 'static) {
 
 /// Reads again once the compositor has had time to act, and once more for slow apps.
 fn again(st: &std::rc::Weak<RefCell<State>>) {
+    let Some(current) = st.upgrade() else { return };
+    let request = {
+        let mut s = current.borrow_mut();
+        s.retry += 1;
+        (s.turn, s.retry)
+    };
     for ms in [120, 600] {
         let weak = st.clone();
         glib::timeout_add_local_once(Duration::from_millis(ms), move || {
-            if let Some(st) = weak.upgrade().filter(|st| st.borrow().open) {
+            if let Some(st) = weak.upgrade().filter(|st| {
+                let s = st.borrow();
+                s.open && (s.turn, s.retry) == request
+            }) {
                 refresh(&st);
             }
         });
@@ -1106,7 +1208,7 @@ fn let_go(st: &Shared, at: (f64, f64)) {
             }
             let wide = w.rect.w;
             let rects: Vec<Rect> = windows.iter().map(|w| w.rect).collect();
-            let row = order::put(&tiles(windows, &rects), id, wide, at, kit::wm::column_gap());
+            let row = order::put(&tiles(windows, &rects), id, wide, at, s.column_gap);
             for t in row {
                 if let Some(w) = windows.iter_mut().find(|w| w.id == t.id) {
                     (w.cell, w.rect.x) = (Some(t.cell), t.rect.x);
@@ -1165,14 +1267,14 @@ fn pick_scrolled(st: &Shared, id: u64) {
         st.borrow().window.set_keyboard_mode(KeyboardMode::None);
         kick(st);
     }
-    let weak = Rc::downgrade(st);
+    let (weak, turn) = (Rc::downgrade(st), st.borrow().turn);
     glib::spawn_future_local(async move {
         let windows = gio::spawn_blocking(move || {
             if niri { compositor::focus(id) } else { compositor::focus_once_free(id) }
             kit::wm::placed()
         })
         .await;
-        let Some(st) = weak.upgrade().filter(|st| st.borrow().open) else { return };
+        let Some(st) = weak.upgrade().filter(|st| st.borrow().open && st.borrow().turn == turn) else { return };
         {
             let mut s = st.borrow_mut();
             let screen = s.screen;
@@ -1208,6 +1310,7 @@ fn raise(st: &Shared, id: u64) -> Option<usize> {
 /// Closes onto the card `i`.
 fn go(st: &Shared, i: usize) {
     if i >= st.borrow().cards.len() {
+        if st.borrow().cards.is_empty() { close(st, 0, false); }
         return;
     }
     let active = st.borrow().cards[i].active;
@@ -1234,6 +1337,7 @@ fn close(st: &Shared, onto: usize, late: bool) {
         }
         let now = App::now();
         s.open = false;
+        if s.start != Start::Started { s.start = Start::Waiting; }
         s.drag = None;
         s.live = None;
         s.later.clear();
@@ -1273,6 +1377,7 @@ fn end(st: &Shared) {
     let (window, app, style, output, lifted) = {
         let mut s = st.borrow_mut();
         s.open = false;
+        s.turn += 1;
         s.live = None;
         s.later.clear();
         s.cards.clear();
@@ -1308,9 +1413,9 @@ fn kick(st: &Shared) {
         let Ok(mut s) = st.try_borrow_mut() else { return glib::ControlFlow::Continue };
         let now = clock.frame_time();
         w.queue_draw();
-        if s.waiting && s.ready {
-            s.warmed += 1;
-            if s.warmed == WARM {
+        let open = s.open;
+        if s.start.advance(open) {
+            if s.start == Start::Warming(WARM) {
                 // It's on the screen by now, still unseen.
                 // Over a fullscreen app the ribbon comes alone.
                 s.lifted = s.style != Style::Ribbon || !s.app.covered(&s.output);
@@ -1318,8 +1423,7 @@ fn kick(st: &Shared) {
                     lift(&s.app, s.style, &s.output, true);
                 }
             }
-            if s.warmed > WARM {
-                s.waiting = false;
+            if s.start == Start::Started {
                 let ms = if s.style == Style::Ribbon { RIBBON_MS.0 } else { OPEN_MS };
                 s.opening.go(1.0, now, ms);
             }
@@ -1327,8 +1431,12 @@ fn kick(st: &Shared) {
         }
         s.flights.retain(|f| !f.place.settled(now));
         let moving = s.moving(now);
-        if s.lively == moving && !s.waiting {
+        if s.open && s.start == Start::Started && (s.lively == moving || s.retarget) {
+            s.retarget = false;
             s.lively = !moving;
+            if s.lively && s.style.single() {
+                s.release_distant();
+            }
             if let Some(live) = &s.live {
                 live.ask(s.wants());
             }
@@ -1359,9 +1467,61 @@ fn kick(st: &Shared) {
     });
 }
 
+impl Frame {
+    /// The windows to picture: those in the middle and beside it more often.
+    fn captures(&self, cards: &[Card], middle: usize, scale: i32, start: Start, lively: bool, niri: bool) -> Vec<Want> {
+        let scale = f64::from(scale);
+        let mut out = Vec::new();
+        for (i, c) in cards.iter().enumerate() {
+            let away = i.abs_diff(middle);
+            for w in c.windows.iter().filter(|w| !w.private) {
+                let mut ask = |priority, kind, gap, busy| {
+                    let (gap, busy) = if lively { (gap, busy) } else { (NOT_NOW, NOT_NOW) };
+                    let want = Want { id: w.id, app_id: w.app_id.clone(), title: w.title.clone(), stable: w.stable.clone(), gap, busy, kind };
+                    out.push((priority, want));
+                };
+                match self.style {
+                    Style::Ribbon => {
+                        let width = (self.card.w.max(self.card.h) * scale).ceil() as usize;
+                        ask(away, Kind::Mini(SMALL.max(width * 2)), GLANCE, CHANGING);
+                    }
+                    Style::Grid if start != Start::Started || !lively && w.picture.is_none() => {
+                        ask(away, Kind::Full, NOT_NOW, NOT_NOW);
+                    }
+                    Style::Grid => {
+                        let width = (self.card.w * scale * w.place.target().w / self.w).ceil() as usize;
+                        ask(away, Kind::Grid(width.max(1)), GLANCE, CHANGING);
+                    }
+                    Style::Spread | Style::Column => {
+                        let visible = self.in_view(w.slot, 0.0);
+                        if away <= 1 && visible {
+                            let gap = if away == 0 { MIDDLE } else { BESIDE };
+                            ask(away, Kind::Full, gap, gap);
+                            if lively || w.small.is_some() {
+                                let glance = if away == 0 { MIDDLE * 7 } else { BESIDE * 4 };
+                                ask(MOST, Kind::Probe(self.strip.map(|_| SMALL)), glance, glance);
+                            }
+                            continue;
+                        }
+                        if lively && w.picture.is_none() && (away == 2 && visible || away <= 1 && self.in_view(w.slot, self.w * 0.5)) {
+                            ask(2, Kind::Full, NOT_NOW, NOT_NOW);
+                        }
+                        if self.strip.is_some() && (!niri || w.small.is_none()) {
+                            let gap = if niri { NOT_NOW } else { ELSEWHERE };
+                            ask(MOST + away, Kind::Mini(SMALL), gap, gap);
+                        }
+                    }
+                }
+            }
+        }
+        out.sort_by_key(|w| w.0);
+        out.into_iter().map(|w| w.1).collect()
+    }
+}
+
 impl State {
     fn new(app: &Rc<App>, style: Style, window: gtk::Window, paint: Paint, output: String, screen: Rect) -> Self {
-        let prefs = kit::prefs::read();
+        let prefs = crate::config::table();
         let (wallpaper, blurred) = (app.wallpapers.sharp(&output, screen.w, screen.h), app.wallpapers.blurred(&output));
         Self {
             app: app.clone(),
@@ -1373,6 +1533,9 @@ impl State {
             size: Size::read(&prefs),
             strip: style.single() && kit::overview::strip(&prefs),
             frame: Frame::new(style, screen.w, screen.h, [0.0; 4], 1, Size::Large, false),
+            room: [0.0; 4],
+            column_gap: 16.0,
+            scale: 1,
             rounding: 14.0 * app.round(),
             wallpaper,
             blurred,
@@ -1386,11 +1549,10 @@ impl State {
             drag: None,
             feel: Feel::default(),
             open: true,
-            waiting: true,
-            ready: false,
-            warmed: 0,
+            start: Start::Waiting,
             reading: false,
             stale: false,
+            retry: 0,
             opening: Spring::still(0.0),
             veil: VEIL,
             at: Spring::still(0.0),
@@ -1404,6 +1566,7 @@ impl State {
             turn: 0,
             turned: 0,
             lively: false,
+            retarget: false,
             scroll: 0.0,
             lifted: false,
             ticking: false,
@@ -1467,6 +1630,7 @@ impl State {
 
     /// On to the card `to`, at `speed` or the one it has.
     fn aim(&mut self, to: f64, now: i64, speed: Option<f64>) {
+        self.retarget |= to != self.at.target();
         let across = self.screen.w;
         let ms = span((to - self.at.value(now)) * self.frame.step(), across);
         if speed.is_some() || to != self.at.target() {
@@ -1535,8 +1699,8 @@ impl State {
             return order::index(&tiles(windows, &seen), d.window, x).map(|at| Over::Row(to, at));
         }
         // As the compositor has them: those that made room would do so back and forth.
-        let under = windows.iter().zip(self.slots(to)).rev().filter(|_| to == from).find(|(w, r)| w.id != d.window && !w.floating && !self.fills(w) && r.contains(x, y));
-        under.map(|(w, _)| Over::Swap(w.id))
+        if to != from { return None; }
+        windows.iter().rev().find(|w| w.id != d.window && !w.floating && !self.fills(w) && w.slot.contains(x, y)).map(|w| Over::Swap(w.id))
     }
 
     /// The window in the hand moved: the others make room where it would go.
@@ -1570,6 +1734,10 @@ impl State {
             self.pan(i, 0.0, None);
         }
         let mut slots = self.slots(i);
+        for (w, &slot) in self.cards[i].windows.iter_mut().zip(&slots) {
+            self.retarget |= self.frame.in_view(w.slot, 0.0) != self.frame.in_view(slot, 0.0);
+            w.slot = slot;
+        }
         let (dragged, over) = self.drag.as_ref().map_or((None, None), |d| (Some(d.window), d.over));
         let windows = &self.cards[i].windows;
         match over {
@@ -1580,7 +1748,7 @@ impl State {
                 }
             }
             Some(Over::Row(card, at)) if card == i => {
-                let row = order::put(&tiles(windows, &slots), dragged.unwrap_or(0), self.wide(dragged), at, kit::wm::column_gap());
+                let row = order::put(&tiles(windows, &slots), dragged.unwrap_or(0), self.wide(dragged), at, self.column_gap);
                 for t in row {
                     if let Some(k) = windows.iter().position(|w| w.id == t.id) {
                         slots[k] = t.rect;
@@ -1616,51 +1784,36 @@ impl State {
         // Hyprland's are just the window.
         let scale = if compositor::niri_running() { self.window.surface().map(|s| s.scale()) } else { None };
         if let Some(shot) = self.cards.iter_mut().flat_map(|c| &mut c.windows).find(|w| w.id == p.id) {
+            if shot.private { return; }
             let small = p.small;
             if let Some(k) = scale {
                 shot.past = past(p.size, (shot.rect.w * k, shot.rect.h * k));
             }
+            let original = p.original();
             if let Some(texture) = p.texture() {
+                if small && self.style == Style::Grid {
+                    shot.picture = Some(original.unwrap_or_else(|| texture.clone()));
+                }
                 *(if small { &mut shot.small } else { &mut shot.picture }) = Some(texture);
             }
         }
     }
 
-    /// The windows to picture: those in the middle and beside it more often.
-    fn wants(&self) -> Vec<Want> {
-        let (middle, single) = (self.middle(), self.style.single());
-        // Out of sight one picture will do, and on niri in the strip too: it has apps draw at full
-        // speed while they're pictured.
-        let once = single && (!self.strip || compositor::niri_running());
-        let mut out: Vec<(usize, Want)> = Vec::new();
-        for (i, c) in self.cards.iter().enumerate() {
-            let away = i.abs_diff(middle);
-            // And the small one, which tells whether it's worth it.
-            let (gap, glance) = match (self.style, away) {
-                _ if !self.lively => (NOT_NOW, NOT_NOW),
-                (Style::Spread | Style::Column, 0) => (MIDDLE, MIDDLE * 7),
-                (Style::Spread | Style::Column, 1) => (BESIDE, BESIDE * 4),
-                (Style::Spread | Style::Column, _) if once => (NOT_NOW, NOT_NOW),
-                (Style::Spread | Style::Column, _) => (ELSEWHERE, ELSEWHERE),
-                // The large one is for when it's closed onto.
-                _ => (ELSEWHERE, GLANCE),
-            };
-            // These are seen small: it's those that follow what goes on.
-            let busy = if self.lively && !single { CHANGING } else { glance };
-            let enough = |p: &Option<gdk::Texture>| once && away > 1 && p.is_some();
-            for w in c.windows.iter().filter(|w| !w.private) {
-                let want = |gap, busy, small| Want { id: w.id, app_id: w.app_id.clone(), title: w.title.clone(), stable: w.stable.clone(), gap, busy, small };
-                if (self.style != Style::Ribbon || w.small.is_none()) && !enough(&w.picture) {
-                    out.push((away, want(gap, gap, false)));
-                }
-                // Until it's open the large ones do for all.
-                if (self.strip || !single) && (self.lively || w.small.is_some()) && !enough(&w.small) {
-                    out.push((MOST, want(glance, busy, true)));
+    /// Keep the next card ready in either direction, release distant buffers.
+    fn release_distant(&mut self) {
+        let middle = self.middle();
+        for (i, c) in self.cards.iter_mut().enumerate() {
+            for w in &mut c.windows {
+                if middle.abs_diff(i) > 2 || !self.frame.in_view(w.slot, self.screen.w * 0.5) {
+                    w.picture = None;
+                    self.later.remove(&w.id);
                 }
             }
         }
-        out.sort_by_key(|w| w.0);
-        out.into_iter().map(|w| w.1).collect()
+    }
+
+    fn wants(&self) -> Vec<Want> {
+        self.frame.captures(&self.cards, self.middle(), self.scale, self.start, self.lively, compositor::niri_running())
     }
 
     /// Where a window is on its card `on`, `t` of the way from its place on the screen.
@@ -1740,10 +1893,10 @@ impl State {
 
     fn draw(&self, s: &gtk::Snapshot) {
         let now = self.paint.frame_clock().map(|c| c.frame_time()).unwrap_or_else(glib::monotonic_time);
-        if !self.waiting {
+        if self.start == Start::Started {
             let look = self.look(now, false);
             self.scene(s, now, look, (look.t / self.veil).min(1.0));
-        } else if self.ready {
+        } else if self.open && matches!(self.start, Start::Warming(_)) {
             s.push_opacity(UNSEEN);
             self.scene(s, now, self.look(now, true), 1.0);
             s.pop();
@@ -1795,10 +1948,11 @@ impl State {
 
     /// Whether a window on the card `on` is still on its way there from elsewhere on the screen.
     fn comes(&self, w: &Shot, on: Rect, t: f64, now: i64) -> bool {
+        if t <= 0.99 || w.place.settled(now) { return false; }
         let r = self.placed(w, on, t, now);
         // In the column they go on past its sides anyway.
         let beside = self.style != Style::Column && (r.x < on.x - 2.0 || r.x + r.w > on.x + on.w + 2.0);
-        t > 0.99 && !w.place.settled(now) && (beside || r.y < on.y - 2.0 || r.y + r.h > on.y + on.h + 2.0)
+        beside || r.y < on.y - 2.0 || r.y + r.h > on.y + on.h + 2.0
     }
 
     /// The windows between cards, over everything.
@@ -1919,8 +2073,8 @@ impl State {
     fn picture(&self, s: &gtk::Snapshot, w: &Shot, r: Rect, k: f64, pal: &Palette, small: bool) {
         let r = Rect { x: r.x + r.w * (1.0 - k) / 2.0, y: r.y + r.h * (1.0 - k) / 2.0, w: r.w * k, h: r.h * k };
         // Outside the spread the small ones are what follows, and large enough.
-        let enough = !self.style.single() && w.small.as_ref().is_some_and(|p| r.w <= f64::from(p.width()) * 1.15);
-        let small = small || enough || w.picture.as_ref().is_some_and(|p| r.w / f64::from(p.width()) < LARGE);
+        let enough = !self.style.single() && w.small.as_ref().is_some_and(|p| r.w * f64::from(self.scale) <= f64::from(p.width()) + 1.0);
+        let small = small || enough || self.style.single() && w.picture.as_ref().is_some_and(|p| r.w * f64::from(self.scale) / f64::from(p.width()) < LARGE);
         let (one, other) = if small { (&w.small, &w.picture) } else { (&w.picture, &w.small) };
         let texture = one.as_ref().or(other.as_ref());
         s.push_rounded_clip(&draw::round(r.x, r.y, r.w, r.h, self.corner(w, r)));
@@ -2079,6 +2233,89 @@ impl State {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn card(id: u64, rect: Rect) -> Card {
+        let shot = Shot {
+            id, app_id: String::new(), title: String::new(), stable: String::new(), name: String::new(),
+            private: false, floating: false, cell: None, rect, past: (1.0, 1.0), place: Place::still(rect),
+            slot: rect, icon: None, picture: None, small: None,
+        };
+        Card { target: Target::Id(id), idx: id, active: id == 1, scrolls: false, windows: vec![shot] }
+    }
+
+    #[test]
+    fn unchanged_cards_still_notice_privacy_order_and_geometry() {
+        let screen = Rect { x: 0.0, y: 0.0, w: 1920.0, h: 1080.0 };
+        let mut c = card(1, screen);
+        c.windows.extend(card(2, screen).windows);
+        let plan = spaces::CardPlan { target: Target::Id(1), idx: 1, active: true };
+        let mut windows = [1, 2].map(|id| kit::wm::Win { id, space: 1, ..Default::default() });
+        assert!(c.unchanged(&plan, &windows, screen));
+        windows.swap(0, 1);
+        assert!(!c.unchanged(&plan, &windows, screen));
+        windows.swap(0, 1);
+        windows[0].private = true;
+        assert!(!c.unchanged(&plan, &windows, screen));
+        windows[0].private = false;
+        windows[1].rect = Some((10.0, 0.0, 300.0, 300.0));
+        assert!(!c.unchanged(&plan, &windows, screen));
+    }
+
+    #[test]
+    fn cancellation_during_warmup_never_restarts_the_opening() {
+        let mut start = Start::Waiting;
+        assert!(!start.advance(true));
+        for n in 0..=WARM {
+            let mut start = Start::Warming(n);
+            assert!(!start.advance(false));
+            assert_eq!(start, Start::Warming(n));
+        }
+        let mut start = Start::Warming(0);
+        for _ in 0..=WARM { assert!(start.advance(true)); }
+        assert_eq!(start, Start::Started);
+        assert!(!start.advance(true));
+    }
+
+    #[test]
+    fn grid_retargets_physical_pixels_and_ribbon_starts_small() {
+        let screen = Rect { x: 0.0, y: 0.0, w: 1920.0, h: 1080.0 };
+        let cards: Vec<_> = (1..=6).map(|id| card(id, screen)).collect();
+        for n in [2, 4, 6] {
+            let frame = |style| Frame::new(style, screen.w, screen.h, [0.0, 34.0, 0.0, 90.0], n, Size::Medium, false);
+            for scale in [1, 2] {
+                let grid = frame(Style::Grid);
+                let live = grid.captures(&cards[..n], 0, scale, Start::Started, true, false);
+                let target = grid.card.w as usize * scale as usize;
+                assert_eq!(live.len(), n);
+                assert!(live.iter().all(|w| w.kind == Kind::Grid(target) && w.busy == CHANGING));
+                let first = frame(Style::Ribbon).captures(&cards[..n], 0, scale, Start::Waiting, false, false);
+                assert_eq!(first.len(), n);
+                assert!(first.iter().all(|w| matches!(w.kind, Kind::Mini(_))));
+            }
+        }
+    }
+
+    #[test]
+    fn spreads_watch_changes_with_or_without_the_strip_and_skip_hidden_windows() {
+        let screen = Rect { x: 0.0, y: 0.0, w: 1920.0, h: 1080.0 };
+        let mut cards: Vec<_> = (1..=6).map(|id| card(id, screen)).collect();
+        cards[0].windows.extend(card(7, Rect { x: 8000.0, ..screen }).windows);
+        cards[1].windows[0].private = true;
+        for style in [Style::Column, Style::Spread] {
+            for strip in [false, true] {
+                let f = Frame::new(style, screen.w, screen.h, [0.0; 4], 6, Size::Medium, strip);
+                for niri in [false, true] {
+                    let first = f.captures(&cards, 0, 1, Start::Waiting, false, niri);
+                    let full: Vec<_> = first.iter().filter(|w| w.kind == Kind::Full).map(|w| w.id).collect();
+                    assert_eq!(full, if style == Style::Spread { vec![1, 7] } else { vec![1] });
+                    let live = f.captures(&cards, 0, 1, Start::Started, true, niri);
+                    assert!(live.iter().any(|w| w.id == 1 && w.kind == Kind::Probe(strip.then_some(SMALL))));
+                    assert!(live.iter().any(|w| w.id == 3 && w.kind == Kind::Full && w.gap == NOT_NOW));
+                    assert!(!live.iter().any(|w| w.id == 2 || style == Style::Column && w.id == 7 && w.kind == Kind::Full));
+                }
+            }
+        }
+    }
 
     #[test]
     fn a_picture_with_the_apps_shadow_in_it_is_told_from_one_without() {

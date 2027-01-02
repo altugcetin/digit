@@ -7,15 +7,17 @@ use std::collections::BTreeMap;
 pub(super) fn fill(windows: &mut [Win], read: &[Value]) {
     let (Some(spaces), Some(outputs)) = (niri(json!("Workspaces")), niri(json!("Outputs"))) else { return };
     let (Some(spaces), Some(outputs)) = (spaces["Workspaces"].as_array(), outputs["Outputs"].as_object()) else { return };
+    let gap = super::niri_preview::gap();
     for space in spaces {
         let name = text(space, "output");
         let Some(screen) = outputs.get(&name).map(|o| &o["logical"]) else { continue };
         let at = |k: &str| screen[k].as_f64().unwrap_or(0.0);
         let tiles: Vec<Tile> = read.iter().filter(|w| w["workspace_id"] == space["id"]).filter_map(Tile::read).collect();
         let size = (at("width"), at("height"));
-        for (tile, (x, y)) in tiles.iter().zip(places(&tiles, size, super::niri_preview::gap())) {
+        for (tile, (x, y)) in tiles.iter().zip(places(&tiles, size, gap)) {
             if let Some(w) = windows.iter_mut().find(|w| w.id == tile.id) {
                 w.output = name.clone();
+                w.column_gap = Some(gap);
                 w.fullscreen = tile.fills(size);
                 w.rect = Some((at("x") + x + tile.inset.0, at("y") + y + tile.inset.1, tile.window.0, tile.window.1));
             }

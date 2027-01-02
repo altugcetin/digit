@@ -11,7 +11,6 @@ mod niri_place;
 mod niri_preview;
 use hypr_preview::HyprPreview;
 use niri_preview::NiriPreview;
-pub use niri_preview::gap as column_gap;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Wm {
@@ -62,6 +61,8 @@ pub struct Win {
     /// Its workspace is laid out in columns that go on past the screen. On Hyprland only known from
     /// [`placed`].
     pub scrolls: bool,
+    /// Gap used to reconstruct the scrolling layout on niri.
+    pub column_gap: Option<f64>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -234,6 +235,7 @@ fn list(placed: bool) -> Vec<Win> {
                     stable: w.get("id")?.as_u64()?.to_string(),
                     cell: w["layout"]["pos_in_scrolling_layout"][0].as_u64().zip(w["layout"]["pos_in_scrolling_layout"][1].as_u64()),
                     scrolls: true,
+                    column_gap: None,
                 })
             })
             .collect(),
@@ -270,6 +272,7 @@ fn list(placed: bool) -> Vec<Win> {
                         stable: text(c, "stableId"),
                         cell: None,
                         scrolls: scrolls(space),
+                        column_gap: None,
                     })
                 })
                 .collect()

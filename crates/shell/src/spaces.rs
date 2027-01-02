@@ -159,7 +159,7 @@ fn get(app: &Rc<App>) -> Shared {
 /// windows since 26.12.
 fn style(app: &App) -> Option<crate::overview::Style> {
     let niri = compositor::niri_running();
-    let down = kit::overview::vertical(&kit::prefs::read(), niri);
+    let down = kit::overview::vertical(&crate::config::table(), niri);
     crate::overview::Style::read(&app.prefs.borrow().spaces_style, down).filter(|_| !niri || crate::winshot::able())
 }
 
@@ -179,7 +179,8 @@ pub fn cycle(app: &Rc<App>) {
         return;
     }
     if let Some(style) = style(app) {
-        return crate::overview::toggle(app, style, compositor::focused_output());
+        let output = app.spaces.borrow().iter().find(|s| s.focused).map(|s| s.output.clone());
+        return crate::overview::toggle(app, style, output);
     }
     let st = get(app);
     if !st.borrow().open {
@@ -605,6 +606,7 @@ thread_local! {
 /// Sends switches to the compositor one at a time, in the order they were asked for. Picks
 /// faster than it answers keep only the last, which is where the user means to end up.
 pub(crate) fn send(job: impl FnOnce() + Send + 'static) {
+    compositor::cancel_panel_focus();
     NEXT.with(|n| *n.borrow_mut() = Some(Box::new(job)));
     if SENDING.with(|s| s.replace(true)) {
         return;

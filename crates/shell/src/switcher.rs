@@ -41,6 +41,10 @@ impl Look {
         Self { pictures, cell, max: fit.min(most) }
     }
 
+    fn visible(&self, first: usize, n: usize) -> std::ops::Range<usize> {
+        first.saturating_sub(1)..(first + self.max + 1).min(n)
+    }
+
     fn size(&self) -> (f64, f64) {
         (self.max as f64 * self.cell.0 + 2.0 * (PAD + MARGIN), PAD + self.cell.1 + LABEL + 2.0 * MARGIN)
     }
@@ -48,6 +52,7 @@ impl Look {
 
 struct Item {
     id: u64,
+    want: Option<winshot::Want>,
     name: String,
     title: String,
     icon: Option<gdk::Paintable>,
@@ -213,7 +218,7 @@ fn show(st: &Shared, by: i32, same: bool) {
     if windows.is_empty() || (same && windows.len() < 2) {
         return;
     }
-    let output = compositor::focused_output();
+    let output = st.borrow().app.spaces.borrow().iter().find(|sp| sp.focused).map(|sp| sp.output.clone());
     let monitor = crate::screens::for_output(output.as_deref());
     let wants = {
         let mut s = st.borrow_mut();
@@ -223,12 +228,15 @@ fn show(st: &Shared, by: i32, same: bool) {
         let (w, h) = s.look.size();
         s.paint.set_size_request(w as i32, h as i32);
         s.window.set_default_size(w as i32, h as i32);
-        let wants = if pictures { windows.iter().filter(|w| !w.private).map(|w| winshot::Want { id: w.id, app_id: w.app_id.clone(), title: w.title.clone(), stable: w.stable.clone(), gap: AGAIN, busy: AGAIN, small: true }).collect() } else { Vec::new() };
         let apps = s.app.apps.clone();
         s.items = windows
             .into_iter()
             .map(|w| Item {
                 id: w.id,
+                want: (pictures && !w.private).then(|| winshot::Want {
+                    id: w.id, app_id: w.app_id.clone(), title: w.title.clone(), stable: w.stable, gap: AGAIN, busy: AGAIN,
+                    kind: winshot::Kind::Mini((PICTURE.0 * 2.0) as usize * scale as usize),
+                }),
                 name: apps.display_name(&w.app_id),
                 icon: draw::app_icon(&apps, &w.app_id, ICON as i32, scale),
                 aspect: w.rect.filter(|r| r.2 > 0.0 && r.3 > 0.0).map_or(1.6, |r| r.2 / r.3),
@@ -248,9 +256,9 @@ fn show(st: &Shared, by: i32, same: bool) {
             s.window.set_monitor(monitor.as_ref());
         }
         s.window.set_keyboard_mode(KeyboardMode::Exclusive);
-        (wants, scale)
+        s.wants(first as usize)
     };
-    picture(st, wants.0, wants.1);
+    picture(st, wants);
     let window = st.borrow().window.clone();
     window.present();
     region(st);
@@ -274,12 +282,12 @@ fn show(st: &Shared, by: i32, same: bool) {
 }
 
 /// Puts the pictures of `wants` in as they come.
-fn picture(st: &Shared, wants: Vec<winshot::Want>, scale: i32) {
-    if wants.is_empty() {
+fn picture(st: &Shared, wants: Vec<winshot::Want>) {
+    if wants.is_empty() && !st.borrow().items.iter().any(|item| item.want.is_some()) {
         return;
     }
     // Twice what is drawn: scaled down by whole steps, it stays sharp.
-    let live = winshot::Live::new(wants, (PICTURE.0 * 2.0) as usize * scale as usize);
+    let live = winshot::Live::new(wants);
     let pictures = live.pictures.clone();
     st.borrow_mut().live = Some(live);
     let weak = Rc::downgrade(st);
@@ -288,6 +296,7 @@ fn picture(st: &Shared, wants: Vec<winshot::Want>, scale: i32) {
             let Some(st) = weak.upgrade() else { return };
             {
                 let mut s = st.borrow_mut();
+                if pictures.is_closed() { return; }
                 let Some(item) = s.items.iter_mut().find(|i| i.id == p.id) else { continue };
                 let Some(texture) = p.texture() else { continue };
                 item.aspect = texture.width() as f64 / texture.height() as f64;
@@ -327,6 +336,9 @@ fn select(st: &Shared, i: usize) {
         s.selected = i;
         let now = App::now();
         let first = first_for(i, s.items.len(), s.look.max);
+        if first != s.shift.target() && let Some(live) = &s.live {
+            live.ask(s.wants(first as usize));
+        }
         s.pick.go(i as f64, now, 260, motion::EMPHASIZED_DECEL);
         s.shift.go(first, now, 260, motion::EMPHASIZED_DECEL);
     }
@@ -433,6 +445,11 @@ fn kick(st: &Shared) {
 }
 
 impl State {
+    /// One either side so the next step already has a picture.
+    fn wants(&self, first: usize) -> Vec<winshot::Want> {
+        self.items[self.look.visible(first, self.items.len())].iter().filter_map(|item| item.want.clone()).collect()
+    }
+
     fn panel(&self) -> (f64, f64, f64, f64) {
         let shown = self.items.len().clamp(1, self.look.max) as f64;
         let w = (shown * self.look.cell.0 + 2.0 * PAD).max(300.0);
@@ -534,6 +551,15 @@ impl State {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn capture_only_visible_switcher_items_and_the_next_step() {
+        let look = Look::new(true, 1920.0);
+        assert_eq!(look.visible(0, 2), 0..2);
+        assert_eq!(look.visible(0, 40), 0..8);
+        assert_eq!(look.visible(16, 40), 15..24);
+        assert_eq!(look.visible(33, 40), 32..40);
+    }
 
     #[test]
     fn one_apps_windows_are_those_of_the_one_in_front() {
