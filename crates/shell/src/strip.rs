@@ -257,18 +257,16 @@ enum Mark {
     Glyph(&'static str),
     /// Wi-Fi as a fan of arcs: how many of its three are lit, none when it is off.
     Wifi(u8),
-    /// The battery's charge, its percentage inside it.
-    Battery(crate::power::Own),
+    Battery(crate::power::Own, bool),
 }
 
 /// The battery's case, before its nub.
-const CASE: (f64, f64) = (31.0, 15.0);
+const CASE: (f64, f64) = (28.0, 13.0);
 
 impl Mark {
     fn width(&self) -> f64 {
         match self {
-            // The nub, and a bolt or plug after it while on the charger.
-            Mark::Battery(b) => CASE.0 + 3.0 + if b.charging || b.plugged { CASE.1 * 0.85 } else { 0.0 },
+            Mark::Battery(..) => CASE.0 + 4.0,
             _ => 22.0,
         }
     }
@@ -304,43 +302,78 @@ fn wifi(s: &gtk::Snapshot, cx: f64, mid: f64, lit: u8, ink: Rgb) {
     }
 }
 
-/// The battery drawn like a phone's: a solid rounded case with a nub, filled as far as it is
-/// charged in the bar's ink, red when low, and its percentage inside it when `percent`. A bolt
-/// after it while charging and a plug while held on the charger.
-fn battery(s: &gtk::Snapshot, widget: &Strip, cfg: &crate::config::Config, (x, mid): (f64, f64), b: crate::power::Own, ink: Rgb, percent: bool) {
+fn bolt(cx: f32, mid: f32, k: f32) -> gsk::Path {
+    let path = gsk::PathBuilder::new();
+    path.move_to(cx + 1.5 * k, mid - 7.0 * k);
+    for (x, y) in [(-4.0, 1.0), (-0.4, 1.0), (-1.5, 7.0), (4.0, -1.0), (0.4, -1.0)] {
+        path.line_to(cx + x * k, mid + y * k);
+    }
+    path.close();
+    path.to_path()
+}
+
+fn plug(cx: f32, mid: f32, k: f32) -> gsk::Path {
+    let path = gsk::PathBuilder::new();
+    let slot = |x: f32, y: f32, h: f32| path.add_rect(&graphene::Rect::new(cx + x * k, mid + y * k, 1.6 * k, h * k));
+    slot(-2.6, -6.0, 4.0);
+    slot(1.0, -6.0, 4.0);
+    slot(-0.8, 3.0, 3.5);
+    path.move_to(cx - 4.0 * k, mid - 2.5 * k);
+    path.line_to(cx + 4.0 * k, mid - 2.5 * k);
+    path.line_to(cx + 4.0 * k, mid - 0.5 * k);
+    path.svg_arc_to(4.0 * k, 4.0 * k, 0.0, false, true, cx - 4.0 * k, mid - 0.5 * k);
+    path.close();
+    path.to_path()
+}
+
+fn battery(s: &gtk::Snapshot, widget: &impl IsA<gtk::Widget>, cfg: &crate::config::Config, (x, mid): (f64, f64), b: crate::power::Own, ink: Rgb, percent: bool) {
     let (w, h) = CASE;
     let y = (mid - h / 2.0).round();
-    let empty = ink.alpha(0.4);
-    let level = (b.level as f64 / 100.0).clamp(0.0, 1.0);
+    let mid = y + h / 2.0;
+    let faint = ink.alpha(0.55);
     let low = !b.powered() && (b.level as f64) <= kit::power::LOW;
     let tint = if low { kit::palette::RED } else { ink };
-    let case = draw::round(x, y, w, h, h * 0.32);
-    let charged = if level > 0.0 { (w * level).max(1.5) } else { 0.0 };
-    let figures = b.level.min(100).to_string();
-    let px = h * if figures.len() > 2 { 0.72 } else { 0.8 };
-    let digits = |color: Rgb| draw::centered(s, widget, cfg, &figures, px, Face::Number(700), color, x + w / 2.0, mid);
-    // Whole figures: in ink while the charge stays clear of them, else cut out to let the bar
-    // show through, never split between the two.
-    let clear = percent && charged <= w / 2.0 - draw::width(widget, cfg, &figures, px, Face::Number(700)) / 2.0;
+    let charged = w * (b.level as f64 / 100.0).clamp(0.0, 1.0);
+
+    let figures = if percent { b.level.min(100).to_string() } else { String::new() };
+    let face = Face::Number(600);
+    let (px, badge, space) = (12.0, 5.4, 1.2);
+    let wide = |px: f64| if percent { draw::width(widget, cfg, &figures, px, face) } else { 0.0 };
+    let extra = match (b.powered(), percent) {
+        (true, true) => badge + space,
+        (true, false) => badge,
+        _ => 0.0,
+    };
+    let fit = ((w - 3.6) / (wide(px) + extra).max(1.0)).min(1.0);
+    let (px, badge, extra) = (px * fit, badge * fit, extra * fit);
+    let digits = wide(px);
+    let left = x + (w - digits - extra) / 2.0;
+    let mark = b.powered().then(|| {
+        let (cx, k) = ((left + digits + extra - badge / 2.0) as f32, (0.67 * fit) as f32);
+        if b.charging { bolt(cx, mid as f32, k) } else { plug(cx, mid as f32, k) }
+    });
+    let part = |from: f64, to: f64| graphene::Rect::new((x + from) as f32, y as f32, (to - from) as f32, h as f32);
+
+    s.push_rounded_clip(&draw::round(x, y, w, h, h * 0.38));
     s.push_mask(gsk::MaskMode::InvertedAlpha);
-    if percent && !clear {
-        digits(ink);
+    if percent {
+        draw::centered(s, widget, cfg, &figures, px, face, ink.alpha(1.0), left + digits / 2.0, mid);
+    }
+    if let Some(mark) = &mark {
+        s.append_fill(mark, gsk::FillRule::Winding, &ink.alpha(1.0).rgba());
     }
     s.pop();
-    s.push_rounded_clip(&case);
-    s.append_color(&empty.rgba(), case.bounds());
-    s.append_color(&tint.rgba(), &graphene::Rect::new(x as f32, y as f32, charged as f32, h as f32));
+    s.append_color(&tint.rgba(), &part(0.0, charged));
+    s.append_color(&faint.rgba(), &part(charged, w));
     s.pop();
     s.pop();
-    if clear {
-        digits(ink);
-    }
-    let nub = h * 0.35;
-    draw::fill(s, &draw::round(x + w + 1.0, mid - nub / 2.0, 1.8, nub, 0.9), empty);
-    if b.charging || b.plugged {
-        let glyph = if b.charging { "bolt" } else { "power" };
-        draw::icon(s, widget, cfg, glyph, h, true, ink, x + w + 3.0 + h * 0.42, mid);
-    }
+
+    let nub = gsk::PathBuilder::new();
+    let (nx, reach) = ((x + w + 1.0) as f32, 2.3);
+    nub.move_to(nx, mid as f32 - reach);
+    nub.svg_arc_to(1.7, reach, 0.0, false, true, nx, mid as f32 + reach);
+    nub.close();
+    s.append_fill(&nub.to_path(), gsk::FillRule::Winding, &faint.rgba());
 }
 
 impl Strip {
@@ -780,7 +813,7 @@ impl Strip {
         // The battery, where there is one, stands in for Control Center's switch at the end: the
         // pill opens Control Center either way.
         match battery_now {
-            Some(b) => glyphs.push((Mark::Battery(b), None)),
+            Some(b) => glyphs.push((Mark::Battery(b, percent), None)),
             None => glyphs.push((Mark::Glyph("toggle_on"), None)),
         }
         let widths: Vec<f64> = glyphs.iter().map(|(m, t)| m.width() + t.as_ref().map_or(0.0, |t| 2.0 + draw::width(self, cfg, t, NUM, Face::Number(500)).ceil())).collect();
@@ -793,7 +826,7 @@ impl Strip {
                     match m {
                         Mark::Glyph(g) => draw::icon(s, self, cfg, g, ICON, true, ink_main, gx + 11.0, mid),
                         Mark::Wifi(lit) => wifi(s, gx + 11.0, mid, *lit, ink_main),
-                        Mark::Battery(b) => battery(s, self, cfg, (gx + 1.0, mid), *b, ink_main, percent),
+                        Mark::Battery(b, percent) => battery(s, self, cfg, (gx + 1.0, mid), *b, ink_main, *percent),
                     }
                     if let Some(t) = t {
                         draw::text(s, self, cfg, t, NUM, Face::Number(500), ink_meta, gx + 24.0, mid, gw - m.width() - 1.0, pango::Alignment::Left);
