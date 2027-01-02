@@ -40,6 +40,13 @@ pub fn apply(app: &Rc<App>) {
     app.notches.borrow().iter().for_each(|n| n.redraw_strip());
 }
 
+/// Draws the shade of `output`, `w` wide and as strong as `k`.
+pub fn draw(s: &gtk::Snapshot, app: &App, output: &str, w: f64, k: f64, now: i64) {
+    if k > 0.0 {
+        app.notches.borrow().iter().for_each(|n| n.draw_shade(s, output, w, k, now));
+    }
+}
+
 fn build(app: &Rc<App>, output: String) -> Paint {
     let paint = Paint::new(-1, -1);
     paint.set_can_target(false);
@@ -47,7 +54,7 @@ fn build(app: &Rc<App>, output: String) -> Paint {
     paint.on_draw(move |s| {
         let (Some(p), Some(app)) = (weak.upgrade(), a.upgrade()) else { return };
         let now = p.frame_clock().map_or_else(glib::monotonic_time, |c| c.frame_time());
-        app.notches.borrow().iter().for_each(|n| n.draw_shade(s, &output, p.width() as f64, now));
+        draw(s, &app, &output, p.width() as f64, 1.0, now);
     });
     paint
 }

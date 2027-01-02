@@ -6,6 +6,8 @@ use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::Duration;
 
+pub mod blur;
+pub mod edges;
 mod hypr_preview;
 mod niri_place;
 mod niri_preview;

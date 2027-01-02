@@ -60,6 +60,16 @@ pub fn changed() {
     all.iter().for_each(|(p, f)| wake(p, f));
 }
 
+/// The snow on the screen `output`, if there is any.
+pub fn on(output: &str) -> Option<Paint> {
+    SNOWS.with_borrow(|s| s.iter().find(|s| s.output == output && s.fall.view.get().target() > 0.0).map(|s| s.paint.clone()))
+}
+
+/// What draws the snow on the screen `output`, whether any falls or not.
+pub fn paint(output: &str) -> Option<Paint> {
+    SNOWS.with_borrow(|s| s.iter().find(|s| s.output == output).map(|s| s.paint.clone()))
+}
+
 /// Lets it snow on the screens there are, or stop.
 pub fn apply(app: &Rc<App>) {
     let on = {

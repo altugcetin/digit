@@ -32,6 +32,7 @@ mod batterywidget;
 mod desk;
 mod deskcards;
 mod deskicons;
+mod deskview;
 mod devices;
 mod dock;
 mod draw;

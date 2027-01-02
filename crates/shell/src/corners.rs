@@ -58,6 +58,11 @@ pub fn apply(app: &App) {
     CORNERS.with(|c| *c.borrow_mut() = made);
 }
 
+/// How round the screen's corners are, 0 if they're left as they are.
+pub fn radius() -> f32 {
+    if CORNERS.with_borrow(Vec::is_empty) { 0.0 } else { SHOWN.get().0 as f32 }
+}
+
 /// Also used by overlay panels mapped above the screen-corner surfaces.
 pub fn draw_mask(s: &gtk::Snapshot, corner: Corner, radius: f32) {
     let (top, left) = (corner.is_top(), corner.is_left());

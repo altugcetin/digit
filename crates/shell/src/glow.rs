@@ -23,25 +23,30 @@ const TURN: f32 = 450_000.0;
 const FALL: [(f32, f32); 6] = [(0.0, 1.0), (0.2, 0.85), (0.42, 0.52), (0.64, 0.21), (0.84, 0.05), (1.0, 0.0)];
 
 thread_local! {
-    static GLOWS: RefCell<Vec<(gtk::Overlay, Paint)>> = const { RefCell::new(Vec::new()) };
+    static GLOWS: RefCell<Vec<(gtk::Overlay, Paint, String)>> = const { RefCell::new(Vec::new()) };
 }
 
 /// What's playing or how it's to look changed.
 pub fn changed() {
-    GLOWS.with_borrow(|g| g.iter().for_each(|(_, p)| p.queue_draw()));
+    GLOWS.with_borrow(|g| g.iter().for_each(|(_, p, _)| p.queue_draw()));
+}
+
+/// The glow on the screen `output`, if there is to be any.
+pub fn on(output: &str) -> Option<Paint> {
+    GLOWS.with_borrow(|g| g.iter().find(|g| g.2 == output).map(|g| g.1.clone()))
 }
 
 /// Puts it on the screens there are, or takes it off them.
 pub fn apply(app: &Rc<App>) {
     let layers = if app.prefs.borrow().desktop_glow { app.wallpapers.layers() } else { Vec::new() };
-    let (keep, drop) = GLOWS.take().into_iter().partition::<Vec<_>, _>(|(on, _)| layers.iter().any(|(_, l)| l == on));
-    drop.iter().for_each(|(on, p)| on.remove_overlay(p));
+    let (keep, drop) = GLOWS.take().into_iter().partition::<Vec<_>, _>(|(on, ..)| layers.iter().any(|(_, l)| l == on));
+    drop.iter().for_each(|(on, p, _)| on.remove_overlay(p));
     let mut glows = keep;
     for (output, layer) in layers {
-        if !glows.iter().any(|(on, _)| *on == layer) {
-            let paint = build(app, output);
+        if !glows.iter().any(|(on, ..)| *on == layer) {
+            let paint = build(app, output.clone());
             layer.add_overlay(&paint);
-            glows.push((layer, paint));
+            glows.push((layer, paint, output));
         }
     }
     GLOWS.set(glows);

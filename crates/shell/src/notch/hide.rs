@@ -257,11 +257,13 @@ impl View {
 }
 
 impl Notch {
-    /// Draws the menu bar's shade on the wallpaper of `output`, `w` wide.
-    pub fn draw_shade(&self, s: &gtk::Snapshot, output: &str, w: f64, now: i64) {
+    /// Draws the menu bar's shade on the wallpaper of `output`, `w` wide and as strong as `k`.
+    pub fn draw_shade(&self, s: &gtk::Snapshot, output: &str, w: f64, k: f64, now: i64) {
         let Ok(v) = self.0.try_borrow() else { return };
         if v.output == output && v.strip.is_some() {
-            crate::strip::shade(s, &v.look(now), w, v.header());
+            let mut look = v.look(now);
+            look.shadow *= k;
+            crate::strip::shade(s, &look, w, v.header());
         }
     }
 

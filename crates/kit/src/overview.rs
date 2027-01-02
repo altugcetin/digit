@@ -4,6 +4,7 @@
 pub const SIZE: &str = "overview_size";
 pub const DIRECTION: &str = "overview_direction";
 pub const STRIP: &str = "overview_strip";
+pub const LIVE: &str = "overview_live";
 
 /// Whether Spread has workspaces below each other. Unless chosen they are on niri, as in its own.
 pub fn vertical(t: &toml::Table, niri: bool) -> bool {
@@ -17,6 +18,15 @@ pub fn vertical(t: &toml::Table, niri: bool) -> bool {
 /// Whether Spread has all workspaces small beside the large one.
 pub fn strip(t: &toml::Table) -> bool {
     crate::prefs::flag(t, STRIP, true)
+}
+
+/// Whether the widgets and effects on the desktop go on moving there. Otherwise they're as they were
+/// when it opened.
+///
+/// WIP: not in Settings, as opening isn't smooth enough with it yet. Only by hand, with
+/// `overview_live = true` in config.toml.
+pub fn live(t: &toml::Table) -> bool {
+    crate::prefs::flag(t, LIVE, false)
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -77,6 +87,7 @@ mod tests {
         assert!(vertical(&t(""), true) && !vertical(&t(""), false));
         assert!(vertical(&t("overview_direction = \"vertical\""), false) && !vertical(&t("overview_direction = \"horizontal\""), true));
         assert!(strip(&t("")) && !strip(&t("overview_strip = false")));
+        assert!(!live(&t("")) && live(&t("overview_live = true")));
     }
 
     #[test]

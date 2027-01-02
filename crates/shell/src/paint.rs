@@ -25,11 +25,15 @@ type Draw = Box<dyn Fn(&gtk::Snapshot)>;
 mod imp {
     use gtk::glib;
     use gtk::subclass::prelude::*;
-    use std::cell::RefCell;
+    use std::cell::{Cell, RefCell};
 
     #[derive(Default)]
     pub struct Paint {
         pub draw: RefCell<Option<super::Draw>>,
+        /// Something over it draws it instead (see `hand_over`).
+        pub handed: Cell<bool>,
+        /// What that had last.
+        pub last: RefCell<Option<gtk::gsk::RenderNode>>,
     }
 
     #[glib::object_subclass]
@@ -43,7 +47,9 @@ mod imp {
 
     impl WidgetImpl for Paint {
         fn snapshot(&self, snapshot: &gtk::Snapshot) {
-            if let Some(draw) = self.draw.borrow().as_ref() {
+            if let Some(node) = self.last.borrow().as_ref() {
+                gtk::prelude::SnapshotExt::append_node(snapshot, node);
+            } else if let Some(draw) = self.draw.borrow().as_ref() {
                 draw(snapshot);
             }
         }
@@ -69,6 +75,51 @@ impl Paint {
 
     pub fn on_draw(&self, draw: impl Fn(&gtk::Snapshot) + 'static) {
         *self.imp().draw.borrow_mut() = Some(Box::new(draw));
+    }
+}
+
+impl Paint {
+    /// As for any widget, but while it's handed over there's nothing to draw: even the same again has
+    /// GTK go through all of its window.
+    pub fn queue_draw(&self) {
+        if !self.imp().handed.get() {
+            WidgetExt::queue_draw(self);
+        }
+    }
+
+    /// Leaves drawing it to `draw_on`, if to anything, for something that's all over it: its own
+    /// window stays as it is. Or takes it back.
+    pub fn hand_over(&self, on: bool) {
+        self.imp().handed.set(on);
+        if !on {
+            self.imp().last.replace(None);
+            self.queue_draw();
+        }
+    }
+
+    /// Draws it somewhere else, as it is right now. Its own window may not get any frames.
+    pub fn draw_on(&self, s: &gtk::Snapshot) {
+        let seen = WidgetExt::opacity(self);
+        if seen <= 0.001 {
+            return;
+        }
+        let own = gtk::Snapshot::new();
+        if let Some(draw) = self.imp().draw.borrow().as_ref() {
+            draw(&own);
+        }
+        let node = gtk::prelude::SnapshotExt::to_node(own);
+        if seen < 1.0 {
+            gtk::prelude::SnapshotExt::push_opacity(s, seen);
+        }
+        if let Some(node) = &node {
+            gtk::prelude::SnapshotExt::append_node(s, node);
+        }
+        if seen < 1.0 {
+            gtk::prelude::SnapshotExt::pop(s);
+        }
+        if self.imp().handed.get() {
+            self.imp().last.replace(node);
+        }
     }
 }
 

@@ -406,11 +406,7 @@ fn compositor_with(t: &toml::Table, motion: bool, reduced: bool) -> String {
         out.push_str(&format!("animations {{\n    slowdown {:?}\n}}\n\n", (pace * 1000.0).round() / 1000.0));
     }
     if flag("blur", false) == Some(true) {
-        let (passes, offset) = match text("blur_strength", "medium").as_deref() {
-            Some("light") => (2, 2),
-            Some("strong") => (4, 5),
-            _ => (3, 3),
-        };
+        let (passes, offset) = blurred(text("blur_strength", "medium").as_deref().unwrap_or("medium"));
         out.push_str(&format!("blur {{\n    passes {passes}\n    offset {offset}\n}}\n\nwindow-rule {{\n    background-effect {{\n        blur true\n    }}\n}}\n"));
     }
     out
@@ -423,6 +419,40 @@ pub(crate) fn accent() -> String {
         return picked;
     }
     crate::theme::load().map(|t| t.hex("primary")).filter(|h| h.starts_with('#')).unwrap_or_else(|| "#d0bcff".into())
+}
+
+/// niri's blur at a strength: how often, and how far apart it reads.
+fn blurred(strength: &str) -> (i32, i32) {
+    match strength {
+        "light" => (2, 2),
+        "strong" => (4, 5),
+        _ => (3, 3),
+    }
+}
+
+/// What the files above have niri draw around windows.
+pub(crate) fn edges(t: &toml::Table, reduced: bool) -> crate::wm::edges::Edges {
+    use crate::wm::edges::{Edges, Shadow, hex};
+    let border = crate::prefs::number(t, "hypr_border", 2.0);
+    let highlight = crate::prefs::text(t, "niri_highlight", "border");
+    let (active, inactive) = border_colors();
+    let softness = match crate::prefs::text(t, "hypr_shadow_size", "medium").as_str() {
+        "soft" => 16.0,
+        "large" => 48.0,
+        _ => 30.0,
+    };
+    Edges {
+        border: if border < 0.5 || highlight == "none" { 0.0 } else { border.round().max(1.0) },
+        active: hex(&active),
+        // A ring is only around the focused one.
+        inactive: if highlight == "ring" { [0.0; 4] } else { hex(&inactive) },
+        shadow: (crate::prefs::flag(t, "hypr_shadow", true) && !reduced).then_some(Shadow { color: [0.0, 0.0, 0.0, 0.4], offset: (0.0, 6.0), blur: softness, spread: 4.0 }),
+        // niri's own saturation.
+        blur: (crate::prefs::flag(t, "hypr_blur", false) && !reduced).then(|| {
+            let (passes, offset) = blurred(&crate::prefs::text(t, "hypr_blur_strength", "medium"));
+            crate::wm::blur::Blur::Niri { passes, offset: offset.into(), saturation: 1.5 }
+        }),
+    }
 }
 
 /// The focused window's border: digit's accent, or the plain grey of digit's default look.

@@ -326,7 +326,7 @@ struct Frame {
     /// Which part of the image the crop kept (see `kit::wallfocus`).
     focus: Focus,
     /// What this screen shows, small and soft, for the lock screen and the app grid to lie on.
-    blur: Option<gdk::Texture>,
+    blur: Option<Soft>,
 }
 
 impl Frame {
@@ -727,20 +727,65 @@ const SOFT_REACH: usize = 7;
 
 /// The part of `pixels` that `region` (fractions of it) shows, scaled to `SOFT_W` across at the
 /// screen's `aspect` and blurred, as a texture. The blur clamps at the edges, so they don't darken.
-fn soften(pixels: &Pixbuf, region: Rect, aspect: f64) -> Option<gdk::Texture> {
+fn soften(pixels: &Pixbuf, region: Rect, aspect: f64) -> Option<Soft> {
     let (pw, ph) = (pixels.width() as f64, pixels.height() as f64);
     let (x, y) = ((region.x * pw).floor().clamp(0.0, pw - 1.0), (region.y * ph).floor().clamp(0.0, ph - 1.0));
     let (w, h) = ((region.w * pw).round().clamp(1.0, pw - x), (region.h * ph).round().clamp(1.0, ph - y));
     let size = (SOFT_W, ((SOFT_W as f64 / aspect.max(0.1)).round() as i32).clamp(16, 2 * SOFT_W));
     let small = pixels.new_subpixbuf(x as i32, y as i32, w as i32, h as i32).scale_simple(size.0, size.1, gtk::gdk_pixbuf::InterpType::Bilinear)?;
     let stride = small.rowstride() as usize;
-    let mut data = small.read_pixel_bytes().to_vec();
-    let mut scratch = data.clone();
-    for _ in 0..3 {
-        box_pass(&data, &mut scratch, size.0 as usize, size.1 as usize, stride, SOFT_REACH, true);
-        box_pass(&scratch, &mut data, size.0 as usize, size.1 as usize, stride, SOFT_REACH, false);
+    let plain = Plain { data: small.read_pixel_bytes().to_vec(), size, stride };
+    let texture = plain.blurred([SOFT_REACH; 3], |_| {});
+    Some(Soft { texture, plain: std::sync::Arc::new(plain) })
+}
+
+/// A wallpaper's soft copy, and what it was made from, for others.
+#[derive(Clone)]
+struct Soft {
+    texture: gdk::Texture,
+    plain: std::sync::Arc<Plain>,
+}
+
+/// What a screen shows of its wallpaper, `SOFT_W` across.
+pub struct Plain {
+    data: Vec<u8>,
+    size: (i32, i32),
+    stride: usize,
+}
+
+impl Plain {
+    fn blurred(&self, reach: [usize; 3], paint: impl Fn(&mut [u8])) -> gdk::Texture {
+        let (w, h) = (self.size.0 as usize, self.size.1 as usize);
+        let (mut data, mut scratch) = (self.data.clone(), self.data.clone());
+        for reach in reach {
+            box_pass(&data, &mut scratch, w, h, self.stride, reach, true);
+            box_pass(&scratch, &mut data, w, h, self.stride, reach, false);
+        }
+        paint(&mut data);
+        gdk::MemoryTexture::new(self.size.0, self.size.1, gdk::MemoryFormat::B8g8r8a8, &glib::Bytes::from_owned(data), self.stride).upcast()
     }
-    Some(gdk::MemoryTexture::new(size.0, size.1, gdk::MemoryFormat::B8g8r8a8, &glib::Bytes::from_owned(data), stride).upcast())
+
+    /// Blurred as the compositor does behind windows on a screen `across` pixels wide.
+    pub fn behind(&self, blur: kit::wm::blur::Blur, across: f64) -> gdk::Texture {
+        self.blurred(reaches(blur.deviation() * f64::from(self.size.0) / across.max(1.0)), |data| {
+            for p in data.as_chunks_mut::<4>().0 {
+                let rgb = blur.color([p[2], p[1], p[0]].map(|c| f32::from(c) / 255.0));
+                let [r, g, b] = rgb.map(|c| (c * 255.0).round() as u8);
+                (p[0], p[1], p[2]) = (b, g, r);
+            }
+        })
+    }
+}
+
+/// How far three box passes reach to come closest to a Gauss curve of this deviation.
+fn reaches(deviation: f64) -> [usize; 3] {
+    let wide = |r: usize| ((2 * r + 1).pow(2) - 1) as f64 / 12.0;
+    let low = (((4.0 * deviation * deviation + 1.0).sqrt() - 1.0) / 2.0).floor() as usize;
+    let best = (0..=3).min_by(|&a, &b| {
+        let off = |n: usize| (wide(low) * (3 - n) as f64 + wide(low + 1) * n as f64 - deviation * deviation).abs();
+        off(a).total_cmp(&off(b))
+    });
+    std::array::from_fn(|i| low + usize::from(i < best.unwrap_or(0)))
 }
 
 /// One box blur of four-byte pixels along rows (`across`) or columns, reaching `reach` pixels each
@@ -1084,7 +1129,15 @@ impl Wallpapers {
         let screens = self.screens();
         let screen = screens.iter().find(|s| s.monitor.borrow().output == output).or(screens.first())?;
         let frame = screen.canvas.imp().scene.borrow().new.clone()?;
-        frame.blur
+        frame.blur.map(|soft| soft.texture)
+    }
+
+    /// The same before it was blurred, to do that another way.
+    pub fn plain(&self, output: &str) -> Option<std::sync::Arc<Plain>> {
+        let screens = self.screens();
+        let screen = screens.iter().find(|s| s.monitor.borrow().output == output).or(screens.first())?;
+        let scene = screen.canvas.imp().scene.borrow();
+        Some(scene.new.as_ref()?.blur.as_ref()?.plain.clone())
     }
 
     /// The wallpaper the screen `output`, `w` by `h`, shows, and where it's drawn to show it there
@@ -1692,14 +1745,23 @@ mod tests {
     }
 
     #[test]
+    fn box_passes_come_close_to_the_blur_asked_for() {
+        assert_eq!(reaches(7.48), [SOFT_REACH; 3]);
+        for d in [1.6, 5.0, 8.3, 17.0] {
+            let got = (reaches(d).iter().map(|r| ((2 * r + 1).pow(2) - 1) as f64 / 12.0).sum::<f64>()).sqrt();
+            assert!((got - d).abs() < 0.3, "{d}: {got}");
+        }
+    }
+
+    #[test]
     fn softening_gives_the_screens_shape_and_a_texture() {
         let pb = Pixbuf::new(gtk::gdk_pixbuf::Colorspace::Rgb, true, 8, 320, 180).unwrap();
         pb.fill(0x336699ff);
         let soft = soften(&pb, Rect { x: 0.0, y: 0.0, w: 1.0, h: 1.0 }, 16.0 / 9.0).unwrap();
-        assert_eq!((soft.width(), soft.height()), (SOFT_W, 270));
+        assert_eq!((soft.texture.width(), soft.texture.height()), (SOFT_W, 270));
         // A tall screen gets a tall copy.
         let tall = soften(&pb, Rect { x: 0.25, y: 0.0, w: 0.5, h: 1.0 }, 0.5625).unwrap();
-        assert_eq!((tall.width(), tall.height()), (SOFT_W, 853));
+        assert_eq!((tall.texture.width(), tall.texture.height()), (SOFT_W, 853));
     }
 
 }
