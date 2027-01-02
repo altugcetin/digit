@@ -155,14 +155,28 @@ fn get(app: &Rc<App>) -> Shared {
     ONE.with(|one| one.borrow_mut().get_or_insert_with(|| build(app)).clone())
 }
 
-/// How workspaces open instead of in this panel, if they do.
+/// How workspaces open instead of in this panel, if they do: niri only hands out pictures of
+/// windows since 26.12.
 fn style(app: &App) -> Option<crate::overview::Style> {
-    crate::overview::Style::read(&app.prefs.borrow().spaces_style).filter(|_| kit::wm::which() == kit::wm::Wm::Hyprland)
+    let niri = compositor::niri_running();
+    crate::overview::Style::read(&app.prefs.borrow().spaces_style, niri).filter(|_| !niri || crate::winshot::able())
+}
+
+/// Opens or closes niri's own overview where that's what is chosen; false elsewhere.
+fn native(app: &App) -> bool {
+    let on = compositor::niri_running() && app.prefs.borrow().spaces_style == "niri";
+    if on {
+        compositor::overview();
+    }
+    on
 }
 
 /// Super+Tab: the first press opens the panel; each press while it is open goes to the next
 /// workspace that is in use, wrapping around to the first.
 pub fn cycle(app: &Rc<App>) {
+    if native(app) {
+        return;
+    }
     if let Some(style) = style(app) {
         return crate::overview::toggle(app, style, compositor::focused_output());
     }
@@ -218,6 +232,9 @@ pub fn changed(_app: &App) {
 }
 
 pub fn show_on(app: &Rc<App>, output: Option<String>) {
+    if native(app) {
+        return;
+    }
     if let Some(style) = style(app) {
         return crate::overview::toggle(app, style, output);
     }

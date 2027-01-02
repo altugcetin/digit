@@ -7,6 +7,9 @@ use crate::panel_corner::Rect;
 pub enum Style {
     /// One in the middle with its windows side by side, and all in a strip above.
     Spread,
+    /// Spread on niri, like its own overview: below each other, with their windows in the rows
+    /// they are in, which go on past the card.
+    Column,
     /// All of them at once.
     Grid,
     /// A row at the top, over the desktop as it is.
@@ -14,14 +17,19 @@ pub enum Style {
 }
 
 impl Style {
-    /// None for the panel.
-    pub fn read(name: &str) -> Option<Self> {
+    /// None for the panel. Elsewhere than on niri its own overview comes down to the default.
+    pub fn read(name: &str, niri: bool) -> Option<Self> {
         match name {
-            "spread" => Some(Self::Spread),
+            "spread" | "niri" => Some(if niri { Self::Column } else { Self::Spread }),
             "grid" => Some(Self::Grid),
             "ribbon" => Some(Self::Ribbon),
             _ => None,
         }
+    }
+
+    /// Whether one card is large, with the others beside it.
+    pub fn single(self) -> bool {
+        matches!(self, Self::Spread | Self::Column)
     }
 }
 
@@ -32,6 +40,9 @@ const CARD_TOP: f64 = 24.0;
 const CARD_BOTTOM: f64 = 22.0;
 /// Between the cards.
 const GAP: f64 = 44.0;
+/// How large the cards of a column are, and how far apart as part of them: niri's own.
+const ZOOM: f64 = 0.5;
+const BETWEEN: f64 = 0.1;
 /// The grid's and the ribbon's gaps, and the room under a card for its number.
 const GRID_GAP: f64 = 36.0;
 const RIBBON_GAP: f64 = 14.0;
@@ -86,6 +97,7 @@ impl Frame {
         let mut frame = Self { w, h, style, card: none, strip_y: 0.0, mini: (0.0, 0.0), cells: Vec::new(), cols: n, slab: none };
         match style {
             Style::Spread => frame.spread(room, n),
+            Style::Column => frame.column(room),
             Style::Grid => frame.grid(room, n),
             Style::Ribbon => frame.ribbon(room, n),
         }
@@ -104,6 +116,26 @@ impl Frame {
         let cw = (ch * w / h).min((w - left - right) * 0.78).round();
         let fit = (cw * h / w).round();
         self.card = Rect { x: (left + (w - left - right - cw) / 2.0).round(), y: (y + (ch - fit) / 2.0).round(), w: cw, h: fit };
+    }
+
+    fn column(&mut self, [left, top, right, bottom]: [f64; 4]) {
+        let (w, h) = (self.w, self.h);
+        // Room for those above and below to peek in.
+        let ch = (h * ZOOM).min((h - top - bottom) * 0.62);
+        let cw = (ch * w / h).round();
+        let fit = (cw * h / w).round();
+        self.card = Rect { x: (left + (w - left - right - cw) / 2.0).round(), y: (top + (h - top - bottom - fit) / 2.0).round(), w: cw, h: fit };
+    }
+
+    /// How far it is from one card to the next.
+    pub fn step(&self) -> f64 {
+        if self.style == Style::Column { self.card.h * (1.0 + BETWEEN) } else { self.card.w }
+    }
+
+    /// The left and right edge of the screen, as seen from a card as large as it.
+    pub fn sight(&self) -> (f64, f64) {
+        let k = self.card.w / self.w;
+        (-self.card.x / k, (self.w - self.card.x) / k)
     }
 
     /// As many in a row as lets the cards be largest, in the middle of what's free.
@@ -165,6 +197,11 @@ impl Frame {
     pub fn card(&self, i: usize, Look { at, t, rise, ring }: Look) -> Rect {
         match self.style {
             Style::Spread => {}
+            Style::Column => {
+                let off = i as f64 - at;
+                let full = Rect { x: 0.0, y: off * self.h * (1.0 + BETWEEN), w: self.w, h: self.h };
+                return between(full, Rect { y: self.card.y + off * self.step(), ..self.card }, t);
+            }
             // All of them grow with the one that becomes the screen.
             Style::Grid => {
                 let to = self.cells[i];
@@ -205,14 +242,25 @@ impl Frame {
 
 }
 
+/// How far the windows at `rects` are to be moved across for what's from `a` to `b` of them to be
+/// between `left` and `right`, from `now`; with all of them in sight, not at all.
+pub fn pan(rects: &[Rect], (left, right): (f64, f64), now: f64, show: Option<(f64, f64)>) -> f64 {
+    let (from, to) = (rects.iter().map(|r| r.x).fold(f64::INFINITY, f64::min), rects.iter().map(|r| r.x + r.w).fold(f64::NEG_INFINITY, f64::max));
+    if rects.is_empty() {
+        return 0.0;
+    }
+    let to_show = show.map_or(now, |(a, b)| now.min(right - b).max(left - a));
+    to_show.clamp((right - to).min(0.0), (left - from).max(0.0))
+}
+
 /// Windows that lie side by side already, as tiled ones do, all smaller where they are, `gap`
-/// apart at least. None if any lie over each other.
-pub fn shrunk(at: &[Rect], w: f64, h: f64, (aw, ah): (f64, f64), gap: f64) -> Option<Vec<Rect>> {
+/// apart at least, and how much smaller. None if any lie over each other.
+pub fn shrunk(at: &[Rect], w: f64, h: f64, (aw, ah): (f64, f64), gap: f64) -> Option<(f64, Vec<Rect>)> {
     let apart = |a: &Rect, b: &Rect| (b.x - a.x - a.w).max(a.x - b.x - b.w).max(b.y - a.y - a.h).max(a.y - b.y - b.h);
     let least = at.iter().enumerate().flat_map(|(i, a)| at[i + 1..].iter().map(move |b| apart(a, b))).fold(f64::INFINITY, f64::min);
     let (x, y) = (at.iter().map(|r| r.x).fold(f64::INFINITY, f64::min), at.iter().map(|r| r.y).fold(f64::INFINITY, f64::min));
-    let (wide, tall) = (at.iter().map(|r| r.x + r.w).fold(0.0, f64::max) - x, at.iter().map(|r| r.y + r.h).fold(0.0, f64::max) - y);
-    if least < -1.0 || wide <= 1.0 || tall <= 1.0 {
+    let (wide, tall) = (at.iter().map(|r| r.x + r.w).fold(f64::NEG_INFINITY, f64::max) - x, at.iter().map(|r| r.y + r.h).fold(f64::NEG_INFINITY, f64::max) - y);
+    if at.is_empty() || least < -1.0 || wide <= 1.0 || tall <= 1.0 {
         return None;
     }
     let k = (aw / wide).min(ah / tall).min(1.0);
@@ -223,7 +271,7 @@ pub fn shrunk(at: &[Rect], w: f64, h: f64, (aw, ah): (f64, f64), gap: f64) -> Op
         let less = (1.0 - more / rw.min(rh)).max(0.5);
         Rect { x: ox + (r.x - x) * k + rw * (1.0 - less) / 2.0, y: oy + (r.y - y) * k + rh * (1.0 - less) / 2.0, w: rw * less, h: rh * less }
     };
-    Some(at.iter().map(place).collect())
+    Some((k, at.iter().map(place).collect()))
 }
 
 /// Places windows that are at `at` on a screen `w` by `h` side by side on it, as large as they
@@ -232,12 +280,12 @@ pub fn spread(at: &[Rect], w: f64, h: f64) -> Vec<Rect> {
     let n = at.len();
     let (px, py, gap) = (w * 0.04, h * 0.055, w * 0.024);
     let (aw, ah) = (w - 2.0 * px, h - 2.0 * py);
-    if let Some(all) = shrunk(at, w, h, (aw, ah), gap * 0.7) {
-        return all;
-    }
+    let lying = shrunk(at, w, h, (aw, ah), gap * 0.7);
     let size = |i: usize| (at[i].w.clamp(1.0, w), at[i].h.clamp(1.0, h));
     let mut order: Vec<usize> = (0..n).collect();
-    order.sort_by(|&a, &b| (at[a].y + at[a].h / 2.0).total_cmp(&(at[b].y + at[b].h / 2.0)));
+    // Columns that go on past the screen read from left to right, row after row.
+    let along = |i: usize| if lying.is_some() { at[i].x + at[i].w / 2.0 } else { at[i].y + at[i].h / 2.0 };
+    order.sort_by(|&a, &b| along(a).total_cmp(&along(b)));
     let mut best: Option<(f64, Vec<Vec<usize>>)> = None;
     for count in 1..=n {
         let share = order.iter().map(|&i| size(i).0).sum::<f64>() / count as f64;
@@ -266,6 +314,10 @@ pub fn spread(at: &[Rect], w: f64, h: f64) -> Vec<Rect> {
     }
     let mut out = vec![Rect { x: 0.0, y: 0.0, w: 0.0, h: 0.0 }; n];
     let Some((scale, rows)) = best else { return out };
+    // As they lie, unless they go on past the screen and come out larger in rows.
+    if let Some((_, all)) = lying.filter(|l| l.0 >= scale.min(0.85)) {
+        return all;
+    }
     let heights: Vec<f64> = rows.iter().map(|r| r.iter().map(|&i| size(i).1 * scale).fold(0.0, f64::max)).collect();
     let mut y = (h - heights.iter().sum::<f64>() - gap * (rows.len() - 1) as f64) / 2.0;
     for (mut row, tall) in rows.into_iter().zip(heights) {
@@ -327,6 +379,32 @@ mod tests {
     }
 
     #[test]
+    fn a_column_starts_as_the_screen_with_the_others_above_and_below() {
+        for (w, h) in [(1920.0, 1080.0), (3440.0, 1440.0), (1080.0, 1920.0), (1280.0, 720.0)] {
+            let f = Frame::new(Style::Column, w, h, [0.0, 38.0, 0.0, 76.0], 5);
+            assert_eq!(f.card(2, look(&f, 2.0, 0.0)), rect(0.0, 0.0, w, h));
+            assert!(f.card(3, look(&f, 2.0, 0.0)).y >= h && f.card(1, look(&f, 2.0, 0.0)).y + h <= 0.0);
+            let [above, c, below] = [1, 2, 3].map(|i| f.card(i, look(&f, 2.0, 1.0)));
+            assert!((c.w / c.h - w / h).abs() < 0.02 && c.x == above.x);
+            assert!(above.y + above.h < c.y && above.y + above.h > 38.0 && below.y > c.y + c.h && below.y < h - 76.0, "{w}x{h}: {above:?} {below:?}");
+            assert!(f.mini(0, 5).is_none());
+        }
+    }
+
+    #[test]
+    fn a_row_moves_only_as_far_as_it_goes_on_past_the_screen() {
+        let row = |n: usize| -> Vec<Rect> { (0..n).map(|i| rect(i as f64 * 1000.0, 0.0, 980.0, 900.0)).collect() };
+        let sight = (-960.0, 2880.0);
+        assert_eq!(pan(&row(2), sight, 500.0, None), 0.0, "all of it is in sight");
+        assert_eq!(pan(&row(5), sight, 0.0, None), 0.0);
+        assert_eq!(pan(&row(5), sight, -9000.0, None), 2880.0 - 4980.0, "to its end");
+        assert_eq!(pan(&row(5), sight, 9000.0, None), 0.0, "to its start, already in sight");
+        assert_eq!(pan(&row(5), sight, 0.0, Some((4000.0, 4980.0))), 2880.0 - 4980.0);
+        assert_eq!(pan(&row(5), sight, 0.0, Some((1000.0, 1980.0))), 0.0);
+        assert_eq!(pan(&[], sight, 50.0, None), 0.0);
+    }
+
+    #[test]
     fn windows_spread_inside_the_card_without_overlapping() {
         let (w, h) = (1920.0, 1080.0);
         let sets = [
@@ -352,6 +430,17 @@ mod tests {
         // Tiled windows stay as they lie, here two over each other beside a tall one.
         let tiled = spread(&[rect(10.0, 44.0, 1180.0, 1026.0), rect(1200.0, 44.0, 710.0, 508.0), rect(1200.0, 562.0, 710.0, 508.0)], w, h);
         assert!((tiled[1].x - tiled[2].x).abs() < 1.0 && tiled[2].y > tiled[1].y + tiled[1].h && tiled[0].w > 900.0);
+    }
+
+    #[test]
+    fn columns_past_the_screen_come_in_and_go_in_rows_when_there_are_many() {
+        let (w, h) = (1920.0, 1080.0);
+        let columns = |n: usize| -> Vec<Rect> { (0..n).map(|i| rect(i as f64 * 954.0 - 944.0, 46.0, 946.0, 1024.0)).collect() };
+        let three = spread(&columns(3), w, h);
+        assert!(three.windows(2).all(|p| p[0].x + p[0].w < p[1].x && (p[0].y - p[1].y).abs() < 0.01), "{three:?}");
+        let eight = spread(&columns(8), w, h);
+        assert!(eight.iter().all(|r| r.x >= 0.0 && r.y >= 0.0 && r.x + r.w <= w && r.y + r.h <= h));
+        assert!(eight[7].y > eight[0].y && eight[0].x < eight[1].x && eight[0].w > w / 8.0, "{eight:?}");
     }
 
     #[test]

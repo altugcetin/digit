@@ -1387,11 +1387,16 @@ fn workspaces(body: &gtk::Box, t: &toml::Table) {
     let current = prefs::get_str(t, "menubar_spaces", "notch");
     let items = SPACES.iter().map(|(v, name)| (*name, kit::pictures::menubar_spaces(v).upcast())).collect();
     tiles(&card, "workspaces", "Workspace pill", "", items, SPACES.iter().position(|s| s.0 == current).unwrap_or(0), |i| save("menubar_spaces", toml::Value::String(SPACES[i].0.into())));
-    if kit::wm::which() == kit::wm::Wm::Hyprland {
-        const STYLES: [(&str, &str); 4] = [("spread", "Spread"), ("grid", "Grid"), ("ribbon", "Ribbon"), ("panel", "Panel")];
+    const LIVE: [(&str, &str); 3] = [("spread", "Spread"), ("grid", "Grid"), ("ribbon", "Ribbon")];
+    let mut styles = if kit::wm::pictured() { LIVE.to_vec() } else { Vec::new() };
+    styles.push(("panel", "Panel"));
+    if kit::wm::which() == kit::wm::Wm::Niri {
+        styles.push(("niri", "niri's own"));
+    }
+    if styles.len() > 1 {
         let current = prefs::get_str(t, "spaces_style", "spread");
-        let items = STYLES.iter().map(|(v, name)| (*name, kit::pictures::workspaces(v).upcast())).collect();
-        tiles(&card, "overview", "Workspaces open as", "All but the panel show their windows live", items, STYLES.iter().position(|s| s.0 == current).unwrap_or(0), |i| save("spaces_style", toml::Value::String(STYLES[i].0.into())));
+        let items = styles.iter().map(|(v, name)| (*name, kit::pictures::workspaces(v).upcast())).collect();
+        tiles(&card, "overview", "Workspaces open as", "All but the panel show their windows live", items, styles.iter().position(|s| s.0 == current).unwrap_or(0), move |i| save("spaces_style", toml::Value::String(styles[i].0.into())));
     }
     let always = t.get("spaces_always").and_then(toml::Value::as_integer).unwrap_or(0).clamp(0, 10).to_string();
     choice(&card, "push_pin", "Always show", "Even when they're empty", "spaces_always", &[("0", "Used only"), ("2", "1–2"), ("3", "1–3"), ("4", "1–4"), ("5", "1–5"), ("6", "1–6"), ("7", "1–7"), ("8", "1–8"), ("9", "1–9"), ("10", "1–10")], &always);

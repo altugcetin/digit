@@ -83,6 +83,8 @@ enum Full {
 pub struct Picture {
     pub id: u64,
     pub small: bool,
+    /// How large it was taken, in pixels.
+    pub size: (u32, u32),
     full: Full,
 }
 
@@ -599,7 +601,7 @@ impl Job {
     fn picture(&mut self, small: usize) -> Option<Picture> {
         let buffer = self.buffers.get(self.into)?;
         let (fd, len, format) = match &buffer.place {
-            Place::Card { fourcc, bo } => return Some(Picture { id: self.want.id, small: false, full: Full::Card { size: buffer.size, fourcc: *fourcc, bo: bo.clone(), lease: Lease::new(&buffer.busy) } }),
+            Place::Card { fourcc, bo } => return Some(Picture { id: self.want.id, small: false, size: buffer.size, full: Full::Card { size: buffer.size, fourcc: *fourcc, bo: bo.clone(), lease: Lease::new(&buffer.busy) } }),
             Place::Memory { fd, len, format } => (fd, *len, memory(*format)?),
         };
         let (w, h) = (buffer.size.0 as usize, buffer.size.1 as usize);
@@ -617,7 +619,7 @@ impl Job {
             Some((d, w, h)) => (glib::Bytes::from_owned(d), w, h),
             None => (data, w, h),
         };
-        Some(Picture { id: self.want.id, small: self.want.small, full: Full::Memory(Pixels { w: w as i32, h: h as i32, format, data }) })
+        Some(Picture { id: self.want.id, small: self.want.small, size: buffer.size, full: Full::Memory(Pixels { w: w as i32, h: h as i32, format, data }) })
     }
 }
 

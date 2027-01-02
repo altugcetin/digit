@@ -548,7 +548,8 @@ pub fn wallpapers(layout: &'static str) -> gtk::DrawingArea {
 }
 
 /// How workspaces open: in a "panel" from the corner, as a large one "spread" out with the others
-/// around it, all in a "grid", or in a "ribbon" at the top.
+/// around it, all in a "grid", or in a "ribbon" at the top. On niri the large one has the others
+/// above and below, as "niri" has in its own overview.
 pub fn workspaces(style: &'static str) -> gtk::DrawingArea {
     surface_tile(move |_, cr| {
         // The windows of each, from its corner and as parts of it.
@@ -576,6 +577,23 @@ pub fn workspaces(style: &'static str) -> gtk::DrawingArea {
         let _ = cr.set_source(&sky);
         let _ = cr.paint();
         match style {
+            "niri" | "spread" if crate::wm::which() == crate::wm::Wm::Niri => {
+                let w = TW * if style == "niri" { 0.46 } else { 0.52 };
+                let (h, x) = (w * 0.5625, (TW - w) / 2.0);
+                if style == "niri" {
+                    // Over a plain grey.
+                    cr.set_source_rgb(0.15, 0.15, 0.15);
+                    let _ = cr.paint();
+                }
+                for (i, off) in [(2, -1.0), (0, 0.0), (1, 1.0)] {
+                    let y = (TH - h) / 2.0 + off * h * 1.12;
+                    space(i, x, y, w, h, if style == "niri" { 0.0 } else { 3.0 }, false);
+                    if off == 0.0 {
+                        // The row goes on past it.
+                        fill(x + w + 1.0, y + 0.08 * h, w * 0.4, h * 0.84, 1.5, (1.0, 0.6));
+                    }
+                }
+            }
             "spread" => {
                 let w = TW * 0.62;
                 let (x, y) = ((TW - w) / 2.0, TH - w * 0.5625 - 5.0);

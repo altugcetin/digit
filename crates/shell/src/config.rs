@@ -159,7 +159,7 @@ pub struct Prefs {
     /// How each panel closes: "leave" when the pointer leaves it, "click" on a click elsewhere.
     pub notch_close: String,
     pub spaces_close: String,
-    /// How workspaces open: as `overview::Style` reads it, or in a "panel", which niri always has.
+    /// How workspaces open: as `overview::Style` reads it, in a "panel", or in "niri"'s own overview.
     pub spaces_style: String,
     pub spaces_always: i64,
     pub control_close: String,
