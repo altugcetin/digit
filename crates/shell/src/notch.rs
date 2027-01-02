@@ -272,6 +272,8 @@ struct View {
     taping: std::cell::Cell<crate::gsr::Mode>,
     hush: Tween,
     panel_triggers: Vec<gtk::Window>,
+    /// When it last came down from over everything (see `lift`).
+    lowered: Cell<i64>,
     /// Catches clicks elsewhere while the notch is open in "click" mode; the notch itself is cut out of it.
     scrim: Option<gtk::Window>,
     tab: Tab,
@@ -428,6 +430,7 @@ impl Notch {
             taping: std::cell::Cell::new(crate::gsr::Mode::Record),
             hush: Tween::still(1.0),
             panel_triggers: Vec::new(),
+            lowered: Cell::new(i64::MIN / 2),
             scrim: None,
             tab: Tab::Nook,
             day: 0,
@@ -954,7 +957,21 @@ impl Notch {
 
     /// Shows it over the workspaces that cover the screen while they're open (`on`).
     pub fn lift(&self, on: bool) {
-        self.0.borrow().window.set_layer(if on { Layer::Overlay } else { Layer::Top });
+        let v = self.0.borrow();
+        let now = App::now();
+        if !on {
+            v.lowered.set(now);
+        }
+        v.window.set_layer(if on { Layer::Overlay } else { v.bar_layer(now) });
+    }
+
+    /// A fullscreen app covers the screen or no longer does: under it, or back to its own layer.
+    pub fn relayer(&self) {
+        let Ok(v) = self.0.try_borrow() else { return };
+        let (layer, to) = (v.window.layer(), v.bar_layer(App::now()));
+        if layer != Layer::Overlay && layer != to {
+            v.window.set_layer(to);
+        }
     }
 
     pub fn surface(&self) -> Option<gdk::Surface> {
@@ -1788,6 +1805,10 @@ impl View {
         }
         self.window.set_default_size(span, h);
         self.region = (0, 0, 0, 0);
+    }
+
+    fn bar_layer(&self, now: i64) -> Layer {
+        crate::panel_corner::bar_layer(self.app.covered(&self.output), self.window.layer(), now - self.lowered.get())
     }
 
     fn lift(&self, now: i64) -> f64 {

@@ -79,7 +79,7 @@ pub struct Look {
 #[derive(Clone, Debug)]
 pub struct Frame {
     pub(super) w: f64,
-    h: f64,
+    pub(super) h: f64,
     pub(super) style: Style,
     /// The middle card once it's open.
     pub card: Rect,

@@ -11,6 +11,10 @@ pub(super) fn fill(windows: &mut [Win], read: &[Value]) {
     for space in spaces {
         let name = text(space, "output");
         let Some(screen) = outputs.get(&name).map(|o| &o["logical"]) else { continue };
+        // At once: when a window was focused is only told a while after.
+        if let Some(w) = space["active_window_id"].as_u64().and_then(|id| windows.iter_mut().find(|w| w.id == id)) {
+            w.front = true;
+        }
         let at = |k: &str| screen[k].as_f64().unwrap_or(0.0);
         let tiles: Vec<Tile> = read.iter().filter(|w| w["workspace_id"] == space["id"]).filter_map(Tile::read).collect();
         let size = (at("width"), at("height"));

@@ -22,6 +22,8 @@ use wayland_protocols::ext::image_copy_capture::v1::client::{ext_image_copy_capt
 /// or changes size can't be pictured at once.
 const TRIES: usize = 5;
 const REST: Duration = Duration::from_secs(1);
+/// How long a window keeps its size before it's pictured at a new one.
+const SETTLED: Duration = Duration::from_millis(60);
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Kind {
@@ -194,6 +196,8 @@ struct Job {
     at: Option<Instant>,
     /// Last time the strip was updated directly from the full SHM image.
     strip_at: Option<Instant>,
+    /// When it last had another size told.
+    resized: Option<Instant>,
     /// What was sent last: a window that looks the same isn't sent again.
     last: Option<glib::Bytes>,
 }
@@ -609,7 +613,7 @@ fn run(wants: &mut Vec<Want>, asked: &std::sync::mpsc::Receiver<Vec<Want>>, sign
                 let session = copier.create_session(&source, copier::Options::empty(), &qh, want.key());
                 source.destroy();
                 let due = Instant::now();
-                st.jobs.push(Job { want, top, session, size: (0, 0), format: None, card: Vec::new(), constrained: false, buffers: Vec::new(), into: 0, frame: None, ready: false, failed: false, stopped: false, fails: 0, over: false, due, begun: false, at: None, strip_at: None, last: None });
+                st.jobs.push(Job { want, top, session, size: (0, 0), format: None, card: Vec::new(), constrained: false, buffers: Vec::new(), into: 0, frame: None, ready: false, failed: false, stopped: false, fails: 0, over: false, due, begun: false, at: None, strip_at: None, resized: None, last: None });
             }
         }
         // Given up on for now: from the start once it has rested.
@@ -634,6 +638,8 @@ fn run(wants: &mut Vec<Want>, asked: &std::sync::mpsc::Receiver<Vec<Want>>, sign
             if std::mem::take(&mut job.failed) {
                 job.leave_frame();
                 job.leave_buffers();
+                // What's asked for meanwhile doesn't put it off.
+                job.begun = false;
                 job.fails += 1;
                 // Maybe it only can't copy to the card.
                 if job.fails + 1 == TRIES {
@@ -665,12 +671,21 @@ fn run(wants: &mut Vec<Want>, asked: &std::sync::mpsc::Receiver<Vec<Want>>, sign
                     if tx.send_blocking(picture).is_err() { break; }
                 }
             }
+            if let Some(at) = job.resized {
+                // Hyprland hands out a picture when it next draws the screen, and draws it for that
+                // only for the first of a session: under something still that may take seconds.
+                (job.over, job.due) = (at + SETTLED <= now, now);
+                next = next.min(if job.over { now } else { at + SETTLED });
+                continue;
+            }
             if job.frame.is_none() && job.constrained && !job.over {
-                if job.due > now {
+                // One of another size is pictured anew at once, however long it was to wait.
+                let same = job.buffers.iter().all(|b| b.size == job.size);
+                if same && job.due > now {
                     next = next.min(job.due);
                     continue;
                 }
-                if job.want.kind == Kind::Full && changes.get(&job.want.id).is_some_and(|&c| still(c, job.at, now)) {
+                if job.want.kind == Kind::Full && same && changes.get(&job.want.id).is_some_and(|&c| still(c, job.at, now)) {
                     continue;
                 }
                 if !job.begun && job.want.kind.small() {
@@ -861,6 +876,9 @@ impl Dispatch<session::ExtImageCopyCaptureSessionV1, (u64, bool)> for St {
             }
             session::Event::BufferSize { width, height } => {
                 job.told_anew();
+                if job.begun && job.size != (width, height) && !crate::compositor::niri_running() {
+                    job.resized = Some(Instant::now());
+                }
                 job.size = (width, height);
             }
             session::Event::ShmFormat { format: WEnum::Value(f) } if memory(f).is_some() && job.format.is_none() => job.format = Some(f),

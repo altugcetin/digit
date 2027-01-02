@@ -183,6 +183,8 @@ struct State {
     apps: bool,
     /// Raised over the app grid while it's open, and kept shown: the layer it had before.
     lifted: Option<Layer>,
+    /// When it last came down again.
+    lowered: i64,
     /// When a drag of an app last ended, so the release that ended it doesn't also count as a
     /// click on whatever is under it.
     dragged: i64,
@@ -508,6 +510,8 @@ pub fn lift(on: bool) {
             s.lifted.get_or_insert(layer);
             s.window.set_layer(Layer::Overlay);
         } else if let Some(layer) = s.lifted.take() {
+            s.lowered = App::now();
+            let layer = if layer == Layer::Top { crate::panel_corner::bar_layer(s.app.covered(&s.output), s.window.layer(), 0) } else { layer };
             s.window.set_layer(layer);
         }
     }
@@ -522,7 +526,10 @@ fn layer_for(app: &App, mode: Mode, output: &str) -> Layer {
 pub fn relayer(app: &App) {
     let Some(st) = current() else { return };
     let Ok(mut s) = st.try_borrow_mut() else { return };
-    let layer = layer_for(app, s.mode, &s.output);
+    let mut layer = layer_for(app, s.mode, &s.output);
+    if s.mode == Mode::On && s.lifted.is_none() {
+        layer = crate::panel_corner::bar_layer(app.covered(&s.output), s.window.layer(), App::now() - s.lowered);
+    }
     if let Some(back) = s.lifted.as_mut() {
         *back = layer;
     } else if s.window.layer() != layer {
@@ -984,6 +991,7 @@ fn build(app: &Rc<App>, geo: Geo, monitor: Option<&gdk::Monitor>, output: String
         recent: false,
         apps: false,
         lifted: None,
+        lowered: i64::MIN / 2,
         dragged: 0,
         incoming: None,
         trash_reveal: true,

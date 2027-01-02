@@ -55,6 +55,7 @@ mod launcher;
 mod lyrics;
 mod lyricwall;
 mod lyricwidget;
+mod kept;
 mod layouts;
 mod lift;
 mod lock;

@@ -1,6 +1,7 @@
 use serde_json::{Value, json};
 use std::io::{BufRead, BufReader, Write};
 use std::os::unix::net::UnixStream;
+use std::sync::atomic::Ordering;
 use std::time::Duration;
 
 #[derive(Clone, Debug)]
@@ -52,6 +53,8 @@ enum Feed {
     Opened(Value),
     Changed(Value),
     Layouts(Value),
+    /// niri: another window is in focus on a workspace, in front or not.
+    Front,
     Keyboard(String),
     // Direct event, independent of whether a window-list snapshot changed.
     /// `opened`: a window that just opened; `focused`: the window focus went to, when known.
@@ -415,6 +418,9 @@ fn events(tx: async_channel::Sender<Feed>) {
                         }
                     } else if line.starts_with("{\"Workspace") {
                         if let Ok(event) = serde_json::from_str::<Value>(&line) {
+                            if event.get("WorkspaceActiveWindowChanged").is_some() && tx.send_blocking(Feed::Front).is_err() {
+                                return;
+                            }
                             let changed = read_spaces(&event, &mut spaces);
                             if (mark_tiled(&mut spaces, &tiles) || changed) && tx.send_blocking(Feed::Spaces(spaces.clone())).is_err() {
                                 return;
@@ -464,6 +470,9 @@ fn snapshot(tx: &async_channel::Sender<Feed>, last: &mut (Vec<Running>, Vec<Spac
     }
     true
 }
+
+/// How long what Hyprland tells of digit's own pictures is taken as told once.
+const ASKED: Duration = Duration::from_secs(2);
 
 /// Screenshot and colour picker tools read the screen through the same capture path; that is not screen sharing.
 const CAPTURE_TOOLS: [&str; 6] = ["digit-snap", "grim", "hyprpicker", "hyprshot", "wayfreeze", "flameshot"];
@@ -522,12 +531,13 @@ fn hypr_events(tx: async_channel::Sender<Feed>) {
             let mut last = (Vec::new(), Vec::new());
             let mut titles = hides_by_title();
             let mut asked: Option<std::time::Instant> = None;
+            let again = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
             if !snapshot(&tx, &mut last) {
                 return;
             }
             // The events only tell of changes: a share that's on already is asked for.
-            let mut casts = usize::from(crate::privacy::shared());
-            if casts > 0 && tx.send_blocking(Feed::Casts(casts)).is_err() {
+            let casts = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(usize::from(crate::privacy::shared())));
+            if casts.load(Ordering::Relaxed) > 0 && tx.send_blocking(Feed::Casts(1)).is_err() {
                 return;
             }
             for line in BufReader::new(stream).lines() {
@@ -553,7 +563,20 @@ fn hypr_events(tx: async_channel::Sender<Feed>) {
                     "screencast" => {
                         // Digit's own pictures of windows come as sharing too, many at a time.
                         let own = crate::winshot::busy() && data.ends_with(",window");
-                        if own && asked.is_some_and(|at| at.elapsed() < Duration::from_secs(2)) {
+                        if own && asked.is_some_and(|at| at.elapsed() < ASKED) {
+                            // Something else may have begun to share among them: looked at again
+                            // once they're over.
+                            if !again.swap(true, Ordering::Relaxed) {
+                                let (tx, again, casts) = (tx.clone(), again.clone(), casts.clone());
+                                std::thread::spawn(move || {
+                                    std::thread::sleep(ASKED);
+                                    again.store(false, Ordering::Relaxed);
+                                    let n = usize::from(crate::privacy::shared());
+                                    if casts.swap(n, Ordering::Relaxed) != n {
+                                        let _ = tx.send_blocking(Feed::Casts(n));
+                                    }
+                                });
+                            }
                             continue;
                         }
                         let n = usize::from(if own {
@@ -562,14 +585,11 @@ fn hypr_events(tx: async_channel::Sender<Feed>) {
                         } else {
                             data.starts_with('1')
                         });
-                        if n > casts && capture_tool_running() {
+                        if n > casts.load(Ordering::Relaxed) && capture_tool_running() {
                             continue;
                         }
-                        if n != casts {
-                            casts = n;
-                            if tx.send_blocking(Feed::Casts(n)).is_err() {
-                                return;
-                            }
+                        if casts.swap(n, Ordering::Relaxed) != n && tx.send_blocking(Feed::Casts(n)).is_err() {
+                            return;
                         }
                     }
                     "workspace" | "workspacev2" | "focusedmon" | "focusedmonv2" | "activewindowv2" | "openwindow" | "closewindow" | "movewindow" | "movewindowv2" | "createworkspacev2" | "destroyworkspacev2" | "moveworkspacev2" | "monitoradded" | "monitorremoved" | "changefloatingmode" | "fullscreen" | "activespecial" | "configreloaded" | "windowtitlev2" => {
@@ -651,7 +671,11 @@ pub fn watch(app: &std::rc::Rc<crate::app::App>) {
                 }
                 Feed::Opened(w) => crate::free::opened(&app, w),
                 Feed::Changed(w) => crate::free::changed(&app, w),
-                Feed::Layouts(c) => crate::free::layouts(&app, c),
+                Feed::Layouts(c) => {
+                    crate::free::layouts(&app, c);
+                    crate::overview::changed();
+                }
+                Feed::Front => crate::overview::changed(),
                 Feed::Keyboard(name) => app.request(crate::app::Peek::Osd { icon: "keyboard", text: name, level: None }),
                 Feed::DesktopFocus { opened, focused } => crate::deskicons::window_focus(opened, focused),
             }

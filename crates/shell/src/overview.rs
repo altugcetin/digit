@@ -67,7 +67,8 @@ const CARRY: f64 = 0.12;
 const WARM: u8 = 2;
 /// How strongly those are drawn. GTK leaves out what's at 0.
 const UNSEEN: f64 = 0.006;
-/// How much of the way in this fades over the desktop, whose widgets it doesn't draw.
+/// How much of the way in this fades over the desktop, whose widgets it doesn't draw, and out over
+/// an empty one.
 const VEIL: f64 = 0.12;
 /// The same when another workspace comes, which mustn't be seen coming.
 const LATE_VEIL: f64 = 0.02;
@@ -92,6 +93,24 @@ fn gsk_rect(r: Rect) -> graphene::Rect {
 fn past(size: (u32, u32), of: (f64, f64)) -> (f64, f64) {
     let more = |a: u32, b: f64| if f64::from(a) > b + 2.0 { f64::from(a) / b.max(1.0) } else { 1.0 };
     (more(size.0, of.0), more(size.1, of.1))
+}
+
+/// What's seen of a window at `r` that lies on `on`, which is as round as `round`, and how round the
+/// corners of that are, from the top left on around: `own`, or as much as it takes to stay on it.
+/// None where there's no such shape: too little of it is seen for the corners. One round shape cut by
+/// another would do for all, but has GTK draw each window on its own first, which takes most of a
+/// frame's time.
+fn within(r: Rect, own: f64, on: Rect, round: f64) -> Option<(Rect, [f64; 4])> {
+    let (left, top, right, bottom) = (r.x - on.x, r.y - on.y, on.x + on.w - r.x - r.w, on.y + on.h - r.y - r.h);
+    let (x, y) = (r.x.max(on.x), r.y.max(on.y));
+    let seen = Rect { x, y, w: (r.x + r.w).min(on.x + on.w) - x, h: (r.y + r.h).min(on.y + on.h) - y };
+    let corner = |a: f64, b: f64| {
+        // Past the edge its own corner is cut off.
+        let own = (own + a.min(b).min(0.0)).max(0.0);
+        if a.max(b) < round { own.max(round - a.min(b).max(0.0)) } else { own }
+    };
+    let [a, b, c, d] = [corner(left, top), corner(right, top), corner(right, bottom), corner(left, bottom)];
+    (a.max(d) + b.max(c) <= seen.w && a.max(b) + c.max(d) <= seen.h).then_some((seen, [a, b, c, d]))
 }
 
 /// Whether a window drawn at `r` has room for the button that closes it.
@@ -131,6 +150,12 @@ struct Shot {
 }
 
 impl Shot {
+    /// Whether it's past the edges of a screen `w` by `h`, where Hyprland doesn't picture it.
+    fn off(&self, w: f64, h: f64) -> bool {
+        let r = self.rect;
+        r.x >= w || r.y >= h || r.x + r.w <= 0.0 || r.y + r.h <= 0.0
+    }
+
     fn want(&self, kind: Kind, gap: Duration, busy: Duration) -> Want {
         Want { id: self.id, app_id: self.app_id.clone(), title: self.title.clone(), stable: self.stable.clone(), gap, busy, kind }
     }
@@ -477,11 +502,12 @@ fn begin(st: &Shared, anyway: bool) {
     {
         let mut s = st.borrow_mut();
         if !s.open || s.start != Start::Waiting { return; }
+        let niri = compositor::niri_running();
         // What lies under a fullscreen window isn't pictured.
         let seen = s.cards.iter().filter(|c| c.active).all(|c| {
             let full = c.windows.iter().any(|w| s.fills(w));
             c.windows.iter().all(|w| {
-                w.private || full && !s.fills(w) || !s.frame.in_view(w.place.target(), 0.0)
+                w.private || full && !s.fills(w) || !niri && w.off(s.screen.w, s.screen.h) || !s.frame.in_view(w.place.target(), 0.0)
                     || if s.style == Style::Ribbon { w.small.is_some() } else { w.picture.is_some() }
             })
         });
@@ -511,7 +537,7 @@ fn load(st: &Shared, mut windows: Vec<kit::wm::Win>, keep: bool) -> bool {
     }
     let (middle, was_active) = (s.cards.get(s.middle()).map(key), s.cards.iter().find(|c| c.active).map(key));
     // Drawn bottom first: tiled, then fullscreen, then floating, the last used of each on top.
-    windows.sort_by_key(|w| (w.floating, w.fullscreen, w.stamp));
+    windows.sort_by_key(|w| (w.floating, w.fullscreen, w.front, w.stamp));
     let (sw, sh) = (s.screen.w, s.screen.h);
     let top = app.header();
     let room = if s.style == Style::Ribbon {
@@ -548,7 +574,7 @@ fn load(st: &Shared, mut windows: Vec<kit::wm::Win>, keep: bool) -> bool {
                     shot.rect = rect;
                     shot
                 }
-                None => Shot { id: w.id, app_id: w.app_id.clone(), title: w.title.clone(), stable: w.stable.clone(), name: app.apps.display_name(&w.app_id), private: w.private, floating: w.floating, cell: w.cell, rect, past: (1.0, 1.0), place: Place::still(rect), slot: rect, icon: draw::app_icon(&app.apps, &w.app_id, ICON as i32, scale), picture: None, small: None },
+                None => Shot { id: w.id, app_id: w.app_id.clone(), title: w.title.clone(), stable: w.stable.clone(), name: app.apps.display_name(&w.app_id), private: w.private, floating: w.floating, cell: w.cell, rect, past: (1.0, 1.0), place: Place::still(rect), slot: rect, icon: draw::app_icon(&app.apps, &w.app_id, ICON as i32, scale), picture: None, small: crate::kept::of(w.id, &w.stable, &w.app_id).filter(|_| !w.private) },
             }
         });
         s.cards.push(Card { target: plan.target, idx: plan.idx, active: plan.active, scrolls, windows: windows.collect() });
@@ -1166,7 +1192,7 @@ fn again(st: &std::rc::Weak<RefCell<State>>) {
         s.retry += 1;
         (s.turn, s.retry)
     };
-    for ms in [120, 600] {
+    for ms in [20, 120, 600] {
         let weak = st.clone();
         glib::timeout_add_local_once(Duration::from_millis(ms), move || {
             if let Some(st) = weak.upgrade().filter(|st| {
@@ -1379,7 +1405,13 @@ fn close(st: &Shared, onto: usize, late: bool) {
             s.live = None;
             s.zoom_out(now);
         }
-        s.veil = if late { LATE_VEIL } else { VEIL };
+        // Windows are drawn until they're in place, and then it's the real ones: fading over those
+        // on the way shows both.
+        s.veil = match s.cards.get(onto) {
+            Some(c) if !c.windows.is_empty() => 0.0,
+            _ if late => LATE_VEIL,
+            _ => VEIL,
+        };
         s.window.set_keyboard_mode(KeyboardMode::None);
         // Over a fullscreen app neither shows.
         let full = s.cards.get(onto).is_some_and(|c| c.windows.iter().any(|w| s.fills(w)));
@@ -1498,10 +1530,13 @@ fn kick(st: &Shared) {
 impl Frame {
     /// A number key can jump past all prefetched neighbours. Include columns
     /// that return to the screen as the overview pan unwinds.
-    fn destination(&self, card: &Card) -> Vec<Want> {
+    fn destination(&self, card: &Card, niri: bool) -> Vec<Want> {
         if !self.style.single() { return Vec::new(); }
+        // What lies under a fullscreen window isn't pictured: it would be waited for in vain.
+        let fills = |w: &Shot| w.rect.w >= self.w && w.rect.h >= self.h;
+        let full = card.windows.iter().any(fills);
         card.windows.iter().filter(|w| {
-            !w.private && w.picture.is_none() && (self.in_view(w.slot, 0.0) || w.rect.x < self.w && w.rect.x + w.rect.w > 0.0)
+            !w.private && (!full || fills(w)) && (niri || !w.off(self.w, self.h)) && w.picture.is_none() && (self.in_view(w.slot, 0.0) || w.rect.x < self.w && w.rect.x + w.rect.w > 0.0)
         }).map(|w| w.want(Kind::Full, NOT_NOW, NOT_NOW)).collect()
     }
 
@@ -1511,7 +1546,7 @@ impl Frame {
         let mut out = Vec::new();
         for (i, c) in cards.iter().enumerate() {
             let away = i.abs_diff(middle);
-            for w in c.windows.iter().filter(|w| !w.private) {
+            for w in c.windows.iter().filter(|w| !w.private && (niri || !w.off(self.w, self.h))) {
                 let mut ask = |priority, kind, gap, busy| {
                     let (gap, busy) = if lively { (gap, busy) } else { (NOT_NOW, NOT_NOW) };
                     out.push((priority, w.want(kind, gap, busy)));
@@ -1654,7 +1689,7 @@ impl State {
     fn moving(&self, now: i64) -> bool {
         // Closed, nothing else is waited for.
         if !self.open {
-            return self.opening.target() != 0.0 || !self.opening.within(now, 0.002);
+            return self.opening.target() != 0.0 || !self.opening.within(now, 0.003);
         }
         !self.opening.settled(now) || !self.at.settled(now) || !self.ring.settled(now) || self.held || !self.flights.is_empty() || self.drag.as_ref().is_some_and(|d| !d.grown.settled(now)) || self.cards.iter().flat_map(|c| &c.windows).any(|w| !w.place.settled(now))
     }
@@ -1820,7 +1855,7 @@ impl State {
     fn prepare_close(&mut self, onto: usize) -> bool {
         if self.start != Start::Started || motion::reduced() { return false; }
         let (Some(live), Some(card)) = (&self.live, self.cards.get(onto)) else { return false };
-        let mut wants = self.frame.destination(card);
+        let mut wants = self.frame.destination(card, compositor::niri_running());
         let running = self.app.running.borrow();
         wants.retain(|w| !running.iter().any(|r| r.id == w.id && r.private));
         if wants.is_empty() { return false; }
@@ -1967,7 +2002,7 @@ impl State {
         let now = self.paint.frame_clock().map(|c| c.frame_time()).unwrap_or_else(glib::monotonic_time);
         if self.start == Start::Started {
             let look = self.look(now, false);
-            self.scene(s, now, look, (look.t / self.veil).min(1.0));
+            self.scene(s, now, look, if self.veil > 0.0 { (look.t / self.veil).min(1.0) } else { 1.0 });
         } else if self.open && matches!(self.start, Start::Warming(_)) {
             s.push_opacity(UNSEEN);
             self.scene(s, now, self.look(now, true), 1.0);
@@ -2033,12 +2068,12 @@ impl State {
         for (i, card) in self.cards.iter().enumerate() {
             let on = self.frame.card(i, look);
             for w in card.windows.iter().filter(|w| Some(w.id) != dragged && self.comes(w, on, look.t, now)) {
-                self.picture(s, w, self.placed(w, on, look.t, now), 1.0, pal, false);
+                self.picture(s, w, self.placed(w, on, look.t, now), None, pal, false);
             }
         }
         for f in &self.flights {
             if let Some(w) = self.shot(f.window) {
-                self.picture(s, w, f.place.at(now), 1.0, pal, false);
+                self.picture(s, w, f.place.at(now), None, pal, false);
             }
         }
     }
@@ -2046,14 +2081,14 @@ impl State {
     /// The window that's being dragged.
     fn lifted(&self, s: &gtk::Snapshot, now: i64, pal: &Palette) {
         if let (Some(r), Some(w)) = (self.lifted_rect(now), self.drag.as_ref().and_then(|d| self.shot(d.window))) {
-            self.picture(s, w, r, 1.0, pal, false);
+            self.picture(s, w, r, None, pal, false);
         }
     }
 
     #[allow(clippy::too_many_arguments)]
     fn card(&self, s: &gtk::Snapshot, card: &Card, i: usize, on: Rect, (t, veil): (f64, f64), now: i64, pal: &Palette) {
-        let shape = draw::round(on.x, on.y, on.w, on.h, if self.style.single() { 26.0 } else { 18.0 } * self.app.round() * t);
-        s.push_rounded_clip(&shape);
+        let round = if self.style.single() { 26.0 } else { 18.0 } * self.app.round() * t;
+        s.push_rounded_clip(&draw::round(on.x, on.y, on.w, on.h, round));
         let k = (on.w / self.screen.w) as f32;
         faded(s, veil, || match &self.wallpaper {
             Some((texture, r)) => s.append_texture(texture, &graphene::Rect::new(on.x as f32 + r.x() * k, on.y as f32 + r.y() * k, r.width() * k, r.height() * k)),
@@ -2065,17 +2100,14 @@ impl State {
         if lit > 0.002 {
             s.append_color(&gdk::RGBA::new(1.0, 1.0, 1.0, lit as f32), &gsk_rect(on));
         }
+        s.pop();
         let past = self.style == Style::Column;
-        if past {
-            s.pop();
-        }
         // Two windows that trade places cross; the picked one is over the others.
         for w in card.windows.iter().filter(|w| Some(w.id) != dragged && !self.comes(w, on, t, now)) {
             let r = self.placed(w, on, t, now);
-            self.picture(s, w, r, self.feel.scale(Spot::Window(w.id), 0.02, now), pal, false);
-        }
-        if !past {
-            s.pop();
+            let k = self.feel.scale(Spot::Window(w.id), 0.02, now);
+            let r = Rect { x: r.x + r.w * (1.0 - k) / 2.0, y: r.y + r.h * (1.0 - k) / 2.0, w: r.w * k, h: r.h * k };
+            self.picture(s, w, r, (!past).then_some((on, round)), pal, false);
         }
         let icons = self.style == Style::Spread || past && !card.scrolls;
         for w in card.windows.iter().filter(|w| Some(w.id) != dragged && !self.comes(w, on, t, now)) {
@@ -2141,15 +2173,23 @@ impl State {
         if self.fills(w) { 0.0 } else { self.rounding * r.w / w.rect.w.max(1.0) }
     }
 
-    /// A window at `r`, `k` its size: its picture, or its app's icon while there is none.
-    fn picture(&self, s: &gtk::Snapshot, w: &Shot, r: Rect, k: f64, pal: &Palette, small: bool) {
-        let r = Rect { x: r.x + r.w * (1.0 - k) / 2.0, y: r.y + r.h * (1.0 - k) / 2.0, w: r.w * k, h: r.h * k };
+    /// A window at `r`: its picture, or its app's icon while there is none. It's cut where it goes
+    /// past `on`, a card and how round that is.
+    fn picture(&self, s: &gtk::Snapshot, w: &Shot, r: Rect, on: Option<(Rect, f64)>, pal: &Palette, small: bool) {
         // Outside the spread the small ones are what follows, and large enough.
         let enough = !self.style.single() && w.small.as_ref().is_some_and(|p| r.w * f64::from(self.scale) <= f64::from(p.width()) + 1.0);
         let small = small || enough || self.style.single() && w.picture.as_ref().is_some_and(|p| r.w * f64::from(self.scale) / f64::from(p.width()) < LARGE);
         let (one, other) = if small { (&w.small, &w.picture) } else { (&w.picture, &w.small) };
         let texture = one.as_ref().or(other.as_ref());
-        s.push_rounded_clip(&draw::round(r.x, r.y, r.w, r.h, self.corner(w, r)));
+        let own = self.corner(w, r);
+        let shape = on.map_or(Some((r, [own; 4])), |(on, round)| within(r, own, on, round));
+        let twice = on.filter(|_| shape.is_none());
+        if let Some((on, round)) = twice {
+            s.push_rounded_clip(&draw::round(on.x, on.y, on.w, on.h, round));
+        }
+        let (seen, round) = shape.unwrap_or((r, [own; 4]));
+        let [a, b, c, d] = round.map(|k| graphene::Size::new(k as f32, k as f32));
+        s.push_rounded_clip(&gsk::RoundedRect::new(gsk_rect(seen), a, b, c, d));
         match texture {
             Some(t) => {
                 // Filling its place, cut rather than stretched.
@@ -2174,6 +2214,9 @@ impl State {
             }
         }
         s.pop();
+        if twice.is_some() {
+            s.pop();
+        }
     }
 
     /// What an empty card shows: that there's room for a new one, or its number.
@@ -2190,24 +2233,27 @@ impl State {
     /// The card `i`, small, at `r` and as round as `round`.
     fn mini(&self, s: &gtk::Snapshot, i: usize, (r, round): (Rect, f64), lit: f64, now: i64, pal: &Palette) {
         let card = &self.cards[i];
-        s.push_rounded_clip(&draw::round(r.x, r.y, r.w, r.h, round));
+        let shape = draw::round(r.x, r.y, r.w, r.h, round);
+        s.push_rounded_clip(&shape);
         match &self.blurred {
             Some(b) => s.append_texture(b, &gsk_rect(r)),
             None => s.append_color(&pal.raised.alpha(1.0).rgba(), &gsk_rect(r)),
         }
+        if card.windows.is_empty() {
+            s.append_color(&gdk::RGBA::new(0.0, 0.0, 0.0, 0.3), &gsk_rect(r));
+        }
+        s.pop();
         let k = r.w / self.screen.w;
         let dragged = self.drag.as_ref().map(|d| d.window).filter(|_| self.style == Style::Ribbon);
         for w in card.windows.iter().filter(|w| Some(w.id) != dragged && !(self.style == Style::Ribbon && self.comes(w, r, 1.0, now)) && !self.flights.iter().any(|f| f.window == w.id)) {
             let at = if self.style == Style::Ribbon { self.placed(w, r, 1.0, now) } else { Rect { x: r.x + w.rect.x * k, y: r.y + w.rect.y * k, w: w.rect.w * k, h: w.rect.h * k } };
-            self.picture(s, w, at, 1.0, pal, true);
-        }
-        if card.windows.is_empty() {
-            s.append_color(&gdk::RGBA::new(0.0, 0.0, 0.0, 0.3), &gsk_rect(r));
+            self.picture(s, w, at, Some((r, round)), pal, true);
         }
         if lit > 0.002 {
+            s.push_rounded_clip(&shape);
             s.append_color(&gdk::RGBA::new(1.0, 1.0, 1.0, lit as f32), &gsk_rect(r));
+            s.pop();
         }
-        s.pop();
         if card.windows.is_empty() {
             self.empty(s, i, r, 18.0, pal);
         }
@@ -2324,7 +2370,7 @@ mod tests {
         for style in [Style::Spread, Style::Column, Style::Grid, Style::Ribbon] {
             for strip in [false, true] {
                 let frame = Frame::new(style, screen.w, screen.h, [0.0; 4], 7, Size::Medium, strip);
-                let wants = frame.destination(&cards[6]);
+                let wants = frame.destination(&cards[6], false);
                 if style.single() {
                     let initial = frame.captures(&cards, 0, 1, Start::Started, true, false);
                     assert!(!initial.iter().any(|w| w.id == 7 && w.kind == Kind::Full));
@@ -2334,6 +2380,22 @@ mod tests {
                     assert!(wants.is_empty());
                 }
             }
+        }
+    }
+
+    #[test]
+    fn closing_onto_a_fullscreen_window_waits_for_nothing_under_it() {
+        let screen = Rect { x: 0.0, y: 0.0, w: 1920.0, h: 1080.0 };
+        let mut c = card(1, Rect { x: 6.0, y: 40.0, w: 1908.0, h: 1034.0 });
+        for style in [Style::Spread, Style::Column] {
+            let frame = Frame::new(style, screen.w, screen.h, [0.0; 4], 3, Size::Medium, true);
+            let asked = |c: &Card| frame.destination(c, false).iter().map(|w| w.id).collect::<Vec<_>>();
+            assert_eq!(asked(&c), [1]);
+            c.windows.extend(card(2, screen).windows);
+            assert_eq!(asked(&c), [2]);
+            c.windows[1].private = true;
+            assert!(asked(&c).is_empty());
+            c.windows.truncate(1);
         }
     }
 
@@ -2401,11 +2463,38 @@ mod tests {
                 for niri in [false, true] {
                     let first = f.captures(&cards, 0, 1, Start::Waiting, false, niri);
                     let full: Vec<_> = first.iter().filter(|w| w.kind == Kind::Full).map(|w| w.id).collect();
-                    assert_eq!(full, if style == Style::Spread { vec![1, 7] } else { vec![1] });
+                    assert_eq!(full, if style == Style::Spread && niri { vec![1, 7] } else { vec![1] });
                     let live = f.captures(&cards, 0, 1, Start::Started, true, niri);
                     assert!(live.iter().any(|w| w.id == 1 && w.kind == Kind::Probe(strip.then_some(SMALL))));
                     assert!(live.iter().any(|w| w.id == 3 && w.kind == Kind::Full && w.gap == NOT_NOW));
                     assert!(!live.iter().any(|w| w.id == 2 || style == Style::Column && w.id == 7 && w.kind == Kind::Full));
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_window_is_as_round_as_it_takes_to_stay_on_its_card() {
+        let on = Rect { x: 100.0, y: 50.0, w: 160.0, h: 90.0 };
+        // In the middle it keeps its own corners, and where it's the card it has the card's.
+        let middle = Rect { x: 130.0, y: 80.0, w: 90.0, h: 30.0 };
+        assert_eq!(within(middle, 2.0, on, 10.0), Some((middle, [2.0; 4])));
+        assert_eq!(within(on, 0.0, on, 10.0), Some((on, [10.0; 4])));
+        // The left half: only its outer corners give way.
+        let half = Rect { x: 101.0, y: 53.0, w: 78.0, h: 86.0 };
+        assert_eq!(within(half, 2.0, on, 10.0), Some((half, [9.0, 2.0, 2.0, 9.0])));
+        // Past the left edge it's cut off straight, and too narrow for the card's corners it's None.
+        assert_eq!(within(Rect { x: 60.0, y: 80.0, w: 90.0, h: 30.0 }, 2.0, on, 10.0), Some((Rect { x: 100.0, y: 80.0, w: 50.0, h: 30.0 }, [0.0, 2.0, 2.0, 0.0])));
+        assert_eq!(within(Rect { x: 300.0, ..middle }, 2.0, on, 10.0), None);
+        assert_eq!(within(Rect { x: 20.0, y: 50.0, w: 86.0, h: 90.0 }, 2.0, on, 10.0), None);
+        // No corner of any window is outside the card's, however little of it is seen.
+        for (x, w) in (-12..12).flat_map(|x| [4.0, 14.0, 30.0, 60.0].map(|w| (f64::from(x), w))) {
+            for y in (-12..12).map(f64::from) {
+                let Some((seen, [k, ..])) = within(Rect { x: on.x + x, y: on.y + y, w, h: 60.0 }, 1.0, on, 10.0) else { continue };
+                assert!(k <= seen.w && k <= seen.h);
+                for a in (0..=90).map(|a| f64::from(a).to_radians()) {
+                    let (px, py) = (seen.x - on.x + k - k * a.cos(), seen.y - on.y + k - k * a.sin());
+                    assert!(px >= 10.0 || py >= 10.0 || (px - 10.0).hypot(py - 10.0) <= 10.0 + 1e-6, "{x} {y} {w}: {k}");
                 }
             }
         }

@@ -14,11 +14,26 @@ thread_local! {
     static FIRED: RefCell<Option<(String, Corner, i64)>> = const { RefCell::new(None) };
 }
 
+/// The layer for what comes down from over everything while a fullscreen app covers the screen.
+/// Hyprland shows what comes to the bars' own layer over such an app, as it does what opens there,
+/// until the workspace changes.
+const UNDER: Layer = Layer::Bottom;
+
+/// How long after it came down, in µs, a bar may have done so over a fullscreen app that wasn't
+/// known of yet: with quick switches the compositor is ahead.
+const FRESH: i64 = 1_000_000;
+
+/// The layer for what belongs to the bars' and is on `now`, where it came down to `ago` µs ago.
+/// Under a fullscreen app it stays there. One that was there before the app is hidden already.
+pub fn bar_layer(covered: bool, now: Layer, ago: i64) -> Layer {
+    if covered && (now != Layer::Top || ago < FRESH) { UNDER } else { Layer::Top }
+}
+
 /// The layer for what answers at the edges of the screen `output`: over everything, but under a
 /// fullscreen app where the edges are quiet then. Anything over one, seen or not, keeps the
 /// compositor from handing its picture straight to the screen.
 pub fn edge_layer(app: &App, output: &str) -> Layer {
-    if app.covered(output) && !app.prefs.borrow().fullscreen_edges { Layer::Top } else { Layer::Overlay }
+    if app.covered(output) && !app.prefs.borrow().fullscreen_edges { UNDER } else { Layer::Overlay }
 }
 
 /// `window` answers at an edge of the screen `output`: keeps it on [`edge_layer`].
@@ -38,6 +53,9 @@ pub fn relayer(app: &App) {
         if window.is_layer_window() && window.layer() != layer {
             window.set_layer(layer);
         }
+    }
+    for n in app.notches.borrow().iter() {
+        n.relayer();
     }
     crate::dock::relayer(app);
 }
@@ -291,6 +309,19 @@ pub fn screen_mask(snapshot: &gtk::Snapshot, app: &App, corner: Corner, surface:
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_bar_that_comes_down_over_a_fullscreen_app_goes_under_it_until_that_is_gone() {
+        // Coming down from over the overview, then staying through whatever else changes.
+        assert_eq!(bar_layer(true, Layer::Overlay, 0), UNDER);
+        assert_eq!(bar_layer(true, UNDER, FRESH * 60), UNDER);
+        assert_eq!(bar_layer(false, UNDER, FRESH * 60), Layer::Top);
+        assert_eq!(bar_layer(false, Layer::Overlay, 0), Layer::Top);
+        // The app is only heard of once it's down.
+        assert_eq!(bar_layer(true, Layer::Top, 20_000), UNDER);
+        // One that was there long before it is hidden by the compositor already.
+        assert_eq!(bar_layer(true, Layer::Top, FRESH), Layer::Top);
+    }
 
     #[test]
     fn shortcuts_use_assignments_or_the_original_default_corner() {

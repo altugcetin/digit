@@ -233,6 +233,8 @@ fn show(st: &Shared, by: i32, same: bool) {
             .into_iter()
             .map(|w| Item {
                 id: w.id,
+                // Until a new one comes: of some none does.
+                picture: if pictures && !w.private { crate::kept::of(w.id, &w.stable, &w.app_id).map(|p| (p, 0)) } else { None },
                 want: (pictures && !w.private).then(|| winshot::Want {
                     id: w.id, app_id: w.app_id.clone(), title: w.title.clone(), stable: w.stable, gap: AGAIN, busy: AGAIN,
                     kind: winshot::Kind::Mini((PICTURE.0 * 2.0) as usize * scale as usize),
@@ -241,7 +243,6 @@ fn show(st: &Shared, by: i32, same: bool) {
                 icon: draw::app_icon(&apps, &w.app_id, ICON as i32, scale),
                 aspect: w.rect.filter(|r| r.2 > 0.0 && r.3 > 0.0).map_or(1.6, |r| r.2 / r.3),
                 title: w.title,
-                picture: None,
             })
             .collect();
         let n = s.items.len();

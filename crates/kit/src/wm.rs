@@ -61,6 +61,8 @@ pub struct Win {
     /// Its workspace is laid out in columns that go on past the screen. On Hyprland only known from
     /// [`placed`].
     pub scrolls: bool,
+    /// niri: the one its workspace has in focus, or would have. Only known from [`placed`].
+    pub front: bool,
     /// Gap used to reconstruct the scrolling layout on niri.
     pub column_gap: Option<f64>,
 }
@@ -235,6 +237,7 @@ fn list(placed: bool) -> Vec<Win> {
                     stable: w.get("id")?.as_u64()?.to_string(),
                     cell: w["layout"]["pos_in_scrolling_layout"][0].as_u64().zip(w["layout"]["pos_in_scrolling_layout"][1].as_u64()),
                     scrolls: true,
+                    front: false,
                     column_gap: None,
                 })
             })
@@ -272,7 +275,8 @@ fn list(placed: bool) -> Vec<Win> {
                         stable: text(c, "stableId"),
                         cell: None,
                         scrolls: scrolls(space),
-                        column_gap: None,
+                        front: false,
+                    column_gap: None,
                     })
                 })
                 .collect()

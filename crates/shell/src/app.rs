@@ -895,6 +895,7 @@ impl App {
         let private = |l: &[crate::compositor::Running]| crate::compositor::front(l).is_some_and(|r| r.private);
         let veiled = private(&self.running.borrow()) != private(&list);
         *self.running.borrow_mut() = list;
+        crate::kept::changed(&self.running.borrow());
         crate::modes::changed();
         crate::overview::changed();
         if moved {
