@@ -7,8 +7,6 @@ use kit::motion;
 /// How long a short way takes, in ms, and one across the screen: until 99% of it is behind.
 const SHORT: f64 = 240.0;
 const LONG: f64 = 350.0;
-/// What's going both ways arrives this much sooner up and down: its path is an arc.
-const ARC: f64 = 0.6;
 /// How far a critically damped spring of strength 1 takes to be 99% there.
 const THERE: f64 = 6.638;
 /// As good as there, as a part of what's counted in.
@@ -146,12 +144,10 @@ impl Place {
         let from = self.at(now);
         let (dx, dy) = (to.x + to.w / 2.0 - from.x - from.w / 2.0, to.y + to.h / 2.0 - from.y - from.h / 2.0);
         let ms = span(dx.hypot(dy).max((to.w - from.w).abs()), across);
-        // Only where it goes both ways, and little enough on either isn't.
-        let arc = if dx.abs().min(dy.abs()) > 24.0 { ARC } else { 1.0 };
         let [x, y, w, h] = &mut self.0;
         let (vx, vy) = speed.unwrap_or((x.speed(now), y.speed(now)));
         x.throw(to.x, now, ms, vx);
-        y.throw(to.y, now, ms * arc, vy);
+        y.throw(to.y, now, ms, vy);
         w.go(to.w, now, ms);
         h.go(to.h, now, ms);
     }
@@ -161,38 +157,6 @@ impl Place {
         for (s, zero) in self.0.iter_mut().zip([x, y, 0.0, 0.0]) {
             s.recount(zero, k);
         }
-    }
-}
-
-/// How far something is open, and how far it has gone up or down for it: on an arc, which it
-/// takes back the same way.
-#[derive(Clone, Copy, Debug)]
-pub struct Opening {
-    pub t: Spring,
-    rise: Spring,
-}
-
-impl Opening {
-    pub fn shut() -> Self {
-        Self { t: Spring::still(0.0), rise: Spring::still(0.0) }
-    }
-
-    pub fn open(&mut self, now: i64, ms: f64) {
-        self.t.go(1.0, now, ms);
-        self.rise.go(1.0, now, ms * ARC);
-    }
-
-    pub fn close(&mut self, now: i64, ms: f64) {
-        self.t.go(0.0, now, ms * (ARC + 1.0) / 2.0);
-        self.rise.go(0.0, now, ms);
-    }
-
-    pub fn at(&self, now: i64) -> (f64, f64) {
-        (self.t.value(now).clamp(0.0, 1.0), self.rise.value(now).clamp(0.0, 1.0))
-    }
-
-    pub fn settled(&self, now: i64) -> bool {
-        self.t.settled(now) && self.rise.settled(now)
     }
 }
 
@@ -259,34 +223,17 @@ mod tests {
     }
 
     #[test]
-    fn a_long_way_takes_longer_and_an_arc_gets_up_sooner() {
+    fn a_long_way_takes_longer_and_all_of_them_are_straight() {
         motion::apply(false);
         assert!(span(0.0, 1920.0) == SHORT && span(4000.0, 1920.0) == LONG && span(900.0, 1920.0) > span(200.0, 1920.0));
-        let r = |x, y| Rect { x, y, w: 100.0, h: 100.0 };
-        let mut p = Place::still(r(0.0, 0.0));
-        p.go(r(500.0, 500.0), 0, 1920.0);
-        let mid = p.at(100 * MS);
-        assert!(mid.y > mid.x + 20.0, "{mid:?}");
-        let mut flat = Place::still(r(0.0, 0.0));
-        flat.go(r(500.0, 10.0), 0, 1920.0);
-        let mid = flat.at(100 * MS);
-        assert!((mid.y / 10.0 - mid.x / 500.0).abs() < 1e-6);
-        assert!(p.settled(3000 * MS) && p.at(3000 * MS).x.round() == 500.0);
-    }
-
-    #[test]
-    fn what_opens_goes_back_the_way_it_came() {
-        motion::apply(false);
-        let mut o = Opening::shut();
-        o.open(0, 350.0);
-        let (t, rise) = o.at(90 * MS);
-        assert!(rise > t + 0.1, "up first: {t} {rise}");
-        let mut o = Opening::shut();
-        o.open(0, 350.0);
-        o.close(5000 * MS, 350.0);
-        let (t, rise) = o.at(5090 * MS);
-        assert!(rise > t + 0.05, "and down last: {t} {rise}");
-        assert_eq!((o.at(9000 * MS).0 * 1000.0).round(), 0.0);
+        let mut p = Place::still(Rect { x: 0.0, y: 0.0, w: 100.0, h: 100.0 });
+        p.go(Rect { x: 800.0, y: 300.0, w: 300.0, h: 200.0 }, 0, 1920.0);
+        for t in [30, 100, 200] {
+            let r = p.at(t * MS);
+            let way = r.x / 800.0;
+            assert!(way > 0.0 && way < 1.0 && (r.y / 300.0 - way).abs() < 1e-6 && ((r.w - 100.0) / 200.0 - way).abs() < 1e-6, "{r:?}");
+        }
+        assert!(p.settled(3000 * MS) && p.at(3000 * MS).x.round() == 800.0);
     }
 
     #[test]

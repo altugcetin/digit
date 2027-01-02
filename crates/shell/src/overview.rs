@@ -16,7 +16,7 @@ use crate::spaces::{self, Target};
 use crate::winshot::{Live, Picture, Want};
 use frame::{CAPTION, Frame, Look, between, mix, pan, spread, toward};
 pub use frame::Style;
-use spring::{Hand, Opening, Place, Spring, span};
+use spring::{Hand, Place, Spring, span};
 use gtk::{cairo, gdk, gio, glib, graphene, gsk, pango, prelude::*};
 use gtk4_layer_shell::{Edge, KeyboardMode, Layer, LayerShell};
 use kit::corners::{Corner, Panel};
@@ -185,7 +185,7 @@ struct State {
     reading: bool,
     stale: bool,
     /// How far it's open.
-    opening: Opening,
+    opening: Spring,
     veil: f64,
     /// The card in the middle, and where the ring around it is in the grid and the ribbon.
     at: Spring,
@@ -338,7 +338,7 @@ fn reopen(st: &Shared) {
         s.turn += 1;
         s.lively = false;
         let ms = if s.style == Style::Ribbon { RIBBON_MS.0 } else { OPEN_MS };
-        s.opening.open(now, ms);
+        s.opening.go(1.0, now, ms);
         s.window.set_keyboard_mode(KeyboardMode::Exclusive);
         if !s.lifted && (s.style != Style::Ribbon || !s.app.covered(&s.output)) {
             s.lifted = true;
@@ -577,7 +577,7 @@ fn wire(st: &Shared) {
         {
             let Ok(mut s) = st.try_borrow_mut() else { return };
             // It moves under a still pointer while it opens.
-            if s.drag.is_some() || !s.open || !s.opening.t.within(glib::monotonic_time(), 0.02) {
+            if s.drag.is_some() || !s.open || !s.opening.within(glib::monotonic_time(), 0.02) {
                 return;
             }
             let at = s.spot(x, y);
@@ -1045,8 +1045,12 @@ fn close(st: &Shared, onto: usize, late: bool) {
         s.turn += 1;
         s.held = false;
         s.aim(onto as f64, now, None);
+        if s.style == Style::Grid && s.opening.within(now, 0.02) {
+            // All of it grows around the ring: one still on its way would bend the way there.
+            s.ring = Place::still(s.frame.cell(onto as f64));
+        }
         let ms = if s.style == Style::Ribbon { RIBBON_MS.1 } else { CLOSE_MS };
-        s.opening.close(now, ms);
+        s.opening.go(0.0, now, ms);
         s.veil = if late { LATE_VEIL } else { VEIL };
         s.window.set_keyboard_mode(KeyboardMode::None);
         // Over a fullscreen app neither shows.
@@ -1121,7 +1125,7 @@ fn kick(st: &Shared) {
             if s.warmed > WARM {
                 s.waiting = false;
                 let ms = if s.style == Style::Ribbon { RIBBON_MS.0 } else { OPEN_MS };
-                s.opening.open(now, ms);
+                s.opening.go(1.0, now, ms);
             }
             return glib::ControlFlow::Continue;
         }
@@ -1187,7 +1191,7 @@ impl State {
             warmed: 0,
             reading: false,
             stale: false,
-            opening: Opening::shut(),
+            opening: Spring::still(0.0),
             veil: VEIL,
             at: Spring::still(0.0),
             ring: Place::still(Rect { x: 0.0, y: 0.0, w: screen.w, h: screen.h }),
@@ -1227,15 +1231,15 @@ impl State {
     fn moving(&self, now: i64) -> bool {
         // Closed, nothing else is waited for.
         if !self.open {
-            return !self.opening.t.within(now, 0.002);
+            return !self.opening.within(now, 0.002);
         }
         !self.opening.settled(now) || !self.at.settled(now) || !self.ring.settled(now) || self.held || !self.flights.is_empty() || self.drag.as_ref().is_some_and(|d| !d.grown.settled(now)) || self.cards.iter().flat_map(|c| &c.windows).any(|w| !w.place.settled(now))
     }
 
     /// How things stand at `now`, or once it's open.
     fn look(&self, now: i64, open: bool) -> Look {
-        let (t, rise) = if open { (1.0, 1.0) } else { self.opening.at(now) };
-        Look { at: self.at.value(now), t, rise, ring: self.ring.at(now) }
+        let t = if open { 1.0 } else { self.opening.value(now).clamp(0.0, 1.0) };
+        Look { at: self.at.value(now), t, ring: self.ring.at(now) }
     }
 
     /// On to the card `to`, at `speed` or the one it has.
@@ -1711,7 +1715,7 @@ impl State {
             }
             // It's what the grid grows out of: where it is is only its own once it's open.
             let (ring, k) = (look.ring, mix(self.screen.w / look.ring.w, 1.0, look.t));
-            let (x, y) = (mix(self.screen.w / 2.0, ring.x + ring.w / 2.0, look.t), mix(self.screen.h / 2.0, ring.y + ring.h / 2.0, look.rise));
+            let (x, y) = (mix(self.screen.w / 2.0, ring.x + ring.w / 2.0, look.t), mix(self.screen.h / 2.0, ring.y + ring.h / 2.0, look.t));
             self.ring(s, Rect { x: x - ring.w * k / 2.0, y: y - ring.h * k / 2.0, w: ring.w * k, h: ring.h * k }, 18.0 * self.app.round(), pal);
         });
     }

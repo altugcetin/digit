@@ -65,9 +65,8 @@ pub fn between(a: Rect, b: Rect, t: f64) -> Rect {
 pub struct Look {
     /// The card in the middle, which may be between two.
     pub at: f64,
-    /// How far it's open, and how far it has gone up or down for it.
+    /// How far it's open.
     pub t: f64,
-    pub rise: f64,
     /// Where the ring around the chosen card is, in the grid and the ribbon.
     pub ring: Rect,
 }
@@ -194,7 +193,7 @@ impl Frame {
     }
 
     /// The card `i`, on the way from the screen's size to its own.
-    pub fn card(&self, i: usize, Look { at, t, rise, ring }: Look) -> Rect {
+    pub fn card(&self, i: usize, Look { at, t, ring }: Look) -> Rect {
         match self.style {
             Style::Spread => {}
             Style::Column => {
@@ -202,12 +201,12 @@ impl Frame {
                 let full = Rect { x: 0.0, y: off * self.h * (1.0 + BETWEEN), w: self.w, h: self.h };
                 return between(full, Rect { y: self.card.y + off * self.step(), ..self.card }, t);
             }
-            // All of them grow with the one that becomes the screen.
+            // All of them grow with the one that becomes the screen, which goes there straight.
             Style::Grid => {
                 let to = self.cells[i];
                 let k = mix(self.w / ring.w.max(1.0), 1.0, t);
                 let (rx, ry) = (ring.x + ring.w / 2.0, ring.y + ring.h / 2.0);
-                let (x, y) = (mix(self.w / 2.0, rx, t) + (to.x + to.w / 2.0 - rx) * k, mix(self.h / 2.0, ry, rise) + (to.y + to.h / 2.0 - ry) * k);
+                let (x, y) = (mix(self.w / 2.0, rx, t) + (to.x + to.w / 2.0 - rx) * k, mix(self.h / 2.0, ry, t) + (to.y + to.h / 2.0 - ry) * k);
                 return Rect { x: x - to.w * k / 2.0, y: y - to.h * k / 2.0, w: to.w * k, h: to.h * k };
             }
             Style::Ribbon => return Rect { y: self.cells[i].y - self.up(t), ..self.cells[i] },
@@ -355,7 +354,7 @@ mod tests {
     const MOST: usize = 10;
 
     fn look(f: &Frame, at: f64, t: f64) -> Look {
-        Look { at, t, rise: t, ring: f.cell(at) }
+        Look { at, t, ring: f.cell(at) }
     }
 
     fn rect(x: f64, y: f64, w: f64, h: f64) -> Rect {
@@ -470,6 +469,17 @@ mod tests {
                     }
                 }
             }
+        }
+    }
+
+    #[test]
+    fn a_card_of_the_grid_grows_into_the_screen_straight() {
+        let f = Frame::new(Style::Grid, 1920.0, 1080.0, [0.0, 38.0, 0.0, 76.0], 4);
+        let middle = |t| { let r = f.card(1, look(&f, 1.0, t)); (r.x + r.w / 2.0, r.y + r.h / 2.0) };
+        let (a, b) = (middle(1.0), middle(0.0));
+        for t in [0.2, 0.5, 0.8] {
+            let m = middle(t);
+            assert!(((m.0 - a.0) / (b.0 - a.0) - (m.1 - a.1) / (b.1 - a.1)).abs() < 1e-6, "{m:?}");
         }
     }
 
