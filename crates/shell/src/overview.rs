@@ -53,6 +53,10 @@ const AGAIN: Duration = Duration::from_millis(700);
 const OPEN_MS: f64 = 350.0;
 const CLOSE_MS: f64 = 330.0;
 const RIBBON_MS: (f64, f64) = (280.0, 220.0);
+/// How long the cards rest before the compositor goes to the workspace in the middle too, so what
+/// opens opens there, and how long it may take to tell that it has.
+const FOLLOW: Duration = Duration::from_millis(120);
+const TELLS: i64 = 800_000;
 /// How far on fingers that let go carry the cards, in seconds at their speed.
 const CARRY: f64 = 0.12;
 /// How many frames are drawn unseen before it sets off: the first ones take long, with pictures to
@@ -192,6 +196,10 @@ struct State {
     flights: Vec<Flight>,
     /// A window is being moved: what's read meanwhile may not know yet.
     sending: bool,
+    /// The workspace the compositor was last sent to and when, until it tells it's there.
+    asked: Option<(Key, i64)>,
+    /// Counts what moved the cards, so only the last of it is followed.
+    moves: u64,
     /// Counts openings and closings, so what waits for one leaves the next alone.
     turn: u64,
     turned: i64,
@@ -448,8 +456,13 @@ fn load(st: &Shared, mut windows: Vec<kit::wm::Win>, keep: bool) {
         if let Some(i) = middle {
             s.at.shift(i - s.at.target().round());
         }
-        // The compositor went to another workspace, by its own keys say: this goes along.
-        if let Some(i) = place(active).filter(|_| active != was_active) {
+        // The compositor went to another workspace, by its own keys say: this goes along. Not where
+        // it was sent from here: the cards may be further on by now.
+        let sent = s.sent(now).is_some();
+        if s.asked.is_some_and(|a| Some(a.0) == active) {
+            s.asked = None;
+        }
+        if let Some(i) = place(active).filter(|_| active != was_active && !sent) {
             s.aim(i, now, None);
         } else if s.at.target() > last {
             s.aim(last, now, None);
@@ -715,6 +728,7 @@ fn rest(st: &Shared) {
         s.aim(to, now, Some(speed));
     }
     kick(st);
+    follow(st);
 }
 
 /// Brings the card `to` to the middle.
@@ -725,6 +739,45 @@ fn slide(st: &Shared, to: usize) {
         s.point(None);
     }
     kick(st);
+    follow(st);
+}
+
+/// Sends the compositor to the workspace in the middle once the cards rest there.
+fn follow(st: &Shared) {
+    let (weak, moves) = {
+        let mut s = st.borrow_mut();
+        s.moves += 1;
+        (Rc::downgrade(st), s.moves)
+    };
+    glib::timeout_add_local_once(FOLLOW, move || {
+        if let Some(st) = weak.upgrade().filter(|st| st.try_borrow().is_ok_and(|s| s.open && !s.held && s.moves == moves)) {
+            let at = st.borrow().middle();
+            send_to(&st, at);
+        }
+    });
+}
+
+/// Sends the compositor to the workspace of the card `i`; false if it's there or on its way. Sent
+/// to the one it's on, it may go back to the one before.
+fn send_to(st: &Shared, i: usize) -> bool {
+    let (target, output) = {
+        let mut s = st.borrow_mut();
+        let now = glib::monotonic_time();
+        let Some(c) = s.cards.get(i) else { return false };
+        let (target, key) = (c.target, key(c));
+        if s.sent(now).or_else(|| s.cards.iter().find(|c| c.active).map(self::key)) == Some(key) {
+            return false;
+        }
+        s.asked = Some((key, now));
+        (target, s.output.clone())
+    };
+    spaces::send(move || match target {
+        Target::Id(id) => compositor::focus_space(id),
+        Target::Index(idx) => {
+            kit::wm::focus_space_index(idx, &output);
+        }
+    });
+    true
 }
 
 fn press_key(st: &Shared, key: gdk::Key, mods: gdk::ModifierType) -> glib::Propagation {
@@ -958,26 +1011,22 @@ fn raise(st: &Shared, id: u64) -> Option<usize> {
 
 /// Closes onto the card `i`.
 fn go(st: &Shared, i: usize) {
-    let (target, active, output) = {
-        let s = st.borrow();
-        let Some(c) = s.cards.get(i) else { return };
-        (c.target, c.active, s.output.clone())
-    };
-    close(st, i, !active);
-    if !active {
-        spaces::send(move || match target {
-            Target::Id(id) => compositor::focus_space(id),
-            Target::Index(idx) => {
-                kit::wm::focus_space_index(idx, &output);
-            }
-        });
+    if i >= st.borrow().cards.len() {
+        return;
     }
+    let active = st.borrow().cards[i].active;
+    close(st, i, !active);
+    send_to(st, i);
 }
 
-/// Closes onto the workspace it was opened over.
+/// Closes onto the workspace in the middle, where the compositor is too.
 fn back(st: &Shared) {
-    let at = st.borrow().cards.iter().position(|c| c.active);
-    close(st, at.unwrap_or_else(|| st.borrow().middle()), at.is_none());
+    let (at, away) = {
+        let s = st.borrow();
+        // Opened over the empty desktop, it goes back to that.
+        (s.middle(), s.moves == 0 && s.cards.iter().all(|c| !c.active))
+    };
+    if away { close(st, at, true) } else { go(st, at) }
 }
 
 /// Closes onto the card `onto`; `late` when the desktop under it is still on its way there.
@@ -1146,6 +1195,8 @@ impl State {
             hand: Hand::default(),
             flights: Vec::new(),
             sending: false,
+            asked: None,
+            moves: 0,
             turn: 0,
             turned: 0,
             lively: false,
@@ -1157,6 +1208,11 @@ impl State {
 
     fn middle(&self) -> usize {
         (self.at.target().round().max(0.0) as usize).min(self.cards.len().saturating_sub(1))
+    }
+
+    /// Where the compositor was sent, while it may still be on its way.
+    fn sent(&self, now: i64) -> Option<Key> {
+        self.asked.filter(|a| now - a.1 < TELLS).map(|a| a.0)
     }
 
     fn shot(&self, id: u64) -> Option<&Shot> {
